@@ -61,7 +61,7 @@ jobs:
         working-directory: rust-eframe
         env:
           CARGO_INCREMENTAL: "0"
-        run: cargo build --release --target x86_64-pc-windows-msvc
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
 
       - name: Package Portable .exe (Zero Registry Footprint)
         shell: pwsh

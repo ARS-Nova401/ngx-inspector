@@ -1,964 +1,607 @@
-use crate::state::{
-    AppState, DarkVariant, DistributionMode, Dlss5ModStack, DpiScale, GameTab, LibraryLayout,
-    MainNav, RtxSeries, ScanFolder, SettingsCategory, ThemeMode, ViewMode, DRS_CATALOG,
+mod game;
+mod panels;
+
+use game::{game_details, import_window, inspector, neural};
+use panels::{monitor, onboarding, overlays, presets, settings};
+
+use crate::{
+    drs, gpu, nip, online, platform,
+    scan::{Api, Game, Launcher, Risk},
+    stage,
+    state::{App, Event, GamePage, Page, Section, View},
+    theme::Palette,
 };
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, ScrollArea, Stroke, Vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Rect, RichText, Stroke,
+    Ui, Vec2,
+};
 
-pub fn render_workspace(ctx: &egui::Context, state: &mut AppState) {
-    // 3-Zone Top Bar matching Aero minimalism
-    egui::TopBottomPanel::top("top_bar")
-        .exact_height(48.0)
-        .show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                if ui
-                    .button(RichText::new("ngx-inspector").strong().size(16.0))
-                    .clicked()
-                {
-                    state.active_nav = MainNav::Library;
-                    state.selected_game_idx = None;
-                }
-                ui.add_space(18.0);
-
-                if ui
-                    .selectable_label(state.active_nav == MainNav::Library, "Library")
-                    .clicked()
-                {
-                    state.active_nav = MainNav::Library;
-                    state.selected_game_idx = None;
-                }
-                if ui
-                    .selectable_label(state.active_nav == MainNav::Monitor, "GPU Monitor")
-                    .clicked()
-                {
-                    state.active_nav = MainNav::Monitor;
-                }
-                if ui
-                    .selectable_label(state.active_nav == MainNav::Settings, "Settings")
-                    .clicked()
-                {
-                    state.active_nav = MainNav::Settings;
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Scan Games").clicked() {
-                        let added = state.scan_local_game_directories();
-                        state.active_nav = MainNav::Library;
-                        state.selected_game_idx = None;
-                        state.status_banner = Some(format!(
-                            "Scanned configured launcher directories — {added} new executable(s) discovered."
-                        ));
-                    }
-                });
-            });
-        });
-
-    match state.active_nav {
-        MainNav::Settings => render_settings_window(ctx, state),
-        MainNav::Monitor => render_gpu_monitor(ctx, state),
-        MainNav::Library => {
-            if let Some(idx) = state.selected_game_idx {
-                render_dedicated_game_page(ctx, state, idx);
-            } else {
-                render_game_library(ctx, state);
-            }
+pub fn render(ctx: &egui::Context, app: &mut App) {
+    let palette = app.palette();
+    let fill = |color: Color32| {
+        if app.backdrop_available && app.prefs.aero {
+            color.gamma_multiply(0.94)
+        } else {
+            color
         }
-    }
-
-    // Floating DLSS Override Indicator Overlay (Toggleable inside Settings)
-    if state.show_dlss_overlay {
-        render_dlss_status_overlay(ctx, state);
-    }
-
-    // First-Start Skippable Walkthrough & Quick Setup
-    if !state.onboarding_completed {
-        render_onboarding_modal(ctx, state);
-    }
-}
-
-fn render_game_library(ctx: &egui::Context, state: &mut AppState) {
-    egui::CentralPanel::default().show(ctx, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Installed Games & Applications");
-            ui.label(
-                RichText::new(format!(
-                    "· {} Profiles · {}",
-                    state.games.len(),
-                    state.rtx_series.label()
-                ))
-                .weak(),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.selectable_value(&mut state.library_layout, LibraryLayout::Detailed, "Detailed");
-                ui.selectable_value(&mut state.library_layout, LibraryLayout::List, "List");
-                ui.selectable_value(&mut state.library_layout, LibraryLayout::Grid, "Grid");
-            });
-        });
-
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label("Search:");
-            ui.text_edit_singleline(&mut state.library_search);
-            if !state.library_search.is_empty() && ui.button("Clear").clicked() {
-                state.library_search.clear();
-            }
-        });
-
-        if let Some(msg) = state.status_banner.clone() {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.colored_label(Color32::from_rgb(101, 163, 13), &msg);
+    };
+    egui::TopBottomPanel::top("nav")
+        .exact_height(60.0)
+        .frame(
+            egui::Frame::new()
+                .fill(fill(palette.nav))
+                .inner_margin(egui::Margin::symmetric(20, 7)),
+        )
+        .show(ctx, |ui| navigation(ui, app, palette));
+    if app.notice.is_some() {
+        egui::TopBottomPanel::bottom("notice").show(ctx, |ui| {
+            let (message, error) = app.notice.clone().unwrap();
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(if error { palette.warning } else { palette.text }, message);
                 if ui.small_button("Dismiss").clicked() {
-                    state.status_banner = None;
+                    app.notice = None;
                 }
             });
-        }
-
-        ui.separator();
-
-        let query = state.library_search.trim().to_ascii_lowercase();
-        let matching_indices: Vec<usize> = state
-            .games
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| {
-                query.is_empty()
-                    || g.title.to_ascii_lowercase().contains(&query)
-                    || g.executable.to_ascii_lowercase().contains(&query)
-                    || g.launcher.to_ascii_lowercase().contains(&query)
-            })
-            .map(|(i, _)| i)
-            .collect();
-
-        ScrollArea::vertical().show(ui, |ui| match state.library_layout {
-            LibraryLayout::Grid => {
-                ui.horizontal_wrapped(|ui| {
-                    for idx in matching_indices {
-                        let g = &state.games[idx];
-                        egui::Frame::group(ui.style())
-                            .inner_margin(12.0)
-                            .show(ui, |ui| {
-                                ui.set_width(250.0);
-                                ui.label(RichText::new(&g.title).strong().size(15.0));
-                                ui.monospace(format!("{} · {} · {}", g.executable, g.launcher, g.api));
-                                let status_str = if g.is_multiplayer && !g.mp_override_unlocked {
-                                    "Online Anti-Cheat Protected (NVAPI Safe)"
-                                } else if g.dlss5_installed && g.dlss5_enabled {
-                                    "DLSS 5 Neural Active"
+        });
+    }
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(fill(palette.background)))
+        .show(ctx, |ui| {
+            let area = ui.max_rect();
+            if !app.prefs.light {
+                let mut mesh = egui::Mesh::default();
+                let top_left = Color32::from_rgba_unmultiplied(25, 82, 105, 38);
+                let top_right = Color32::from_rgba_unmultiplied(68, 96, 29, 34);
+                mesh.colored_vertex(area.left_top(), top_left);
+                mesh.colored_vertex(area.right_top(), top_right);
+                mesh.colored_vertex(area.right_bottom(), Color32::TRANSPARENT);
+                mesh.colored_vertex(area.left_bottom(), Color32::TRANSPARENT);
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(0, 2, 3);
+                ui.painter().add(egui::Shape::mesh(mesh));
+            }
+            let width = (ui.available_width() - 48.0).clamp(275.0, 1390.0);
+            let mut content = ui.max_rect();
+            content.set_left(content.center().x - width / 2.0);
+            content.set_right(content.left() + width);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt((app.page as u8, app.selected.clone(), app.game_page as u8))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        ui.add_space(24.0);
+                        match app.page {
+                            Page::Library => {
+                                if let Some(game) = app.game().cloned() {
+                                    game_screen(ui, app, &game, palette);
                                 } else {
-                                    "Original Vanilla State"
-                                };
-                                ui.label(RichText::new(status_str).small().weak());
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    if ui.button("Inspector").clicked() {
-                                        state.selected_game_idx = Some(idx);
-                                        state.active_game_tab = GameTab::NvidiaInspector;
-                                    }
-                                    if ui.button("DLSS 5 Studio →").clicked() {
-                                        state.selected_game_idx = Some(idx);
-                                        state.active_game_tab = GameTab::Dlss5NeuralRendering;
-                                    }
-                                });
-                            });
-                    }
-                });
-            }
-            LibraryLayout::List | LibraryLayout::Detailed => {
-                for idx in matching_indices {
-                    let g = &state.games[idx];
-                    egui::Frame::group(ui.style())
-                        .inner_margin(10.0)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(&g.title).strong());
-                                    ui.monospace(format!(
-                                        "{} · {} · {} · {} DRS overrides",
-                                        g.executable,
-                                        g.launcher,
-                                        g.api,
-                                        g.overrides.len()
-                                    ));
-                                    if state.library_layout == LibraryLayout::Detailed {
-                                        ui.label(RichText::new(&g.install_path).small().weak());
-                                    }
-                                });
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.button("DLSS 5 Studio").clicked() {
-                                            state.selected_game_idx = Some(idx);
-                                            state.active_game_tab = GameTab::Dlss5NeuralRendering;
-                                        }
-                                        if ui.button("Open Inspector").clicked() {
-                                            state.selected_game_idx = Some(idx);
-                                            state.active_game_tab = GameTab::NvidiaInspector;
-                                        }
-                                    },
-                                );
-                            });
-                        });
-                }
-            }
-        });
-    });
-}
-
-fn render_dedicated_game_page(ctx: &egui::Context, state: &mut AppState, idx: usize) {
-    if idx >= state.games.len() {
-        state.selected_game_idx = None;
-        return;
-    }
-
-    egui::CentralPanel::default().show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            if ui.button("← Back to Library").clicked() {
-                state.selected_game_idx = None;
-                return;
-            }
-            ui.separator();
-            let game = &state.games[idx];
-            ui.heading(&game.title);
-            ui.monospace(format!(
-                "{} · {} · {}",
-                game.executable, game.launcher, game.api
-            ));
-        });
-
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let override_count = state.games[idx].overrides.len();
-            ui.selectable_value(
-                &mut state.active_game_tab,
-                GameTab::NvidiaInspector,
-                format!("NVIDIA Profile Inspector ({override_count})"),
-            );
-            ui.selectable_value(
-                &mut state.active_game_tab,
-                GameTab::Dlss5NeuralRendering,
-                "DLSS 5 Neural Rendering",
-            );
-            ui.selectable_value(
-                &mut state.active_game_tab,
-                GameTab::ProfileExportAndPaths,
-                ".nip XML & Install Path",
-            );
-        });
-        ui.separator();
-
-        match state.active_game_tab {
-            GameTab::NvidiaInspector => render_inspector_tab(ui, state, idx),
-            GameTab::Dlss5NeuralRendering => render_dlss5_tab(ui, state, idx),
-            GameTab::ProfileExportAndPaths => {
-                let mut export_clicked = false;
-                {
-                    let game = &state.games[idx];
-                    ui.label(RichText::new("Executable Path:").strong());
-                    ui.monospace(&game.install_path);
-                    ui.add_space(8.0);
-                    if ui.button("Export Orbmu2k .nip Profile XML").clicked() {
-                        export_clicked = true;
-                    }
-                }
-                if export_clicked {
-                    match state.export_game_nip(idx) {
-                        Ok(p) => {
-                            state.status_banner =
-                                Some(format!("Exported .nip XML to {}", p.display()));
-                        }
-                        Err(e) => {
-                            state.status_banner = Some(format!("Export failed: {e}"));
-                        }
-                    }
-                }
-                if let Some(msg) = &state.status_banner {
-                    ui.add_space(6.0);
-                    ui.colored_label(Color32::from_rgb(101, 163, 13), msg);
-                }
-            }
-        }
-    });
-}
-
-fn render_inspector_tab(ui: &mut egui::Ui, state: &mut AppState, idx: usize) {
-    let mut reset_all = false;
-    let mut export_nip = false;
-
-    ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(&mut state.view_mode, ViewMode::Basic, "Basic View");
-        ui.selectable_value(&mut state.view_mode, ViewMode::Advanced, "Advanced Hex View");
-        ui.separator();
-        ui.label("Filter:");
-        ui.text_edit_singleline(&mut state.inspector_search);
-        ui.checkbox(&mut state.inspector_modified_only, "Modified Only");
-        if ui.button("Export .nip").clicked() {
-            export_nip = true;
-        }
-        if ui.button("Reset DRS").clicked() {
-            reset_all = true;
-        }
-    });
-
-    ui.horizontal_wrapped(|ui| {
-        for cat in [
-            "All",
-            "Sync & Refresh",
-            "NGX & Driver Overrides",
-            "Display & Resolution",
-            "Antialiasing",
-            "Texture Filtering",
-            "Common & Power",
-        ] {
-            if ui
-                .selectable_label(state.inspector_category == cat, cat)
-                .clicked()
-            {
-                state.inspector_category = cat.into();
-            }
-        }
-    });
-    ui.separator();
-
-    if reset_all {
-        state.games[idx].overrides.clear();
-        state.save_persisted();
-    }
-    if export_nip {
-        if let Ok(path) = state.export_game_nip(idx) {
-            state.status_banner = Some(format!("Saved .nip profile to {}", path.display()));
-        }
-    }
-
-    let search_q = state.inspector_search.trim().to_ascii_lowercase();
-    let advanced = state.view_mode == ViewMode::Advanced;
-    let selected_cat = state.inspector_category.clone();
-    let mod_only = state.inspector_modified_only;
-    let mut changed = false;
-
-    ScrollArea::vertical().show(ui, |ui| {
-        let game = &mut state.games[idx];
-        for spec in DRS_CATALOG {
-            if !advanced && !spec.basic_visible {
-                continue;
-            }
-            if selected_cat != "All" && spec.category != selected_cat {
-                continue;
-            }
-            if !search_q.is_empty()
-                && !spec.name.to_ascii_lowercase().contains(&search_q)
-                && !spec.hex_id.to_ascii_lowercase().contains(&search_q)
-            {
-                continue;
-            }
-            let current_val = game
-                .overrides
-                .get(spec.id)
-                .map(|s| s.as_str())
-                .unwrap_or(spec.default_value)
-                .to_string();
-            let is_modified = current_val != spec.default_value;
-            if mod_only && !is_modified {
-                continue;
-            }
-
-            egui::Frame::group(ui.style())
-                .inner_margin(8.0)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(360.0);
-                            if advanced {
-                                ui.label(
-                                    RichText::new(format!("{}  [{}]", spec.name, spec.hex_id))
-                                        .strong(),
-                                );
-                            } else {
-                                ui.label(RichText::new(spec.name).strong());
-                            }
-                            ui.label(RichText::new(spec.description).small().weak());
-                        });
-
-                        let selected_opt = spec
-                            .options
-                            .iter()
-                            .find(|o| o.value == current_val)
-                            .unwrap_or(&spec.options[0]);
-
-                        let mut next_val = current_val.clone();
-                        egui::ComboBox::from_id_salt(spec.id)
-                            .width(290.0)
-                            .selected_text(selected_opt.label)
-                            .show_ui(ui, |ui| {
-                                for opt in spec.options {
-                                    ui.selectable_value(&mut next_val, opt.value.into(), opt.label);
+                                    library(ui, app, palette);
                                 }
-                            });
-
-                        if next_val != current_val {
-                            if next_val == spec.default_value {
-                                game.overrides.remove(spec.id);
-                            } else {
-                                game.overrides.insert(spec.id.into(), next_val);
                             }
-                            changed = true;
+                            Page::Presets => presets(ui, app, palette),
+                            Page::Monitor => monitor(ui, app, palette),
+                            Page::Settings => settings(ui, app, palette),
                         }
-
-                        if advanced {
-                            ui.monospace(selected_opt.hex_dword);
-                        }
-
-                        if is_modified && ui.small_button("Reset").clicked() {
-                            game.overrides.remove(spec.id);
-                            changed = true;
-                        }
+                        ui.add_space(92.0);
                     });
-                });
-        }
-    });
-
-    if changed {
-        state.save_persisted();
+            });
+        });
+    overlays(ctx, app, palette);
+    if app.onboarding > 0 {
+        onboarding(ctx, app, palette);
+    }
+    if app.show_import {
+        import_window(ctx, app);
     }
 }
 
-fn render_dlss5_tab(ui: &mut egui::Ui, state: &mut AppState, idx: usize) {
-    let mut should_save = false;
-    let rtx_series = state.rtx_series;
-    let preset_optional = state.gpu_preset_optional;
+fn action(ui: &mut Ui, text: &str, p: Palette) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            RichText::new(text)
+                .color(Color32::from_rgb(12, 21, 12))
+                .strong(),
+        )
+        .fill(p.accent)
+        .stroke(Stroke::NONE)
+        .corner_radius(8),
+    )
+}
 
-    ScrollArea::vertical().show(ui, |ui| {
-        let game = &mut state.games[idx];
-        let locked = game.is_multiplayer && !game.mp_override_unlocked;
+fn heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(34.0).strong());
+}
+fn muted(ui: &mut Ui, text: impl Into<String>, p: Palette) {
+    ui.colored_label(p.muted, text.into());
+}
+fn panel(p: Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.stroke))
+        .corner_radius(12)
+        .inner_margin(egui::Margin::same(16))
+}
 
-        if game.is_multiplayer {
-            egui::Frame::group(ui.style())
-                .inner_margin(12.0)
-                .show(ui, |ui| {
-                    ui.colored_label(
-                        Color32::from_rgb(220, 38, 38),
-                        format!(
-                            "Online Anti-Cheat Protection Active ({})",
-                            game.anti_cheat_name
-                                .as_deref()
-                                .unwrap_or("Multiplayer Anti-Cheat")
-                        ),
-                    );
-                    ui.label(
-                        "Staging custom dxgi.dll or ReShade add-ons in online games risks Terms of Service bans. Online games default to NVAPI-only safe mode.",
-                    );
-                    if locked {
-                        ui.checkbox(
-                            &mut state.mp_confirm_dll,
-                            "1. I understand DLL/ReShade injection modifies game files.",
-                        );
-                        ui.checkbox(
-                            &mut state.mp_confirm_ban,
-                            "2. I accept full responsibility and will launch strictly offline.",
-                        );
-                        ui.horizontal(|ui| {
-                            ui.label("3. Type ALLOW ONLINE OVERRIDE:");
-                            ui.text_edit_singleline(&mut state.mp_confirm_phrase);
-                        });
-                        let ready = state.mp_confirm_dll
-                            && state.mp_confirm_ban
-                            && state
-                                .mp_confirm_phrase
-                                .trim()
-                                .eq_ignore_ascii_case("ALLOW ONLINE OVERRIDE");
-                        if ui
-                            .add_enabled(ready, egui::Button::new("Confirm & Unlock Offline Override"))
-                            .clicked()
-                        {
-                            game.mp_override_unlocked = true;
-                            should_save = true;
-                        }
-                    } else if ui.button("Uninstall & Re-Lock Anti-Cheat Protection").clicked() {
-                        game.mp_override_unlocked = false;
-                        game.dlss5_installed = false;
-                        game.dlss5_enabled = false;
-                        should_save = true;
-                    }
-                });
-            ui.add_space(8.0);
-        }
-
-        egui::Frame::group(ui.style())
-            .inner_margin(12.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(if game.dlss5_installed {
-                            "DLSS 5 Neural Rendering Staged & Installed"
+fn navigation(ui: &mut Ui, app: &mut App, palette: Palette) {
+    let width = ui.available_width();
+    ui.horizontal_centered(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new((width - 428.0).max(190.0) / 2.0, 42.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("ngx-inspector").size(23.0).strong())
+                            .frame(false),
+                    )
+                    .clicked()
+                {
+                    app.navigate(Page::Library);
+                }
+            },
+        );
+        for (page, label) in [
+            (Page::Library, "Library"),
+            (Page::Presets, "Online Presets"),
+            (Page::Monitor, "GPU Monitor"),
+            (Page::Settings, "Settings"),
+        ] {
+            let selected = app.page == page;
+            let response = ui.add(
+                egui::Button::new(
+                    RichText::new(label)
+                        .size(15.0)
+                        .color(if selected {
+                            palette.text
                         } else {
-                            "Original Vanilla Game Directory (Unmodified)"
+                            palette.muted
                         })
                         .strong(),
+                )
+                .frame(false),
+            );
+            if selected {
+                let left = response.rect.left_bottom() + egui::vec2(11.0, -1.0);
+                let right = response.rect.right_bottom() + egui::vec2(-11.0, -1.0);
+                ui.painter()
+                    .line_segment([left, right], Stroke::new(2.0, palette.accent));
+            }
+            if response.clicked() {
+                app.navigate(page);
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_enabled_ui(!app.busy("scan"), |ui| {
+                if action(
+                    ui,
+                    if app.busy("scan") {
+                        "Scanning…"
+                    } else {
+                        "Scan Games"
+                    },
+                    palette,
+                )
+                .clicked()
+                {
+                    app.scan_auto();
+                }
+            });
+        });
+    });
+}
+
+fn library(ui: &mut Ui, app: &mut App, p: Palette) {
+    heading(ui, "Installed Games & Applications");
+    let gpu = app.gpu().map_or_else(
+        || {
+            if app.gpu_error.is_some() {
+                "GPU unavailable"
+            } else {
+                "Detecting GPU…"
+            }
+            .into()
+        },
+        |gpu| gpu.name.clone(),
+    );
+    let dpi = ui.ctx().native_pixels_per_point().unwrap_or(1.0) * 100.0;
+    let dpi = if app.prefs.dpi == 0 {
+        format!("{dpi:.0}% (Auto)")
+    } else {
+        format!("{}%", app.prefs.dpi)
+    };
+    muted(
+        ui,
+        format!("{} installations  ·  {gpu}  ·  DPI {dpi}", app.games.len()),
+        p,
+    );
+    ui.add_space(7.0);
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        let search = egui::TextEdit::singleline(&mut app.filter)
+            .hint_text("Search title, executable, launcher, or Steam App ID…");
+        ui.add_sized([ui.available_width().clamp(220.0, 490.0), 34.0], search);
+        egui::ComboBox::from_id_salt("api_filter")
+            .selected_text(app.api.map_or("All Graphics APIs", Api::label))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut app.api, None, "All Graphics APIs");
+                for api in Api::ALL {
+                    ui.selectable_value(&mut app.api, Some(api), api.label());
+                }
+            });
+        ui.toggle_value(&mut app.overrides_only, "Verified overrides only");
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut app.launcher, None, "All Launchers");
+        for launcher in Launcher::ALL {
+            ui.selectable_value(&mut app.launcher, Some(launcher), launcher.label());
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut app.prefs.view, View::Grid, "Grid");
+        ui.selectable_value(&mut app.prefs.view, View::List, "List");
+        ui.selectable_value(&mut app.prefs.view, View::Detailed, "Detailed");
+        ui.add_enabled_ui(!app.busy("scan"), |ui| {
+            if ui.button("Scan Directory…").clicked() {
+                app.scan_dir();
+            }
+            if ui.button("Add Application…").clicked() {
+                app.add_exe();
+            }
+        });
+    });
+    ui.add_space(10.0);
+    let query = app.filter.to_lowercase();
+    let rows: Vec<_> = app
+        .games
+        .iter()
+        .filter(|game| {
+            app.launcher.is_none_or(|value| game.launcher == value)
+                && app.api.is_none_or(|value| game.api == value)
+                && (!app.overrides_only || is_managed(app, game))
+                && (query.is_empty()
+                    || game.title.to_lowercase().contains(&query)
+                    || game.launcher.label().to_lowercase().contains(&query)
+                    || game
+                        .steam_id
+                        .is_some_and(|id| id.to_string().contains(&query))
+                    || game
+                        .executables
+                        .iter()
+                        .any(|exe| exe.to_string_lossy().to_lowercase().contains(&query)))
+        })
+        .cloned()
+        .collect();
+    if rows.is_empty() {
+        panel(p).show(ui, |ui| {
+            ui.set_min_width((ui.available_width() - 34.0).max(150.0));
+            let (title, text) = if app.busy("scan") {
+                (
+                    "Scanning installed games",
+                    "Checking launcher manifests and installation folders.",
+                )
+            } else if app.games.is_empty() {
+                (
+                    "Your library is empty",
+                    "Scan your launchers, choose an install folder, or add an executable.",
+                )
+            } else {
+                (
+                    "No matches",
+                    "Change the search or filters to see more games.",
+                )
+            };
+            ui.label(RichText::new(title).size(20.0).strong());
+            muted(ui, text, p);
+        });
+    }
+    if app.prefs.view == View::Grid {
+        let cols = ((ui.available_width() + 16.0) / 258.0)
+            .floor()
+            .clamp(1.0, 5.0) as usize;
+        let width = (ui.available_width() - 16.0 * (cols - 1) as f32) / cols as f32;
+        let row_height = (width * 0.48).clamp(110.0, 170.0) + 145.0;
+        for row in rows.chunks(cols) {
+            let row_rect = Rect::from_min_size(
+                ui.next_widget_position(),
+                Vec2::new(ui.available_width(), row_height),
+            );
+            let loaded = ui.is_rect_visible(row_rect);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                for game in row {
+                    game_card(ui, app, game, p, width, loaded);
+                }
+            });
+            ui.add_space(10.0);
+        }
+    } else {
+        for game in &rows {
+            game_row(ui, app, game, p, app.prefs.view == View::Detailed);
+        }
+    }
+}
+
+fn is_managed(app: &App, game: &Game) -> bool {
+    game.executables
+        .iter()
+        .map(|exe| crate::scan::path_key(exe))
+        .any(|key| {
+            app.statuses.get(&key) == Some(&true) || app.driver_overrides.get(&key) == Some(&true)
+        })
+}
+
+fn status(ui: &mut Ui, app: &App, game: &Game, p: Palette) {
+    let (label, color) = if game.risk == Risk::Online {
+        ("Multiplayer / anti-cheat", p.warning)
+    } else if is_managed(app, game) {
+        ("Override configured", p.accent_text())
+    } else {
+        ("Open to inspect overrides", p.muted)
+    };
+    ui.add(egui::Label::new(RichText::new(label).size(12.0).color(color)).truncate());
+}
+
+fn game_card(ui: &mut Ui, app: &mut App, game: &Game, p: Palette, width: f32, loaded: bool) {
+    let texture = if loaded { app.artwork(game) } else { None };
+    let accent = game
+        .accent
+        .map_or(p.accent, |[r, g, b]| Color32::from_rgb(r, g, b));
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.stroke))
+        .corner_radius(12)
+        .show(ui, |ui| {
+            ui.set_width(width - 2.0);
+            ui.set_max_width(width - 2.0);
+            let (rect, hit) = ui.allocate_exact_size(
+                Vec2::new(width - 2.0, (width * 0.48).clamp(110.0, 170.0)),
+                egui::Sense::click(),
+            );
+            paint_cover(ui, rect, texture, game, p, accent);
+            if hit.on_hover_text(&game.title).clicked() {
+                app.open(game.id(), GamePage::Inspector);
+            }
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(13, 5))
+                .show(ui, |ui| {
+                    ui.set_width((width - 28.0).max(140.0));
+                    if ui
+                        .add(
+                            egui::Label::new(RichText::new(&game.title).size(19.0).strong())
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text(&game.title)
+                        .clicked()
+                    {
+                        app.open(game.id(), GamePage::Inspector);
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{}  ·  {}",
+                                game.launcher.label(),
+                                game.api.label()
+                            ))
+                            .size(13.0)
+                            .color(p.muted),
+                        )
+                        .truncate(),
                     );
-                    if !game.dlss5_installed {
+                    status(ui, app, game, p);
+                    ui.separator();
+                    ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(
-                                !locked,
-                                egui::Button::new("Install DLSS 5 Neural Rendering"),
+                            .add(
+                                egui::Button::new(RichText::new("Inspector").strong()).frame(false),
                             )
                             .clicked()
                         {
-                            game.dlss5_installed = true;
-                            game.dlss5_enabled = true;
-                            game.restored_at = None;
-                            should_save = true;
+                            app.open(game.id(), GamePage::Inspector);
                         }
-                    } else {
-                        if ui
-                            .checkbox(&mut game.dlss5_enabled, "Override Active")
-                            .changed()
-                        {
-                            should_save = true;
-                        }
-                        if ui.button("Uninstall & Restore Original Game").clicked() {
-                            game.dlss5_installed = false;
-                            game.dlss5_enabled = false;
-                            game.restored_at = Some("Restored clean vanilla directory".into());
-                            should_save = true;
-                        }
-                    }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("DLSS 5 Studio →")
+                                            .size(13.0)
+                                            .strong()
+                                            .color(p.accent_text()),
+                                    )
+                                    .frame(false),
+                                )
+                                .clicked()
+                            {
+                                app.open(game.id(), GamePage::Neural);
+                            }
+                        });
+                    });
                 });
-                if let Some(restored) = &game.restored_at {
-                    ui.label(RichText::new(restored).small().weak());
-                }
-            });
-
-        ui.add_space(8.0);
-        ui.add_enabled_ui(!locked, |ui| {
-            egui::ComboBox::from_label("API Override Stack")
-                .selected_text(game.dlss5_stack.label())
-                .show_ui(ui, |ui| {
-                    for s in Dlss5ModStack::ALL {
-                        if ui
-                            .selectable_value(&mut game.dlss5_stack, s, s.label())
-                            .changed()
-                        {
-                            should_save = true;
-                        }
-                    }
-                });
-
-            egui::ComboBox::from_label("Upscaler Pairing")
-                .selected_text(&game.upscaler_mode)
-                .show_ui(ui, |ui| {
-                    for m in ["DLSS Performance", "DLSS Balanced", "DLSS Quality", "DLAA"] {
-                        if ui
-                            .selectable_value(&mut game.upscaler_mode, m.into(), m)
-                            .changed()
-                        {
-                            should_save = true;
-                        }
-                    }
-                });
-
-            if ui
-                .add(
-                    egui::Slider::new(&mut game.neural_scale_pct, 50..=100)
-                        .text("OptiScaler Neural Model Resolution (%)"),
-                )
-                .changed()
-            {
-                should_save = true;
-            }
-
-            if preset_optional
-                && ui
-                    .button(format!("Apply Recommended {} Preset", rtx_series.label()))
-                    .clicked()
-            {
-                game.upscaler_mode = rtx_series.recommended_upscaler().into();
-                game.neural_scale_pct = rtx_series.recommended_scale();
-                should_save = true;
-            }
         });
-    });
-
-    if should_save {
-        state.save_persisted();
-    }
 }
 
-fn render_gpu_monitor(ctx: &egui::Context, state: &mut AppState) {
-    egui::CentralPanel::default().show(ctx, |ui| {
-        ui.heading("Real-Time NVIDIA GPU Hardware Monitor");
-        ui.label(
-            RichText::new(format!(
-                "Adapter: {} · Live Time-Series Telemetry",
-                state.detected_gpu_name
-            ))
-            .weak(),
+fn paint_cover(
+    ui: &Ui,
+    rect: Rect,
+    texture: Option<egui::TextureHandle>,
+    game: &Game,
+    p: Palette,
+    accent: Color32,
+) {
+    let painter = ui.painter().with_clip_rect(rect);
+    if let Some(texture) = texture {
+        let size = texture.size_vec2();
+        let scale = (rect.width() / size.x).max(rect.height() / size.y);
+        let uv = Vec2::new(
+            rect.width() / (scale * size.x),
+            rect.height() / (scale * size.y),
         );
-        ui.separator();
-
-        if let Some(latest) = state.telemetry.back().copied() {
-            ui.horizontal_wrapped(|ui| {
-                metric_card(ui, "Core Clock", &format!("{:.0} MHz", latest.core_clock_mhz));
-                metric_card(ui, "GPU Temp", &format!("{:.1} °C", latest.temp_c));
-                metric_card(
-                    ui,
-                    "VRAM Usage",
-                    &format!("{:.1} / {:.0} GB", latest.vram_used_gb, latest.vram_total_gb),
-                );
-                metric_card(ui, "Board Power", &format!("{:.0} W", latest.power_w));
-                metric_card(ui, "GPU Load", &format!("{:.0}%", latest.util_pct));
-            });
-
-            ui.add_space(12.0);
-            ui.label(RichText::new("Clock Speed (Lime) & Temperature (Amber) History").strong());
-            let desired = Vec2::new(ui.available_width().max(320.0), 220.0);
-            let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 8.0, ui.visuals().extreme_bg_color);
-            painter.rect_stroke(
-                rect,
-                8.0,
-                Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
-                egui::StrokeKind::Inside,
-            );
-
-            let n = state.telemetry.len().max(2);
-            let mut clk_pts = Vec::with_capacity(n);
-            let mut tmp_pts = Vec::with_capacity(n);
-            for (i, s) in state.telemetry.iter().enumerate() {
-                let x = rect.left() + 12.0 + (i as f32 / (n - 1) as f32) * (rect.width() - 24.0);
-                let clk_norm = ((s.core_clock_mhz - 1200.0) / 2000.0).clamp(0.05, 0.95);
-                let tmp_norm = ((s.temp_c - 30.0) / 65.0).clamp(0.05, 0.95);
-                clk_pts.push(Pos2::new(x, rect.bottom() - clk_norm * rect.height()));
-                tmp_pts.push(Pos2::new(x, rect.bottom() - tmp_norm * rect.height()));
-            }
-            painter.add(egui::Shape::line(
-                clk_pts,
-                Stroke::new(2.0_f32, Color32::from_rgb(101, 163, 13)),
-            ));
-            painter.add(egui::Shape::line(
-                tmp_pts,
-                Stroke::new(2.0_f32, Color32::from_rgb(217, 119, 6)),
-            ));
-        }
-    });
-}
-
-fn metric_card(ui: &mut egui::Ui, label: &str, value: &str) {
-    egui::Frame::group(ui.style())
-        .inner_margin(12.0)
-        .show(ui, |ui| {
-            ui.set_min_width(145.0);
-            ui.label(RichText::new(label).small().weak());
-            ui.monospace(RichText::new(value).strong().size(16.0));
-        });
-}
-
-fn render_settings_window(ctx: &egui::Context, state: &mut AppState) {
-    egui::SidePanel::left("settings_categories")
-        .default_width(235.0)
-        .show(ctx, |ui| {
-            ui.heading("Settings");
-            ui.separator();
-            ui.selectable_value(
-                &mut state.settings_category,
-                SettingsCategory::DlssDownloads,
-                "DLSS & Dependencies",
-            );
-            ui.selectable_value(
-                &mut state.settings_category,
-                SettingsCategory::HardwareAndMode,
-                "GPU, Overlays & Mode",
-            );
-            ui.selectable_value(
-                &mut state.settings_category,
-                SettingsCategory::DpiAndTheme,
-                "DPI & Theme",
-            );
-            ui.selectable_value(
-                &mut state.settings_category,
-                SettingsCategory::GameScanner,
-                "Game Scanner",
-            );
-            ui.selectable_value(
-                &mut state.settings_category,
-                SettingsCategory::BuildAndRelease,
-                "Build & ToS Compliance",
-            );
-            ui.separator();
-            if ui.button("Open Quick Walkthrough").clicked() {
-                state.onboarding_completed = false;
-                state.onboarding_step = 1;
-            }
-            ui.add_space(6.0);
-            ui.monospace("ngx-inspector v0.1.0");
-        });
-
-    egui::CentralPanel::default().show(ctx, |ui| match state.settings_category {
-        SettingsCategory::DlssDownloads => {
-            ui.heading("Official NVIDIA/DLSS Releases & Upstream Dependencies");
-            ui.label(
-                "Zero bundled .dll binaries in repo — fetches directly from upstream GitHub projects.",
-            );
-            ui.horizontal(|ui| {
-                ui.checkbox(
-                    &mut state.weekly_dlss_check,
-                    "Weekly NVIDIA/DLSS Release Check",
-                );
-                if ui
-                    .button("Update All Profiles to Newest DLSS (Keep Settings)")
-                    .clicked()
-                {
-                    let n = state.update_dlss_versions_non_destructive();
-                    state.status_banner = Some(format!(
-                        "Updated {n} profile(s) to newest DLSS versions without touching custom settings."
-                    ));
-                }
-            });
-            ui.separator();
-            for item in &mut state.dlss_catalog {
-                ui.horizontal(|ui| {
-                    ui.monospace(&item.binary_name);
-                    ui.label(&item.version);
-                    ui.label(RichText::new(&item.label).weak());
-                    if ui
-                        .button(if item.cached_locally {
-                            "Cached Offline"
-                        } else {
-                            "Fetch & Cache"
-                        })
-                        .clicked()
-                    {
-                        item.cached_locally = !item.cached_locally;
-                    }
-                });
-            }
-            ui.separator();
-            ui.label(RichText::new("Upstream GitHub Dependencies (6/6 Verified):").strong());
-            for dep in &state.dependencies {
-                ui.monospace(format!(
-                    "[Ready] {} ({}) — github.com/{} [{}]",
-                    dep.name, dep.version, dep.repo, dep.license
-                ));
-            }
-        }
-        SettingsCategory::HardwareAndMode => {
-            ui.heading("RTX GPU Series, HUD Overlays & Windows Footprint");
-            ui.label(format!("Detected Adapter: {}", state.detected_gpu_name));
-            ui.checkbox(
-                &mut state.gpu_preset_optional,
-                "Use Recommended RTX Series Scaling Profile (Optional)",
-            );
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut state.rtx_series, RtxSeries::Rtx50, "RTX 50 Series");
-                ui.selectable_value(&mut state.rtx_series, RtxSeries::Rtx40, "RTX 40 Series");
-                ui.selectable_value(&mut state.rtx_series, RtxSeries::Rtx30, "RTX 30 Series");
-            });
-            ui.separator();
-            ui.checkbox(
-                &mut state.show_dlss_overlay,
-                "Show Floating DLSS Override Active Indicator",
-            );
-            ui.separator();
-            ui.label(RichText::new("Windows Footprint Mode:").strong());
-            ui.horizontal(|ui| {
-                if ui
-                    .selectable_value(
-                        &mut state.distribution_mode,
-                        DistributionMode::Portable,
-                        "Portable .exe Mode (./portable_data, Zero Registry)",
-                    )
-                    .clicked()
-                {
-                    state.save_persisted();
-                }
-                if ui
-                    .selectable_value(
-                        &mut state.distribution_mode,
-                        DistributionMode::Installer,
-                        "Installed Mode (%LOCALAPPDATA%\\ngx-inspector)",
-                    )
-                    .clicked()
-                {
-                    state.save_persisted();
-                }
-            });
-        }
-        SettingsCategory::DpiAndTheme => {
-            ui.heading("Automatic High-DPI & Customizable Dark Mode");
-            egui::ComboBox::from_label("High-DPI Scale")
-                .selected_text(state.dpi_scale.label())
-                .show_ui(ui, |ui| {
-                    for preset in DpiScale::ALL {
-                        ui.selectable_value(&mut state.dpi_scale, preset, preset.label());
-                    }
-                });
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut state.theme, ThemeMode::Light, "Light Mode");
-                ui.selectable_value(&mut state.theme, ThemeMode::Dark, "Dark Mode");
-            });
-            if state.theme == ThemeMode::Dark {
-                ui.horizontal(|ui| {
-                    for v in [
-                        DarkVariant::Obsidian,
-                        DarkVariant::AeroSlate,
-                        DarkVariant::WarmGraphite,
-                    ] {
-                        ui.selectable_value(&mut state.dark_variant, v, v.label());
-                    }
-                });
-            }
-        }
-        SettingsCategory::GameScanner => {
-            ui.heading("Launcher Auto-Scanner & Custom Directories");
-            ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut state.new_scan_path_input);
-                if ui.button("Add Custom Folder").clicked()
-                    && !state.new_scan_path_input.trim().is_empty()
-                {
-                    state.scan_folders.push(ScanFolder {
-                        launcher: "Custom".into(),
-                        path: state.new_scan_path_input.trim().into(),
-                        enabled: true,
-                    });
-                    state.new_scan_path_input.clear();
-                    state.save_persisted();
-                }
-                if ui.button("Scan Now").clicked() {
-                    let added = state.scan_local_game_directories();
-                    state.status_banner = Some(format!("Discovered {added} new executable(s)."));
-                }
-            });
-            ui.separator();
-            for folder in &mut state.scan_folders {
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut folder.enabled, &folder.launcher);
-                    ui.monospace(&folder.path);
-                });
-            }
-        }
-        SettingsCategory::BuildAndRelease => {
-            ui.heading("Windows Anti-Malware & GitHub ToS Architecture");
-            ui.label("• Zero bundled .dll/.addon64 binaries — upstream GitHub Releases fetched directly.");
-            ui.label("• Embedded asInvoker Windows manifest (zero UAC elevation prompt) & PE VS_VERSION_INFO.");
-            ui.label("• Pure NVAPI DRS profiles & offline file staging — zero live process memory hooks.");
-            ui.label("• Build from source anytime with .\\build-windows.ps1 or download prebuilt .exe from GitHub Releases.");
-        }
-    });
-}
-
-fn render_dlss_status_overlay(ctx: &egui::Context, state: &mut AppState) {
-    let active_count = state
-        .games
-        .iter()
-        .filter(|g| g.dlss5_installed && g.dlss5_enabled)
-        .count();
-    egui::Area::new(egui::Id::new("dlss_override_overlay"))
-        .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0))
-        .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.colored_label(
-                        Color32::from_rgb(101, 163, 13),
-                        format!("DLSS Override: {active_count} Active"),
-                    );
-                    if ui.small_button("×").clicked() {
-                        state.show_dlss_overlay = false;
-                    }
-                });
-            });
-        });
-}
-
-fn render_onboarding_modal(ctx: &egui::Context, state: &mut AppState) {
-    let mut open = true;
-    egui::Window::new("Welcome to ngx-inspector v0.1.0")
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-        .open(&mut open)
-        .show(ctx, |ui| {
-            ui.set_width(520.0);
-            match state.onboarding_step {
-                1 => {
-                    ui.label(
-                        "Manage per-executable NVIDIA Profile Inspector settings (including Smooth Motion), official DLSS versions, and DLSS 5 Neural Rendering from one fast native tool.",
-                    );
-                    ui.add_space(6.0);
-                    ui.label("• Basic & Advanced hex DRS editor with .nip XML import/export");
-                    ui.label("• One-click DLSS 5 Neural install & clean restoration to original state");
-                    ui.label("• Zero bundled DLLs — upstream GitHub dependency checker");
-                }
-                2 => {
-                    ui.label(RichText::new("Quick Appearance & Hardware Setup").strong());
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut state.theme, ThemeMode::Light, "Light");
-                        ui.selectable_value(&mut state.theme, ThemeMode::Dark, "Dark");
-                        ui.separator();
-                        ui.selectable_value(&mut state.view_mode, ViewMode::Basic, "Basic View");
-                        ui.selectable_value(
-                            &mut state.view_mode,
-                            ViewMode::Advanced,
-                            "Advanced View",
-                        );
-                    });
-                    ui.checkbox(
-                        &mut state.gpu_preset_optional,
-                        format!("Enable Optional {} Preset", state.rtx_series.label()),
-                    );
-                    ui.checkbox(
-                        &mut state.show_dlss_overlay,
-                        "Show DLSS Override Active Indicator",
-                    );
-                }
-                _ => {
-                    ui.label(RichText::new("Footprint & Weekly DLSS Sync").strong());
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(
-                            &mut state.distribution_mode,
-                            DistributionMode::Portable,
-                            "Portable .exe Mode",
-                        );
-                        ui.selectable_value(
-                            &mut state.distribution_mode,
-                            DistributionMode::Installer,
-                            "Installed Mode",
-                        );
-                    });
-                    ui.checkbox(
-                        &mut state.weekly_dlss_check,
-                        "Check github.com/NVIDIA/DLSS/releases weekly (non-destructive updates)",
-                    );
-                }
-            }
-
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Skip Walkthrough").clicked() {
-                    state.onboarding_completed = true;
-                    state.save_persisted();
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if state.onboarding_step < 3 {
-                        if ui.button("Next →").clicked() {
-                            state.onboarding_step += 1;
-                        }
-                    } else if ui.button("Finish & Open Library").clicked() {
-                        state.onboarding_completed = true;
-                        state.save_persisted();
-                    }
-                    if state.onboarding_step > 1 && ui.button("Back").clicked() {
-                        state.onboarding_step -= 1;
-                    }
-                });
-            });
-        });
-
-    if !open {
-        state.onboarding_completed = true;
-        state.save_persisted();
+        painter.image(
+            texture.id(),
+            rect,
+            Rect::from_center_size(egui::pos2(0.5, 0.5), uv),
+            Color32::WHITE,
+        );
+    } else {
+        let c = Color32::from_rgb;
+        painter.rect_filled(
+            rect,
+            CornerRadius {
+                nw: 11,
+                ne: 11,
+                sw: 0,
+                se: 0,
+            },
+            c(20, 36, 52),
+        );
+        painter.circle_filled(
+            rect.right_top() - egui::vec2(22.0, -18.0),
+            rect.height() * 0.85,
+            accent.gamma_multiply(0.23),
+        );
+        let points = vec![
+            rect.left_bottom(),
+            rect.left_center() + egui::vec2(rect.width() * 0.51, 22.0),
+            rect.right_top(),
+            rect.right_bottom(),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            points,
+            c(16, 49, 53),
+            Stroke::NONE,
+        ));
+        painter.text(
+            rect.left_top() + egui::vec2(14.0, 13.0),
+            Align2::LEFT_TOP,
+            game.launcher.label(),
+            FontId::new(11.0, FontFamily::Monospace),
+            Color32::from_rgb(184, 203, 222),
+        );
+        let image = game
+            .executables
+            .first()
+            .and_then(|exe| exe.file_name())
+            .map(|exe| exe.to_string_lossy())
+            .unwrap_or_default();
+        painter.text(
+            rect.left_bottom() + egui::vec2(14.0, -13.0),
+            Align2::LEFT_BOTTOM,
+            image,
+            FontId::new(12.0, FontFamily::Monospace),
+            if p.background.r() < 128 {
+                p.muted
+            } else {
+                Color32::LIGHT_GRAY
+            },
+        );
     }
 }
 
-#[allow(dead_code)]
-fn _rect_helper(r: Rect) -> Rect {
-    r
+fn game_row(ui: &mut Ui, app: &mut App, game: &Game, p: Palette, detailed: bool) {
+    let visible = ui.is_rect_visible(Rect::from_min_size(
+        ui.next_widget_position(),
+        egui::vec2(ui.available_width(), 88.0),
+    ));
+    let texture = if visible { app.artwork(game) } else { None };
+    panel(p).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let (rect, hit) = ui.allocate_exact_size(egui::vec2(119.0, 54.0), egui::Sense::click());
+            paint_cover(ui, rect, texture, game, p, p.accent);
+            if hit.clicked() {
+                app.open(game.id(), GamePage::Inspector);
+            }
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - 248.0).max(190.0));
+                if ui
+                    .add(
+                        egui::Label::new(RichText::new(&game.title).size(17.0).strong())
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                    .clicked()
+                {
+                    app.open(game.id(), GamePage::Inspector);
+                }
+                muted(
+                    ui,
+                    format!("{}  ·  {}", game.launcher.label(), game.api.label()),
+                    p,
+                );
+                if detailed {
+                    let exe = game
+                        .executables
+                        .first()
+                        .map(|file| file.display().to_string())
+                        .unwrap_or_default();
+                    ui.add(
+                        egui::Label::new(RichText::new(&exe).color(p.muted).monospace().small())
+                            .truncate(),
+                    )
+                    .on_hover_text(exe);
+                    status(ui, app, game, p);
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("DLSS 5 Studio").clicked() {
+                    app.open(game.id(), GamePage::Neural);
+                }
+                if ui.button("Inspector").clicked() {
+                    app.open(game.id(), GamePage::Inspector);
+                }
+            });
+        });
+    });
+}
+
+fn game_screen(ui: &mut Ui, app: &mut App, game: &Game, p: Palette) {
+    if ui.button("← Library").clicked() {
+        app.navigate(Page::Library);
+        return;
+    }
+    heading(ui, &game.title);
+    ui.horizontal_wrapped(|ui| {
+        muted(
+            ui,
+            format!("{}  ·  {}", game.launcher.label(), game.api.label()),
+            p,
+        );
+        if game.risk == Risk::Online {
+            ui.colored_label(p.warning, &game.risk_source);
+        }
+    });
+    let mut exe = app.exe.clone();
+    egui::ComboBox::from_label("Executable")
+        .selected_text(
+            exe.as_ref()
+                .and_then(|item| item.file_name())
+                .map(|item| item.to_string_lossy())
+                .unwrap_or_default(),
+        )
+        .show_ui(ui, |ui| {
+            for item in &game.executables {
+                let label = item
+                    .strip_prefix(&game.root)
+                    .unwrap_or(item)
+                    .display()
+                    .to_string();
+                ui.selectable_value(&mut exe, Some(item.clone()), label);
+            }
+        });
+    if exe != app.exe {
+        if let Some(exe) = exe {
+            app.select_exe(exe);
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut app.game_page, GamePage::Inspector, "Profile Inspector");
+        ui.selectable_value(&mut app.game_page, GamePage::Neural, "DLSS 5 Studio");
+        ui.selectable_value(&mut app.game_page, GamePage::Details, "Game Details");
+    });
+    ui.separator();
+    match app.game_page {
+        GamePage::Inspector => inspector(ui, app, game, p),
+        GamePage::Neural => neural(ui, app, game, p),
+        GamePage::Details => game_details(ui, app, game, p),
+    }
 }

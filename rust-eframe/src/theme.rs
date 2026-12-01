@@ -1,72 +1,143 @@
-use crate::state::{DarkVariant, ThemeMode};
-use eframe::egui::{self, Color32, CornerRadius, Stroke, Visuals};
+use eframe::egui::{
+    self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Vec2, Visuals,
+};
 
-/// Applies calibrated Light or customizable Dark visuals (Obsidian, Aero Slate, Warm Graphite).
-pub fn apply_visuals(ctx: &egui::Context, mode: ThemeMode, dark_variant: DarkVariant) {
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub background: Color32,
+    pub nav: Color32,
+    pub surface: Color32,
+    pub field: Color32,
+    pub stroke: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub accent: Color32,
+    pub warning: Color32,
+}
+
+impl Palette {
+    pub fn new(light: bool, dark_variant: u8, accent: [u8; 3]) -> Self {
+        let c = Color32::from_rgb;
+        let [r, g, b] = accent;
+        let accent = c(r, g, b);
+        if light {
+            return Self {
+                background: c(239, 244, 249),
+                nav: c(253, 254, 255),
+                surface: c(255, 255, 255),
+                field: c(229, 236, 245),
+                stroke: c(202, 214, 228),
+                text: c(18, 30, 46),
+                muted: c(75, 93, 115),
+                accent,
+                warning: c(143, 80, 0),
+            };
+        }
+        let (bg, nav, surface, field) = match dark_variant {
+            1 => (c(15, 17, 20), c(22, 24, 29), c(24, 27, 32), c(30, 33, 40)),
+            2 => (c(6, 8, 11), c(11, 14, 18), c(15, 18, 23), c(21, 24, 31)),
+            _ => (c(15, 21, 31), c(17, 26, 39), c(17, 24, 36), c(17, 25, 43)),
+        };
+        Self {
+            background: bg,
+            nav,
+            surface,
+            field,
+            stroke: c(34, 48, 68),
+            text: c(236, 243, 250),
+            muted: c(148, 167, 191),
+            accent,
+            warning: c(255, 185, 69),
+        }
+    }
+
+    pub fn accent_text(self) -> Color32 {
+        if self.background.r() < 128 {
+            self.accent
+        } else {
+            let [r, g, b, _] = self.accent.to_array();
+            Color32::from_rgb(r / 2, g / 2, b / 2)
+        }
+    }
+}
+
+pub fn apply(ctx: &egui::Context, palette: Palette, light: bool) {
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.window_margin = egui::Margin::same(16);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
-
-    let accent = Color32::from_rgb(101, 163, 13); // Hardware-calibrated lime-emerald accent
-
-    let mut visuals = match mode {
-        ThemeMode::Dark => {
-            let mut v = Visuals::dark();
-            match dark_variant {
-                DarkVariant::Obsidian => {
-                    v.panel_fill = Color32::from_rgb(9, 11, 16);
-                    v.window_fill = Color32::from_rgb(13, 16, 23);
-                    v.extreme_bg_color = Color32::from_rgb(5, 7, 11);
-                    v.faint_bg_color = Color32::from_rgb(17, 21, 30);
-                    v.widgets.noninteractive.bg_stroke =
-                        Stroke::new(1.0_f32, Color32::from_rgb(30, 38, 52));
-                    v.widgets.inactive.bg_fill = Color32::from_rgb(20, 25, 36);
-                    v.widgets.hovered.bg_fill = Color32::from_rgb(30, 38, 54);
-                }
-                DarkVariant::AeroSlate => {
-                    v.panel_fill = Color32::from_rgb(15, 20, 28);
-                    v.window_fill = Color32::from_rgb(20, 26, 36);
-                    v.extreme_bg_color = Color32::from_rgb(11, 15, 22);
-                    v.faint_bg_color = Color32::from_rgb(23, 30, 42);
-                    v.widgets.noninteractive.bg_stroke =
-                        Stroke::new(1.0_f32, Color32::from_rgb(38, 48, 64));
-                    v.widgets.inactive.bg_fill = Color32::from_rgb(26, 34, 48);
-                    v.widgets.hovered.bg_fill = Color32::from_rgb(35, 46, 64);
-                }
-                DarkVariant::WarmGraphite => {
-                    v.panel_fill = Color32::from_rgb(22, 22, 26);
-                    v.window_fill = Color32::from_rgb(28, 28, 33);
-                    v.extreme_bg_color = Color32::from_rgb(16, 16, 19);
-                    v.faint_bg_color = Color32::from_rgb(33, 33, 39);
-                    v.widgets.noninteractive.bg_stroke =
-                        Stroke::new(1.0_f32, Color32::from_rgb(52, 52, 60));
-                    v.widgets.inactive.bg_fill = Color32::from_rgb(38, 38, 45);
-                    v.widgets.hovered.bg_fill = Color32::from_rgb(48, 48, 58);
-                }
-            }
-            v
-        }
-        ThemeMode::Light => {
-            let mut v = Visuals::light();
-            v.panel_fill = Color32::from_rgb(248, 250, 252);
-            v.window_fill = Color32::from_rgb(255, 255, 255);
-            v.extreme_bg_color = Color32::from_rgb(241, 245, 249);
-            v.faint_bg_color = Color32::from_rgb(241, 245, 249);
-            v.widgets.noninteractive.bg_stroke =
-                Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225));
-            v.widgets.inactive.bg_fill = Color32::from_rgb(241, 245, 249);
-            v.widgets.hovered.bg_fill = Color32::from_rgb(226, 232, 240);
-            v
-        }
+    style.spacing.item_spacing = Vec2::new(9.0, 9.0);
+    style.spacing.button_padding = Vec2::new(12.0, 7.0);
+    style.spacing.interact_size.y = 31.0;
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Button,
+        FontId::new(14.0, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Small,
+        FontId::new(12.0, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::new(24.0, FontFamily::Proportional),
+    );
+    let mut v = if light {
+        Visuals::light()
+    } else {
+        Visuals::dark()
     };
-
-    visuals.selection.bg_fill = accent.linear_multiply(0.24);
-    visuals.selection.stroke = Stroke::new(1.5_f32, accent);
-    visuals.widgets.active.corner_radius = CornerRadius::same(6);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
-    style.visuals = visuals;
-
+    v.override_text_color = Some(palette.text);
+    v.panel_fill = palette.background;
+    v.window_fill = palette.surface;
+    v.window_stroke = Stroke::new(1.0, palette.stroke);
+    v.extreme_bg_color = palette.field;
+    v.selection.bg_fill = palette.accent.gamma_multiply(0.35);
+    v.selection.stroke = Stroke::new(1.0, palette.accent_text());
+    for widget in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        widget.corner_radius = CornerRadius::same(7);
+        widget.bg_stroke = Stroke::new(1.0, palette.stroke);
+        widget.fg_stroke = Stroke::new(1.0, palette.text);
+        widget.bg_fill = palette.field;
+        widget.weak_bg_fill = palette.field;
+    }
+    v.widgets.hovered.weak_bg_fill = palette.stroke;
+    v.widgets.active.weak_bg_fill = palette.stroke;
+    v.widgets.active.bg_stroke = Stroke::new(1.0, palette.accent_text());
+    v.hyperlink_color = palette.accent_text();
+    v.warn_fg_color = palette.warning;
+    style.visuals = v;
     ctx.set_style(style);
+}
+
+pub fn native(frame: &eframe::Frame, light: bool, backdrop: bool) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = frame.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return false;
+    };
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const u32, size: u32) -> i32;
+        fn DwmExtendFrameIntoClientArea(hwnd: isize, margins: *const [i32; 4]) -> i32;
+    }
+    let hwnd = handle.hwnd.get();
+    let dark = u32::from(!light);
+    let kind = if backdrop { 2 } else { 1 };
+    let margins = [if backdrop { -1 } else { 0 }; 4];
+    unsafe {
+        DwmSetWindowAttribute(hwnd, 20, &dark, 4);
+        let result = DwmSetWindowAttribute(hwnd, 38, &kind, 4);
+        if result >= 0 {
+            DwmExtendFrameIntoClientArea(hwnd, &margins);
+        }
+        result >= 0
+    }
 }

@@ -1,0 +1,38 @@
+name: Windows native build
+on:
+  pull_request:
+  push:
+    branches:
+      - "codex/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test native application
+        working-directory: rust-eframe
+        run: cargo test --locked
+      - name: Install NSIS if needed
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "NSIS installation failed" }
+          }
+      - name: Build Windows packages
+        shell: pwsh
+        run: .\build-windows.ps1 -RequireInstaller
+      - name: Upload Windows packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: ngx-inspector-windows-x64
+          path: |
+            dist-release/*.exe
+            dist-release/SHA256SUMS.txt
+          if-no-files-found: error

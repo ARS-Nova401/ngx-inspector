@@ -1,14 +1,16 @@
 [package]
 name = "ngx-inspector"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/ARS-Nova401/ngx-inspector"
-description = "Clean, ToS-compliant NVIDIA Profile Inspector, Smooth Motion, and NGX/DLSS 5 manager built with Rust and eframe (egui)"
+description = "Native Windows NVIDIA driver profile and DLSS manager"
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "persistence"] }
 egui = "0.31"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+raw-window-handle = "0.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 

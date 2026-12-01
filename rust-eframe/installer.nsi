@@ -1,10 +1,10 @@
 ; ngx-inspector NSIS Clean Windows Installer Script
-; Produces: ngx-inspector-v0.1.0-win64-setup.exe (User-scope install, zero UAC prompt, clean uninstaller)
+; Produces: ngx-inspector-v0.2.0-win64-setup.exe (User-scope install, zero UAC prompt, clean uninstaller)
 
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "0.2.0"
 !endif
 
 !ifndef BIN_PATH
@@ -29,7 +29,7 @@ InstallDir "$LOCALAPPDATA\Programs\ngx-inspector"
 RequestExecutionLevel user
 Unicode True
 
-VIProductVersion "0.1.0.0"
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "ngx-inspector"
 VIAddVersionKey "CompanyName" "ARS-Nova401"
 VIAddVersionKey "FileDescription" "ngx-inspector Clean Windows Installer"
@@ -51,8 +51,8 @@ Section "Install ngx-inspector" SecMain
   File /nonfatal "${LICENSE_PATH}"
   File /nonfatal "${README_PATH}"
 
-  CreateDirectory "$LOCALAPPDATA\ngx-inspector\cache"
-  CreateDirectory "$LOCALAPPDATA\ngx-inspector\profiles"
+  FileOpen $0 "$INSTDIR\.installed" w
+  FileClose $0
   CreateDirectory "$SMPROGRAMS\ngx-inspector"
   CreateShortCut "$SMPROGRAMS\ngx-inspector\ngx-inspector.lnk" "$INSTDIR\ngx-inspector.exe"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -70,6 +70,7 @@ Section "Uninstall"
   Delete "$INSTDIR\ngx-inspector.exe"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\.installed"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 

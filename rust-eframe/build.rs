@@ -18,7 +18,10 @@ fn main() {
             "ngx-inspector — NVIDIA Profile Inspector, Smooth Motion & NGX Utility",
         );
         res.set("CompanyName", "ARS-Nova401 Open Source");
-        res.set("LegalCopyright", "Copyright (c) 2026 ARS-Nova401 (MIT License)");
+        res.set(
+            "LegalCopyright",
+            "Copyright (c) 2026 ARS-Nova401 (MIT License)",
+        );
         res.set("OriginalFilename", "ngx-inspector.exe");
         res.set("InternalName", "ngx-inspector");
         if let Err(err) = res.compile() {
