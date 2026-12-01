@@ -833,11 +833,9 @@ fn game_screen(ui: &mut Ui, app: &mut App, game: &Game, mut p: Palette) {
                                 for item in &app.games {
                                     if ui
                                         .add(
-                                            egui::Button::selectable(
-                                                item.id() == game.id(),
-                                                &item.title,
-                                            )
-                                            .truncate(),
+                                            egui::Button::new(&item.title)
+                                                .selected(item.id() == game.id())
+                                                .truncate(),
                                         )
                                         .on_hover_text(&item.title)
                                         .clicked()
