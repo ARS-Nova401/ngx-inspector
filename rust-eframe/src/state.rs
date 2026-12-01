@@ -430,6 +430,12 @@ impl App {
     }
 
     pub fn approve_file_operation(&mut self) {
+        let online = self
+            .game()
+            .is_some_and(|game| game.risk == scan::Risk::Online || game.anti_cheat().is_some());
+        if !self.confirm.ready(online) {
+            return;
+        }
         if let Some(operation) = self.pending_operation.take() {
             self.run_file_operation(operation, stage::Authorization::RiskAcknowledged);
         }

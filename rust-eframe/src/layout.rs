@@ -120,54 +120,56 @@ pub fn render(ctx: &egui::Context, app: &mut App) {
 }
 
 fn directory_window(ctx: &egui::Context, app: &mut App, p: Palette) {
-    let modal = egui::Modal::new(egui::Id::new("scan_directories")).show(ctx, |ui| {
-        ui.set_width((ctx.screen_rect().width() - 48.0).clamp(290.0, 650.0));
-        ui.label(RichText::new("Scan Directories").size(24.0).strong());
-        muted(
-            ui,
-            "Browse This PC or paste the full path to a game folder.",
-            p,
-        );
-        ui.horizontal(|ui| {
-            let path_width = (ui.available_width() - 112.0).max(170.0);
-            let input = ui.add(
-                egui::TextEdit::singleline(&mut app.directory_path)
-                    .desired_width(path_width)
-                    .hint_text(r"D:\Games\My game"),
+    let modal = egui::Modal::new(egui::Id::new("scan_directories"))
+        .frame(panel(p).inner_margin(egui::Margin::same(20)))
+        .show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() - 48.0).clamp(290.0, 650.0));
+            ui.label(RichText::new("Scan Directories").size(24.0).strong());
+            muted(
+                ui,
+                "Browse This PC or paste the full path to a game folder.",
+                p,
             );
-            if input.changed() {
-                app.directory_error = None;
+            ui.horizontal(|ui| {
+                let path_width = (ui.available_width() - 112.0).max(170.0);
+                let input = ui.add(
+                    egui::TextEdit::singleline(&mut app.directory_path)
+                        .desired_width(path_width)
+                        .hint_text(r"D:\Games\My game"),
+                );
+                if input.changed() {
+                    app.directory_error = None;
+                }
+                if ui
+                    .add_enabled(!app.busy("scan"), egui::Button::new("Browse…"))
+                    .clicked()
+                {
+                    app.browse_dir();
+                }
+            });
+            if let Some(error) = &app.directory_error {
+                ui.colored_label(p.warning, error);
             }
-            if ui
-                .add_enabled(!app.busy("scan"), egui::Button::new("Browse…"))
-                .clicked()
-            {
-                app.browse_dir();
-            }
+            ui.add_space(9.0);
+            scan_roots(ui, app, p, false);
+            ui.separator();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Close").clicked() {
+                    app.directory_dialog = false;
+                }
+                ui.add_enabled_ui(
+                    !app.busy("scan") && !app.directory_path.trim().is_empty(),
+                    |ui| {
+                        if action(ui, "Scan Folder", p).clicked() {
+                            app.scan_typed_path();
+                        }
+                    },
+                );
+                if app.busy("scan") {
+                    ui.spinner();
+                }
+            });
         });
-        if let Some(error) = &app.directory_error {
-            ui.colored_label(p.warning, error);
-        }
-        ui.add_space(9.0);
-        scan_roots(ui, app, p, false);
-        ui.separator();
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Close").clicked() {
-                app.directory_dialog = false;
-            }
-            ui.add_enabled_ui(
-                !app.busy("scan") && !app.directory_path.trim().is_empty(),
-                |ui| {
-                    if action(ui, "Scan Folder", p).clicked() {
-                        app.scan_typed_path();
-                    }
-                },
-            );
-            if app.busy("scan") {
-                ui.spinner();
-            }
-        });
-    });
     if modal.should_close() {
         app.directory_dialog = false;
     }
@@ -544,17 +546,20 @@ fn library_actions(ui: &mut Ui, app: &mut App, p: Palette, right_aligned: bool) 
 }
 
 fn control_group(ui: &mut Ui, p: Palette, contents: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(p.field)
-        .corner_radius(10)
-        .stroke(Stroke::new(1.0, p.stroke))
-        .inner_margin(egui::Margin::same(4))
-        .show(ui, |ui| {
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                contents(ui);
+    ui.allocate_ui_with_layout(Vec2::new(223.0, 46.0), Layout::top_down(Align::Min), |ui| {
+        egui::Frame::new()
+            .fill(p.field)
+            .corner_radius(10)
+            .stroke(Stroke::new(1.0, p.stroke))
+            .inner_margin(egui::Margin::same(4))
+            .show(ui, |ui| {
+                ui.set_width(213.0);
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    contents(ui);
+                });
             });
-        });
+    });
 }
 
 fn segmented(ui: &mut Ui, label: &str, active: bool, p: Palette) -> egui::Response {

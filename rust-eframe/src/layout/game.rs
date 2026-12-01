@@ -558,7 +558,9 @@ pub(super) fn confirmation_window(ctx: &egui::Context, app: &mut App, p: Palette
         "Unverified protection"
     });
     let phrase = Confirmation::required(online);
-    let modal = egui::Modal::new(egui::Id::new("confirm_game_files")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::new("confirm_game_files"))
+        .frame(panel(p).inner_margin(egui::Margin::same(22)))
+        .show(ctx, |ui| {
         ui.set_width((ctx.screen_rect().width() - 48.0).clamp(285.0, 620.0));
         ui.label(RichText::new(if online { "Multiplayer override confirmation" } else { "Confirm game file changes" }).size(23.0).strong());
         ui.colored_label(p.warning, format!("{name} · {protection}"));

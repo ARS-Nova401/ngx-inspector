@@ -74,7 +74,7 @@ pub(super) fn settings(ui: &mut Ui, app: &mut App, p: Palette) {
                     });
                 }
                 ui.add_space(10.0);
-                if ui.button("Open Quick Walkthrough & Setup").clicked() {
+                if ui.button("Quick Walkthrough").clicked() {
                     app.onboarding = 1;
                 }
             });
@@ -91,7 +91,7 @@ pub(super) fn settings(ui: &mut Ui, app: &mut App, p: Palette) {
             }
         });
         settings_content(ui, app, p);
-        if ui.button("Open Quick Walkthrough & Setup").clicked() {
+        if ui.button("Quick Walkthrough").clicked() {
             app.onboarding = 1;
         }
     }
@@ -384,7 +384,7 @@ fn downloads(ui: &mut Ui, app: &mut App, p: Palette) {
     });
     panel(p).show(ui, |ui| {
         ui.label(RichText::new("Community dependencies").size(21.0).strong());
-        muted(ui, "Cache upstream release archives with a published SHA-256. Assemble the packages for your game before opening them in DLSS 5 Studio.", p);
+        muted(ui, "Cache individual release archives for offline use. DLSS 5 Studio fetches the packages for supported automatic routes.", p);
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("dependency_package").selected_text(app.dependency.label()).show_ui(ui, |ui| {
                 for dep in online::Dependency::ALL {
@@ -876,7 +876,9 @@ pub(super) fn overlays(ctx: &egui::Context, app: &mut App, p: Palette) {
 }
 
 pub(super) fn onboarding(ctx: &egui::Context, app: &mut App, p: Palette) {
-    egui::Modal::new(egui::Id::new("welcome")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::new("welcome"))
+        .frame(panel(p).inner_margin(egui::Margin::same(22)))
+        .show(ctx, |ui| {
         let width = 720.0_f32.min(ctx.screen_rect().width() - 55.0).max(250.0);
         ui.set_width(width);
         ui.horizontal(|ui| {
