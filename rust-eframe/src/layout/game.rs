@@ -645,7 +645,7 @@ pub(super) fn neural(ui: &mut Ui, app: &mut App, game: &Game, p: Palette) {
     if game.risk == Risk::Online || game.anti_cheat().is_some() {
         egui::Frame::new()
             .fill(Palette::mix(p.surface, p.warning, 0.075))
-            .stroke(Stroke::new(1.0, Palette::mix(p.stroke, p.warning, 0.40)))
+            .stroke(Stroke::new(1.0_f32, Palette::mix(p.stroke, p.warning, 0.40)))
             .corner_radius(14)
             .inner_margin(egui::Margin::same(16))
             .show(ui, |ui| {

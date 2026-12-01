@@ -308,7 +308,7 @@ fn navigation(ui: &mut Ui, app: &mut App, p: Palette) {
             if active > 0.0 {
                 ui.painter().line_segment(
                     [below - egui::vec2(half, 0.0), below + egui::vec2(half, 0.0)],
-                    Stroke::new(2.0, p.accent.gamma_multiply(active)),
+                    Stroke::new(2.0_f32, p.accent.gamma_multiply(active)),
                 );
             }
             if hover > 0.0 {
@@ -550,7 +550,7 @@ fn control_group(ui: &mut Ui, p: Palette, contents: impl FnOnce(&mut Ui)) {
         egui::Frame::new()
             .fill(p.field)
             .corner_radius(10)
-            .stroke(Stroke::new(1.0, p.stroke))
+            .stroke(Stroke::new(1.0_f32, p.stroke))
             .inner_margin(egui::Margin::same(4))
             .show(ui, |ui| {
                 ui.set_width(213.0);

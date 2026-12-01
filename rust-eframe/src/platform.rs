@@ -24,6 +24,9 @@ pub fn system_tool(name: &str) -> Command {
 
 pub fn powershell(script: &str, paths: &[&Path]) -> Result<Output, String> {
     let mut command = system_tool(r"WindowsPowerShell\v1.0\powershell.exe");
+    let modules = Path::new(command.get_program()).with_file_name("Modules");
+    // Run the system cmdlets even when the app was started by PowerShell 7 or a custom shell.
+    command.env("PSModulePath", modules);
     command.args(["-NoLogo", "-NoProfile", "-STA", "-Command", script]);
     for (index, path) in paths.iter().enumerate() {
         command.env(format!("NGX_PATH_{index}"), path);
