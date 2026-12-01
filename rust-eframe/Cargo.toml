@@ -1,21 +1,22 @@
 [package]
 name = "ngx-inspector"
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
 license = "MIT"
 repository = "https://github.com/ARS-Nova401/ngx-inspector"
 description = "Clean, ToS-compliant NVIDIA Profile Inspector, Smooth Motion, and NGX/DLSS 5 manager built with Rust and eframe (egui)"
 
 [dependencies]
-eframe = { version = "0.31", default-features = true, features = ["persistence", "glow"] }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "persistence"] }
 egui = "0.31"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 
-[target.'cfg(windows)'.build-dependencies]
+[build-dependencies]
 winresource = "0.1"
 
 # Anti-False-Positive Release Profile for Windows Defender / SmartScreen:
-# Keep standard MSVC sections unpacked (never use UPX), single codegen unit, and preserve symbols (.pdb)
+# Keep standard PE sections unpacked (never use UPX), single codegen unit, and preserve symbols
 [profile.release]
 opt-level = 3
 lto = "thin"

@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import {
   ArrowUpCircle,
+  Check,
   CheckCircle2,
   Code2,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
@@ -175,6 +177,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newScanPath, setNewScanPath] = useState('');
   const [newScanLauncher, setNewScanLauncher] = useState<LauncherName>('Custom');
   const [scanPathError, setScanPathError] = useState<string | null>(null);
+  const [copiedBuildCmd, setCopiedBuildCmd] = useState(false);
 
   const handleFetchUpstreamDependencies = async () => {
     setSyncingUpstreamDeps(true);
@@ -782,59 +785,194 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {/* Portable .exe vs Windows Installer Mode + Dual GitHub Release Deliverables */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4">
-              <div>
-                <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                  Windows Release Deliverables &amp; Footprint Mode
-                </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  Every tagged GitHub Release (<code className="font-mono">.github/workflows/release.yml</code>) compiles and publishes both a standalone Portable <code className="font-mono">.exe</code> and a clean NSIS Setup <code className="font-mono">.exe</code>.
-                </p>
+            {/* Portable .exe vs Windows Installer Mode + Prebuilt Download or Build From Source */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                    Windows .exe Release: Download Prebuilt or Build From Source
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                    Users can either download the compiled Windows x64 executables directly (and from GitHub Releases) or audit the clean Rust source and compile both <code className="font-mono">.exe</code> packages locally in one command.
+                  </p>
+                </div>
+
+                <a
+                  href={BUILD_INFO.githubReleasesUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 whitespace-nowrap"
+                >
+                  <span>GitHub Releases</span>
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  aria-pressed={distributionMode === 'portable'}
-                  onClick={() => onSetDistributionMode('portable')}
-                  className={`p-4 rounded-xl border text-left cursor-pointer ${
-                    distributionMode === 'portable'
-                      ? 'border-lime-600 dark:border-lime-500 bg-lime-50/50 dark:bg-lime-950/25'
-                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60'
-                  }`}
-                >
-                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Portable .exe Mode (Zero Registry Traces)
-                  </div>
-                  <div className="text-xs font-mono text-lime-700 dark:text-lime-400 mt-1">
-                    {BUILD_INFO.portableArtifact}
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1.5">
-                    Stores cached upstream DLLs, <code className="font-mono">.nip</code> backups, and settings strictly inside a sibling <code className="font-mono">./portable_data/</code> folder without touching the Windows Registry.
-                  </p>
-                </button>
+              {/* Option 1: Direct Prebuilt Windows x64 .exe Downloads + Footprint Mode */}
+              <div className="space-y-3 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    01. Download Prebuilt Windows x64 Binaries ({BUILD_INFO.displayVersion})
+                  </span>
+                  <a
+                    href={BUILD_INFO.checksumsDownloadPath}
+                    download={BUILD_INFO.checksumsArtifact}
+                    className="font-mono text-lime-700 dark:text-lime-400 hover:underline whitespace-nowrap"
+                  >
+                    Download {BUILD_INFO.checksumsArtifact}
+                  </a>
+                </div>
 
-                <button
-                  type="button"
-                  aria-pressed={distributionMode === 'installer'}
-                  onClick={() => onSetDistributionMode('installer')}
-                  className={`p-4 rounded-xl border text-left cursor-pointer ${
-                    distributionMode === 'installer'
-                      ? 'border-lime-600 dark:border-lime-500 bg-lime-50/50 dark:bg-lime-950/25'
-                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60'
-                  }`}
-                >
-                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Clean Windows Installer Mode (NSIS User-Scope)
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div
+                    className={`p-4 rounded-xl border transition-colors flex flex-col justify-between gap-3 ${
+                      distributionMode === 'portable'
+                        ? 'border-lime-600 dark:border-lime-500 bg-lime-50/40 dark:bg-lime-950/20'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          Portable .exe (Zero Registry Traces)
+                        </div>
+                        <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                          {BUILD_INFO.portableSizeLabel}
+                        </span>
+                      </div>
+                      <div className="text-xs font-mono text-lime-700 dark:text-lime-400 break-all">
+                        {BUILD_INFO.portableArtifact}
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        Standalone GUI executable storing cached upstream DLLs, <code className="font-mono">.nip</code> backups, and state strictly inside <code className="font-mono">./portable_data/</code> without touching the Windows Registry.
+                      </p>
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                        SHA-256: {BUILD_INFO.portableSha256}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <a
+                        href={BUILD_INFO.portableDownloadPath}
+                        download={BUILD_INFO.portableArtifact}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 hover:bg-lime-800 dark:hover:bg-lime-500 text-white dark:text-slate-950 transition-colors whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Download Portable .exe</span>
+                      </a>
+                      <button
+                        type="button"
+                        aria-pressed={distributionMode === 'portable'}
+                        onClick={() => onSetDistributionMode('portable')}
+                        className="px-3 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                      >
+                        {distributionMode === 'portable' ? 'Active Footprint' : 'Use Portable Mode'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="text-xs font-mono text-lime-700 dark:text-lime-400 mt-1">
-                    {BUILD_INFO.installerArtifact}
+
+                  <div
+                    className={`p-4 rounded-xl border transition-colors flex flex-col justify-between gap-3 ${
+                      distributionMode === 'installer'
+                        ? 'border-lime-600 dark:border-lime-500 bg-lime-50/40 dark:bg-lime-950/20'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          Clean Windows Setup .exe (NSIS)
+                        </div>
+                        <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                          {BUILD_INFO.installerSizeLabel}
+                        </span>
+                      </div>
+                      <div className="text-xs font-mono text-lime-700 dark:text-lime-400 break-all">
+                        {BUILD_INFO.installerArtifact}
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        User-scope installer (<code className="font-mono">%LOCALAPPDATA%\Programs\ngx-inspector</code>) with Start Menu shortcut and clean <code className="font-mono">Uninstall.exe</code> — zero UAC admin prompt.
+                      </p>
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                        SHA-256: {BUILD_INFO.installerSha256}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <a
+                        href={BUILD_INFO.installerDownloadPath}
+                        download={BUILD_INFO.installerArtifact}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white text-white dark:text-slate-950 transition-colors whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Download Setup .exe</span>
+                      </a>
+                      <button
+                        type="button"
+                        aria-pressed={distributionMode === 'installer'}
+                        onClick={() => onSetDistributionMode('installer')}
+                        className="px-3 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                      >
+                        {distributionMode === 'installer' ? 'Active Footprint' : 'Use Installer Mode'}
+                      </button>
+                    </div>
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1.5">
-                    Installs into <code className="font-mono">%LOCALAPPDATA%\Programs\ngx-inspector</code> and stores profiles in <code className="font-mono">%LOCALAPPDATA%\ngx-inspector</code> with a clean <code className="font-mono">Uninstall.exe</code>.
-                  </p>
-                </button>
+                </div>
+              </div>
+
+              {/* Option 2: Build It Yourself From Clean Source */}
+              <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      02. Build Both .exe Packages Yourself From Source
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                      Clone <code className="font-mono">{BUILD_INFO.repoOwner}/{BUILD_INFO.repoSlug}</code> on Windows and run <code className="font-mono">build-windows.ps1</code> (or double-click <code className="font-mono">build-windows.bat</code>) to compile unpacked binaries into <code className="font-mono">./dist-release/</code>.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onSelectCategory('eframe_source')}
+                    className="px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    Open Source &amp; Build Script →
+                  </button>
+                </div>
+
+                <div className="p-3.5 rounded-lg bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <code className="text-xs font-mono text-slate-800 dark:text-slate-200 overflow-x-auto">
+                    git clone {BUILD_INFO.repoUrl}.git &amp;&amp; cd {BUILD_INFO.repoSlug} &amp;&amp; .\build-windows.ps1
+                  </code>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard?.writeText(
+                          `git clone ${BUILD_INFO.repoUrl}.git && cd ${BUILD_INFO.repoSlug} && .\\build-windows.ps1`,
+                        );
+                      } catch {
+                        // Clipboard permission denied in sandboxed preview; ignore cleanly
+                      }
+                      setCopiedBuildCmd(true);
+                      window.setTimeout(() => setCopiedBuildCmd(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    {copiedBuildCmd ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-lime-600 dark:text-lime-400" aria-hidden="true" />
+                        <span>Copied Command</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Copy Build Command</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
 

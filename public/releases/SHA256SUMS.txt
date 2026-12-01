@@ -1,0 +1,2 @@
+699b7654ed8a9ff9ab40d986972f72a59b48d932c1464bdfd58665f30b463541  ngx-inspector-v0.1.0-win64-portable.exe
+900bb6cbd634d81b5078ce6243f2124a7dc9995a66f0d184b7899cd29f3ad923  ngx-inspector-v0.1.0-win64-setup.exe

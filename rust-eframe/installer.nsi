@@ -3,8 +3,20 @@
 
 !include "MUI2.nsh"
 
+!ifndef VERSION
+  !define VERSION "0.1.0"
+!endif
+
+!ifndef BIN_PATH
+  !define BIN_PATH "target/x86_64-pc-windows-msvc/release/ngx-inspector.exe"
+!endif
+
+!ifndef OUT_DIR
+  !define OUT_DIR "../dist-release"
+!endif
+
 Name "ngx-inspector"
-OutFile "..\dist-release\ngx-inspector-v${VERSION}-win64-setup.exe"
+OutFile "${OUT_DIR}/ngx-inspector-v${VERSION}-win64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\ngx-inspector"
 RequestExecutionLevel user
 Unicode True
@@ -27,11 +39,12 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 
 Section "Install ngx-inspector" SecMain
   SetOutPath "$INSTDIR"
-  File "target\x86_64-pc-windows-msvc\release\ngx-inspector.exe"
-  File "..\LICENSE"
-  File "..\README.md"
+  File "/oname=ngx-inspector.exe" "${BIN_PATH}"
+  File "../LICENSE"
+  File "../README.md"
 
   CreateDirectory "$LOCALAPPDATA\ngx-inspector\cache"
+  CreateDirectory "$LOCALAPPDATA\ngx-inspector\profiles"
   CreateDirectory "$SMPROGRAMS\ngx-inspector"
   CreateShortCut "$SMPROGRAMS\ngx-inspector\ngx-inspector.lnk" "$INSTDIR\ngx-inspector.exe"
   WriteUninstaller "$INSTDIR\Uninstall.exe"

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { BUILD_INFO } from '../data/buildInfo';
 import { INSPECTOR_PARAMETERS, RTX_GPU_DATABASE } from '../data/catalog';
 import {
   detectInstalledRtxSeries,
@@ -310,3 +313,27 @@ test('Installing and uninstalling DLSS 5 Neural Rendering cleanly restores the g
   assert.equal(doomRestored.dlss5.originalStateBackedUp, false);
   assert.equal(doomRestored.dlss5.restoredToOriginalAt, '2026-12-01 04:15');
 });
+
+test('Windows .exe deliverables (Portable + NSIS Setup + SHA256SUMS) and self-build scripts are present and valid', () => {
+  const releasesDir = path.resolve(process.cwd(), 'public/releases');
+  const portablePath = path.join(releasesDir, BUILD_INFO.portableArtifact);
+  const setupPath = path.join(releasesDir, BUILD_INFO.installerArtifact);
+  const sumsPath = path.join(releasesDir, BUILD_INFO.checksumsArtifact);
+
+  assert.equal(fs.existsSync(portablePath), true, 'Portable .exe must exist in public/releases');
+  assert.equal(fs.existsSync(setupPath), true, 'Setup .exe must exist in public/releases');
+  assert.equal(fs.existsSync(sumsPath), true, 'SHA256SUMS.txt must exist in public/releases');
+
+  // Verify valid Windows PE MZ header ('MZ') on both executables
+  const portableHeader = fs.readFileSync(portablePath).subarray(0, 2).toString('ascii');
+  const setupHeader = fs.readFileSync(setupPath).subarray(0, 2).toString('ascii');
+  assert.equal(portableHeader, 'MZ');
+  assert.equal(setupHeader, 'MZ');
+
+  const sumsContent = fs.readFileSync(sumsPath, 'utf8');
+  assert.ok(sumsContent.includes(BUILD_INFO.portableSha256));
+  assert.ok(sumsContent.includes(BUILD_INFO.installerSha256));
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'build-windows.ps1')), true);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'build-windows.bat')), true);
+});
+
