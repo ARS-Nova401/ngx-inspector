@@ -186,6 +186,7 @@ fn setting_group(ui: &mut Ui, app: &mut App, title: &str, settings: &[Setting], 
                 .as_ref()
                 .and_then(|snapshot| snapshot.settings.get(&setting.id));
             let changed = app.changes.get(&setting.id);
+            let pending = changed.is_some();
             let custom =
                 changed.is_some() || entry.is_some_and(|entry| entry.local && !entry.predefined);
             if app.modified_only && !custom {
@@ -230,7 +231,7 @@ fn setting_group(ui: &mut Ui, app: &mut App, title: &str, settings: &[Setting], 
                     } else {
                         let label = selected.map_or_else(
                             || {
-                                if changed.is_some() {
+                                if pending {
                                     "Restore default".into()
                                 } else {
                                     "Choose value".into()
@@ -528,8 +529,8 @@ pub(super) fn neural(ui: &mut Ui, app: &mut App, game: &Game, p: Palette) {
             let can_restore = app.stage_status.as_ref().is_some_and(|status| status.mod_method.is_some() || !status.components.is_empty());
             if ui.add_enabled(!working && can_restore, egui::Button::new("Restore original files")).clicked() {
                 let data = app.data.clone();
-                let exe = app.exe.clone().unwrap();
-                app.job("restore", move || Ok(Event::Stage(exe.clone(), stage::restore(&data, &exe)?)));
+                let game = game.clone();
+                app.job("restore", move || Ok(Event::Stage(game.id(), stage::restore(&data, &game)?)));
             }
         });
     });
@@ -540,20 +541,37 @@ pub(super) fn neural(ui: &mut Ui, app: &mut App, game: &Game, p: Palette) {
     let authorized = !working && !app.online_blocked() && app.confirm.ready() && app.exe.is_some();
     panel(p).show(ui, |ui| {
         ui.label(RichText::new("Official DLSS DLLs").size(20.0).strong());
-        muted(ui, "Replace an existing component beside the selected executable. The recovery journal keeps the original DLL.", p);
+        muted(ui, "Replace an existing component in this installation. The recovery journal keeps the original DLL.", p);
         release_picker(ui, app);
+        let destination = app.sdk_target.as_ref().filter(|(id, component, _)| id == &game.id() && *component == app.component)
+            .map(|(_, _, path)| path.clone()).or_else(|| {
+                app.exe.as_ref()?.parent().map(|directory| directory.join(app.component.filename())).filter(|file| file.is_file())
+            });
+        if let Some(path) = &destination { muted(ui, path.display().to_string(), p); }
+        if ui.add_enabled(!working && !app.busy("dll_target") && !app.online_blocked(), egui::Button::new("Choose installed game DLL…")).clicked() {
+            let id = game.id();
+            let component = app.component;
+            app.job("dll_target", move || {
+                let Some(path) = platform::pick(platform::Picker::Dll)? else { return Ok(Event::Cancelled); };
+                Ok(Event::DllTarget(id, component, path))
+            });
+        }
         let cached = online::cached(&app.data, &app.tag, app.component).is_some();
         ui.horizontal_wrapped(|ui| {
             if ui.button("Open DLSS Downloads").clicked() { app.page = Page::Settings; app.section = Section::Downloads; }
-            ui.add_enabled_ui(authorized && cached, |ui| {
-                if action(ui, "Apply cached DLL", p).clicked() {
+            ui.add_enabled_ui(authorized && !app.tag.is_empty() && destination.is_some() && !app.busy("download"), |ui| {
+                if action(ui, if cached { "Apply cached DLL" } else { "Download & apply DLL" }, p).clicked() {
                     let data = app.data.clone();
                     let game = game.clone();
                     let exe = app.exe.clone().unwrap();
+                    let destination = destination.unwrap();
                     let tag = app.tag.clone();
                     let component = app.component;
                     let confirmed = app.confirm.ready();
-                    app.job("swap", move || Ok(Event::Stage(exe.clone(), stage::swap(&data, &game, &exe, &tag, component, confirmed)?)));
+                    app.job("swap", move || {
+                        if !cached { online::download(&data, &tag, component)?; }
+                        Ok(Event::Stage(game.id(), stage::swap(&data, &game, &exe, &destination, &tag, component, confirmed)?))
+                    });
                 }
             });
             if cached { muted(ui, "Cached locally", p); }
@@ -636,7 +654,7 @@ pub(super) fn neural(ui: &mut Ui, app: &mut App, game: &Game, p: Palette) {
                     let confirmed = app.confirm.ready();
                     app.job("install", move || {
                         Ok(Event::Stage(
-                            exe.clone(),
+                            game.id(),
                             stage::install(&data, &game, &exe, method, payload, rtx50, confirmed)?,
                         ))
                     });

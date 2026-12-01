@@ -410,7 +410,7 @@ fn chart(ui: &mut Ui, values: impl Iterator<Item = Option<f32>>, color: Color32,
         let y = bounds.top() + bounds.height() * step as f32 / 4.0;
         painter.line_segment(
             [egui::pos2(bounds.left(), y), egui::pos2(bounds.right(), y)],
-            Stroke::new(1.0, p.stroke),
+            Stroke::new(1.0_f32, p.stroke),
         );
     }
     let min = values
@@ -437,7 +437,7 @@ fn chart(ui: &mut Ui, values: impl Iterator<Item = Option<f32>>, color: Color32,
         if let [Some(a), Some(b)] = pair {
             painter.line_segment(
                 [point(index, *a), point(index + 1, *b)],
-                Stroke::new(2.0, color),
+                Stroke::new(2.0_f32, color),
             );
         }
     }

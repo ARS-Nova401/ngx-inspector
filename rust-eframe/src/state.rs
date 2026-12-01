@@ -91,7 +91,8 @@ pub enum Event {
     Games(Vec<scan::Game>, Option<PathBuf>),
     Art(String, Result<egui::ColorImage, String>),
     CustomArt(String, PathBuf, egui::ColorImage),
-    Stage(PathBuf, stage::Status),
+    Stage(String, stage::Status),
+    DllTarget(String, online::Component, PathBuf),
     Driver(PathBuf, drs::Snapshot, bool),
     Risk(String, scan::Risk, String),
     Gpu(Vec<gpu::Sample>),
@@ -149,6 +150,7 @@ pub struct App {
     pub releases: online::Releases,
     pub tag: String,
     pub component: online::Component,
+    pub sdk_target: Option<(String, online::Component, PathBuf)>,
     pub gpu_index: usize,
     pub gpus: Vec<gpu::Sample>,
     pub gpu_error: Option<String>,
@@ -245,6 +247,7 @@ impl App {
             releases,
             tag,
             component: online::Component::Sr,
+            sdk_target: None,
             gpu_index: 0,
             gpus: Vec::new(),
             gpu_error: None,
@@ -417,13 +420,15 @@ impl App {
     }
 
     pub fn inspect_files(&mut self) {
-        let Some(exe) = self.exe.clone() else {
+        let Some(game) = self.game() else {
             return;
         };
+        let id = game.id();
+        let root = game.root.clone();
         let data = self.data.clone();
         self.job("files", move || {
-            let status = stage::inspect(&data, &exe)?;
-            Ok(Event::Stage(exe, status))
+            let status = stage::inspect(&data, &root)?;
+            Ok(Event::Stage(id, status))
         });
     }
 
@@ -610,13 +615,13 @@ impl App {
                         self.load_driver();
                     }
                 }
-                Ok(Event::Stage(exe, status)) => {
+                Ok(Event::Stage(id, status)) => {
                     self.statuses.insert(
-                        scan::path_key(&exe),
+                        id.clone(),
                         !status.altered
                             && (status.mod_method.is_some() || !status.components.is_empty()),
                     );
-                    if self.exe.as_ref() == Some(&exe) {
+                    if self.selected.as_ref() == Some(&id) {
                         self.stage_status = Some(status);
                         if job != "files" {
                             self.confirm = Confirmation::default();
@@ -624,6 +629,9 @@ impl App {
                     } else if self.exe.is_some() && self.stage_status.is_none() {
                         self.inspect_files();
                     }
+                }
+                Ok(Event::DllTarget(id, component, path)) => {
+                    self.sdk_target = Some((id, component, path));
                 }
                 Ok(Event::Risk(id, risk, source)) => {
                     if let Some(game) = self.games.iter_mut().find(|game| game.id() == id) {

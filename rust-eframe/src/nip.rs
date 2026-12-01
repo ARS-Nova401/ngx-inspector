@@ -85,6 +85,7 @@ pub fn read(path: &Path) -> Result<Vec<Profile>, String> {
                 let value = match setting.kind.to_ascii_lowercase().as_str() {
                     "" | "dword" => Value::Dword(dword(&setting.value)?),
                     "qword" => Value::Qword(unsigned(&setting.value)?),
+                    "ansistring" => Value::Ansi(setting.value.into_bytes()),
                     "string" | "wstring" | "unicodestring" => Value::Wide(setting.value),
                     "binary" => {
                         let bytes = setting.value.as_bytes();
@@ -172,7 +173,12 @@ pub fn write(
             Value::Qword(value) => ("Qword", value.to_string()),
             Value::Binary(value) => ("Binary", base64(value)),
             Value::Wide(value) => ("String", escape(value)),
-            Value::Ansi(value) => ("String", escape(&String::from_utf8_lossy(value))),
+            Value::Ansi(value) => (
+                "AnsiString",
+                escape(std::str::from_utf8(value).map_err(|_| {
+                    format!("Setting {id:#x} contains ANSI bytes this export cannot represent.")
+                })?),
+            ),
         };
         use std::fmt::Write;
         let _ = writeln!(xml, "<ProfileSetting><SettingNameInfo>{}</SettingNameInfo><SettingID>{id}</SettingID><SettingValue>{value}</SettingValue><ValueType>{kind}</ValueType></ProfileSetting>", escape(&entry.name));
@@ -183,4 +189,35 @@ pub fn write(
         .chain(xml.encode_utf16().flat_map(u16::to_le_bytes))
         .collect();
     platform::atomic_write(path, &bytes).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_unicode_xml_and_non_dword_settings() {
+        let path = std::env::temp_dir().join(format!("ngx-test-{}.nip", std::process::id()));
+        let entry = |value| Entry {
+            value,
+            name: "A & B".into(),
+            local: true,
+            predefined: false,
+        };
+        let entries = BTreeMap::from([
+            (1, entry(Value::Dword(u32::MAX))),
+            (2, entry(Value::Wide("Jäger <Test>".into()))),
+            (3, entry(Value::Binary(vec![1, 200, 0]))),
+            (4, entry(Value::Qword(u64::MAX))),
+        ]);
+        write(&path, "Ä & B", Path::new("game.exe"), &entries).unwrap();
+        let profiles = read(&path);
+        let _ = std::fs::remove_file(path);
+        let profiles = profiles.unwrap();
+        assert_eq!(profiles[0].name, "Ä & B");
+        assert_eq!(profiles[0].executables, ["game.exe"]);
+        for (id, value) in entries {
+            assert_eq!(profiles[0].settings.get(&id), Some(&Some(value.value)));
+        }
+    }
 }

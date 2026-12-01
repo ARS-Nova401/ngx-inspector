@@ -41,6 +41,7 @@ pub enum Picker {
     Exe,
     Nip,
     Artwork,
+    Dll,
     SaveNip,
 }
 
@@ -50,6 +51,7 @@ pub fn pick(kind: Picker) -> Result<Option<PathBuf>, String> {
         Picker::Exe => "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Windows applications (*.exe)|*.exe'",
         Picker::Nip => "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Inspector profiles (*.nip)|*.nip'",
         Picker::Artwork => "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Artwork (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg'",
+        Picker::Dll => "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'DLSS DLLs (*.dll)|*.dll'",
         Picker::SaveNip => "$d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = 'Inspector profiles (*.nip)|*.nip'; $d.DefaultExt = 'nip'; $d.FileName = 'profile.nip'",
     };
     let property = if matches!(kind, Picker::Folder) {
@@ -155,26 +157,42 @@ pub fn sha256(bytes: &[u8]) -> Result<String, String> {
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-pub fn process_running(exe: &Path) -> Result<bool, String> {
-    let name = exe
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("Invalid executable name")?;
-    let output = system_tool("tasklist.exe")
-        .args(["/NH", "/FO", "CSV", "/FI"])
-        .arg(format!("IMAGENAME eq {name}"))
-        .output()
-        .map_err(|error| error.to_string())?;
+pub fn processes_running(executables: &[PathBuf]) -> Result<bool, String> {
+    let names = executables
+        .iter()
+        .filter_map(|exe| exe.file_name())
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .collect::<std::collections::BTreeSet<_>>();
+    if names.is_empty() {
+        return Err("No executable is registered for this game.".into());
+    }
+    let script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Property Name -ErrorAction Stop | ForEach-Object { $_.Name }";
+    let output = powershell(script, &[])?;
     if !output.status.success() {
         return Err("Windows could not query running games.".into());
     }
-    // Compare image names conservatively across installations.
     Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
-        .filter_map(|line| line.trim_start().strip_prefix('"'))
-        .filter_map(|line| line.split_once('"'))
-        .any(|(image, _)| image.eq_ignore_ascii_case(name))
-        || String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .any(|line| line.starts_with('"')))
+        .any(|name| names.contains(&name.trim().to_lowercase())))
+}
+
+pub fn pe_machine(path: &Path) -> Result<u16, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let parse = (|| -> io::Result<u16> {
+        let mut file = fs::File::open(path)?;
+        let mut header = [0; 64];
+        file.read_exact(&mut header)?;
+        if &header[..2] != b"MZ" {
+            return Err(io::Error::other("Missing DOS header"));
+        }
+        let offset = u32::from_le_bytes(header[60..64].try_into().unwrap());
+        file.seek(SeekFrom::Start(u64::from(offset)))?;
+        let mut pe = [0; 6];
+        file.read_exact(&mut pe)?;
+        if &pe[..4] != b"PE\0\0" {
+            return Err(io::Error::other("Missing Windows PE header"));
+        }
+        Ok(u16::from_le_bytes([pe[4], pe[5]]))
+    })();
+    parse.map_err(|error| format!("{}: {error}", path.display()))
 }

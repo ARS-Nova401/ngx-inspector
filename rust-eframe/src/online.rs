@@ -149,10 +149,15 @@ pub fn download(root: &Path, tag: &str, component: Component) -> Result<PathBuf,
         return Err("NVIDIA did not return a Windows DLL for this SDK release.".into());
     }
     let file = root.join("cache/dlss").join(tag).join(component.filename());
-    let quarantine = file.with_extension(format!("download-{}", std::process::id()));
+    let folder = root
+        .join("cache/dlss")
+        .join(tag)
+        .join(format!(".verify-{}", std::process::id()));
+    let quarantine = folder.join(component.filename());
     platform::atomic_write(&quarantine, &bytes).map_err(|error| error.to_string())?;
     let check = verify_nvidia(&quarantine);
     let _ = std::fs::remove_file(quarantine);
+    let _ = std::fs::remove_dir(folder);
     check?;
     platform::atomic_write(&file, &bytes).map_err(|error| error.to_string())?;
     Ok(file)

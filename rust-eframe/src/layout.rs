@@ -18,8 +18,9 @@ use eframe::egui::{
 
 pub fn render(ctx: &egui::Context, app: &mut App) {
     let palette = app.palette();
+    let backdrop = app.backdrop_available && app.prefs.aero;
     let fill = |color: Color32| {
-        if app.backdrop_available && app.prefs.aero {
+        if backdrop {
             color.gamma_multiply(0.94)
         } else {
             color
@@ -118,7 +119,7 @@ fn muted(ui: &mut Ui, text: impl Into<String>, p: Palette) {
 fn panel(p: Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.stroke))
+        .stroke(Stroke::new(1.0_f32, p.stroke))
         .corner_radius(12)
         .inner_margin(egui::Margin::same(16))
 }
@@ -165,7 +166,7 @@ fn navigation(ui: &mut Ui, app: &mut App, palette: Palette) {
                 let left = response.rect.left_bottom() + egui::vec2(11.0, -1.0);
                 let right = response.rect.right_bottom() + egui::vec2(-11.0, -1.0);
                 ui.painter()
-                    .line_segment([left, right], Stroke::new(2.0, palette.accent));
+                    .line_segment([left, right], Stroke::new(2.0_f32, palette.accent));
             }
             if response.clicked() {
                 app.navigate(page);
@@ -323,12 +324,12 @@ fn library(ui: &mut Ui, app: &mut App, p: Palette) {
 }
 
 fn is_managed(app: &App, game: &Game) -> bool {
-    game.executables
-        .iter()
-        .map(|exe| crate::scan::path_key(exe))
-        .any(|key| {
-            app.statuses.get(&key) == Some(&true) || app.driver_overrides.get(&key) == Some(&true)
-        })
+    app.statuses.get(&game.id()) == Some(&true)
+        || game
+            .executables
+            .iter()
+            .map(|exe| crate::scan::path_key(exe))
+            .any(|key| app.driver_overrides.get(&key) == Some(&true))
 }
 
 fn status(ui: &mut Ui, app: &App, game: &Game, p: Palette) {
@@ -349,7 +350,7 @@ fn game_card(ui: &mut Ui, app: &mut App, game: &Game, p: Palette, width: f32, lo
         .map_or(p.accent, |[r, g, b]| Color32::from_rgb(r, g, b));
     egui::Frame::new()
         .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.stroke))
+        .stroke(Stroke::new(1.0_f32, p.stroke))
         .corner_radius(12)
         .show(ui, |ui| {
             ui.set_width(width - 2.0);

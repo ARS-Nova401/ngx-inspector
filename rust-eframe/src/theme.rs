@@ -89,10 +89,10 @@ pub fn apply(ctx: &egui::Context, palette: Palette, light: bool) {
     v.override_text_color = Some(palette.text);
     v.panel_fill = palette.background;
     v.window_fill = palette.surface;
-    v.window_stroke = Stroke::new(1.0, palette.stroke);
+    v.window_stroke = Stroke::new(1.0_f32, palette.stroke);
     v.extreme_bg_color = palette.field;
     v.selection.bg_fill = palette.accent.gamma_multiply(0.35);
-    v.selection.stroke = Stroke::new(1.0, palette.accent_text());
+    v.selection.stroke = Stroke::new(1.0_f32, palette.accent_text());
     for widget in [
         &mut v.widgets.noninteractive,
         &mut v.widgets.inactive,
@@ -101,14 +101,14 @@ pub fn apply(ctx: &egui::Context, palette: Palette, light: bool) {
         &mut v.widgets.open,
     ] {
         widget.corner_radius = CornerRadius::same(7);
-        widget.bg_stroke = Stroke::new(1.0, palette.stroke);
-        widget.fg_stroke = Stroke::new(1.0, palette.text);
+        widget.bg_stroke = Stroke::new(1.0_f32, palette.stroke);
+        widget.fg_stroke = Stroke::new(1.0_f32, palette.text);
         widget.bg_fill = palette.field;
         widget.weak_bg_fill = palette.field;
     }
     v.widgets.hovered.weak_bg_fill = palette.stroke;
     v.widgets.active.weak_bg_fill = palette.stroke;
-    v.widgets.active.bg_stroke = Stroke::new(1.0, palette.accent_text());
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, palette.accent_text());
     v.hyperlink_color = palette.accent_text();
     v.warn_fg_color = palette.warning;
     style.visuals = v;

@@ -86,6 +86,8 @@ pub const SOURCES: &[(&str, &str)] = &[
 #[derive(Default, Deserialize, Serialize)]
 struct Manifest {
     files: BTreeMap<PathBuf, Record>,
+    #[serde(default)]
+    created_dirs: Vec<PathBuf>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -210,9 +212,8 @@ struct Directory {
 }
 
 impl Directory {
-    fn open(data: &Path, exe: &Path) -> Result<Self, String> {
-        let parent = exe.parent().ok_or("Missing game directory.")?;
-        let target = parent.canonicalize().map_err(|error| error.to_string())?;
+    fn open(data: &Path, root: &Path) -> Result<Self, String> {
+        let target = root.canonicalize().map_err(|error| error.to_string())?;
         let key = platform::sha256(scan::path_key(&target).as_bytes())?;
         let lock = Lock::take(&key)?;
         let journal = data.join("transactions").join(key);
@@ -223,7 +224,12 @@ impl Directory {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Manifest::default(),
             Err(error) => return Err(error.to_string()),
         };
-        if manifest.files.keys().any(|entry| !leaf(entry)) {
+        if manifest
+            .files
+            .keys()
+            .chain(&manifest.created_dirs)
+            .any(|entry| !leaf(entry))
+        {
             return Err("Invalid recovery journal paths.".into());
         }
         Ok(Self {
@@ -270,8 +276,18 @@ impl Directory {
             return Err("The selected package contains no recognized files.".into());
         }
         let mut records = BTreeMap::new();
+        let mut directories = std::collections::BTreeSet::new();
         for (relative, bytes) in &files {
             let path = safe_target(&self.target, relative)?;
+            for parent in relative
+                .ancestors()
+                .skip(1)
+                .take_while(|path| !path.as_os_str().is_empty())
+            {
+                if !safe_target(&self.target, parent)?.exists() {
+                    directories.insert(parent.to_owned());
+                }
+            }
             let previous_hash = hash_file(&path)?;
             let key = scan::path_key(relative);
             if self
@@ -324,6 +340,7 @@ impl Directory {
             );
         }
         self.manifest.files.extend(records);
+        self.manifest.created_dirs.extend(directories);
         self.save()?;
         for (relative, bytes) in &files {
             let install = (|| {
@@ -391,7 +408,23 @@ impl Directory {
                 fs::remove_file(&path).map_err(|error| error.to_string())?;
             }
         }
+        self.manifest
+            .created_dirs
+            .sort_unstable_by_key(|path| std::cmp::Reverse(path.components().count()));
+        for directory in &self.manifest.created_dirs {
+            let path = safe_target(&self.target, directory)?;
+            match fs::remove_dir(path) {
+                Ok(()) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                    ) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
         self.manifest.files.clear();
+        self.manifest.created_dirs.clear();
         self.save()
     }
 }
@@ -429,21 +462,21 @@ fn validate(game: &Game, exe: &Path, confirmed: bool) -> Result<(), String> {
     {
         return Err("Game file overrides are blocked for multiplayer or anti-cheat titles.".into());
     }
-    if platform::process_running(exe)? {
+    if platform::processes_running(&game.executables)? {
         return Err("Close the game before changing its files.".into());
     }
     Ok(())
 }
 
-pub fn inspect(data: &Path, exe: &Path) -> Result<Status, String> {
-    Directory::open(data, exe)?.inspect()
+pub fn inspect(data: &Path, root: &Path) -> Result<Status, String> {
+    Directory::open(data, root)?.inspect()
 }
 
-pub fn restore(data: &Path, exe: &Path) -> Result<Status, String> {
-    if platform::process_running(exe)? {
+pub fn restore(data: &Path, game: &Game) -> Result<Status, String> {
+    if platform::processes_running(&game.executables)? {
         return Err("Close the game before restoring its files.".into());
     }
-    let mut directory = Directory::open(data, exe)?;
+    let mut directory = Directory::open(data, &game.root)?;
     directory.restore()?;
     directory.inspect()
 }
@@ -452,6 +485,7 @@ pub fn swap(
     data: &Path,
     game: &Game,
     exe: &Path,
+    destination: &Path,
     tag: &str,
     component: Component,
     confirmed: bool,
@@ -461,12 +495,24 @@ pub fn swap(
         .ok_or("Download this release to the local cache first.")?;
     online::verify_nvidia(&source)?;
     let bytes = platform::read_bounded(&source, MAX_DLL).map_err(|error| error.to_string())?;
-    let mut directory = Directory::open(data, exe)?;
-    directory.install(
-        BTreeMap::from([(PathBuf::from(component.filename()), bytes)]),
-        &format!("SDK {tag}"),
-        true,
-    )?;
+    let mut directory = Directory::open(data, &game.root)?;
+    if !destination
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(component.filename()))
+    {
+        return Err("The selected game DLL does not match the DLSS component.".into());
+    }
+    let dest = destination
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let relative = dest
+        .strip_prefix(&directory.target)
+        .map_err(|_| "Select a DLL inside the game installation.")?;
+    if platform::pe_machine(&safe_target(&directory.target, relative)?)? != 0x8664 {
+        return Err("Only Windows x64 DLSS DLLs can use this SDK cache.".into());
+    }
+    let path = relative.to_owned();
+    directory.install(BTreeMap::from([(path, bytes)]), &format!("SDK {tag}"), true)?;
     directory.inspect()
 }
 
@@ -674,7 +720,7 @@ pub fn install(
     if !method.accepts(game.api) {
         return Err("The selected method does not match the configured graphics API.".into());
     }
-    let mut directory = Directory::open(data, exe)?;
+    let mut directory = Directory::open(data, &game.root)?;
     if directory
         .manifest
         .files
@@ -683,6 +729,93 @@ pub fn install(
     {
         return Err("Restore the managed neural package before installing another one.".into());
     }
-    directory.install(payload.files, method.label(), false)?;
+    let folder = exe
+        .parent()
+        .ok_or("Missing game directory.")?
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let relative = folder
+        .strip_prefix(&directory.target)
+        .map_err(|_| "Choose a game executable inside its installation.")?;
+    let files = payload
+        .files
+        .into_iter()
+        .map(|(path, bytes)| (relative.join(path), bytes))
+        .collect();
+    directory.install(files, method.label(), false)?;
     directory.inspect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let folder =
+                std::env::temp_dir().join(format!("ngx-test-{}-{name}", std::process::id()));
+            fs::create_dir(&folder).unwrap();
+            fs::create_dir(folder.join("game")).unwrap();
+            Self(folder)
+        }
+
+        fn open(&self) -> Directory {
+            Directory::open(&self.0.join("data"), &self.0.join("game")).unwrap()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn repeated_dll_updates_keep_first_original_and_preserve_ini() {
+        let fixture = Fixture::new("swap");
+        let mut directory = fixture.open();
+        let key = PathBuf::from("nvngx_dlss.dll");
+        let game_dll = directory.target.join(&key);
+        let ini = directory.target.join("game.ini");
+        fs::write(&game_dll, b"original").unwrap();
+        fs::write(&ini, b"settings").unwrap();
+        for bytes in [b"update 1", b"update 2"] {
+            directory
+                .install(
+                    BTreeMap::from([(key.clone(), bytes.to_vec())]),
+                    "SDK v1.0",
+                    true,
+                )
+                .unwrap();
+            assert_eq!(fs::read(&game_dll).unwrap(), bytes);
+        }
+        directory.restore().unwrap();
+        assert_eq!(fs::read(&game_dll).unwrap(), b"original");
+        assert_eq!(fs::read(&ini).unwrap(), b"settings");
+        assert!(directory.inspect().unwrap().components.is_empty());
+    }
+
+    #[test]
+    fn external_edit_stops_restore_and_empty_install_folders_are_removed() {
+        let fixture = Fixture::new("restore");
+        let mut directory = fixture.open();
+        let key = PathBuf::from(r"reshade-shaders\Shaders\DLSS5_Feed.fx");
+        let game_file = directory.target.join(&key);
+        directory
+            .install(
+                BTreeMap::from([(key, b"staged shader".to_vec())]),
+                "Feeder",
+                false,
+            )
+            .unwrap();
+        fs::write(&game_file, b"user changes").unwrap();
+        assert!(directory.inspect().unwrap().altered);
+        assert!(directory.restore().is_err());
+        assert_eq!(fs::read(&game_file).unwrap(), b"user changes");
+        fs::write(&game_file, b"staged shader").unwrap();
+        directory.restore().unwrap();
+        assert!(!directory.target.join("reshade-shaders").exists());
+    }
 }
