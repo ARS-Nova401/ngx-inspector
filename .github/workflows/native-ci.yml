@@ -33,15 +33,7 @@ jobs:
         run: |
           $setup = Get-Item dist-release/*-setup.exe
           $portable = Get-Item dist-release/*-portable.exe
-          $target = Join-Path $env:RUNNER_TEMP 'ngx-inspector-installer-test'
-          $install = Start-Process -FilePath $setup.FullName -ArgumentList "/S /D=$target" -WindowStyle Hidden -Wait -PassThru
-          if ($install.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $target '.installed'))) {
-            throw 'The installer did not complete successfully'
-          }
-          $app = Join-Path $target 'ngx-inspector.exe'
-          if ((Get-FileHash $app).Hash -ne (Get-FileHash $portable.FullName).Hash) {
-            throw 'Portable and installed applications differ'
-          }
+          .\.github\scripts\test-windows-installer.ps1 -Setup $setup.FullName -Portable $portable.FullName
       - name: Upload Windows packages
         uses: actions/upload-artifact@v6
         with:

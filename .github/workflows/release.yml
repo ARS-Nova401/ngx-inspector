@@ -53,6 +53,12 @@ jobs:
       - name: Build Windows packages
         shell: pwsh
         run: .\build-windows.ps1 -RequireInstaller
+      - name: Smoke-test Windows installer
+        shell: pwsh
+        run: |
+          $setup = Get-Item dist-release/*-setup.exe
+          $portable = Get-Item dist-release/*-portable.exe
+          .\.github\scripts\test-windows-installer.ps1 -Setup $setup.FullName -Portable $portable.FullName
       - name: Attest Windows binaries
         uses: actions/attest-build-provenance@v3
         with:
