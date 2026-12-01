@@ -12,6 +12,8 @@ use std::{
 
 static STAGE_ID: AtomicU64 = AtomicU64::new(0);
 const RESHADE_SETUP: &str = "ReShade_Setup_6.8.0_Addon.exe";
+// Hash of the official setup recorded by ScoopInstaller/Versions, bucket/reshade-addons.json.
+const RESHADE_HASH: &str = "afe4c8f13048306307983b8b3d41d5bf00a86820440b0e57dea10950e1176445";
 const HEADERS: &str = "https://raw.githubusercontent.com/crosire/reshade-shaders/fd0022170615ce0d8162d219bff07232fa6dd84f/Shaders";
 
 pub fn automatic(method: Method, api: Api, machine: Option<u16>) -> bool {
@@ -119,33 +121,20 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     platform::atomic_write(path, bytes).map_err(|error| error.to_string())
 }
 
-fn verify_reshade(path: &Path) -> Result<(), String> {
-    platform::powershell(
-        r#"
-        $ErrorActionPreference='Stop'
-        $check=Get-AuthenticodeSignature -LiteralPath $env:NGX_PATH_0
-        if ($check.Status -ne 'Valid' -or
-            $check.SignerCertificate.Thumbprint -ne '589690208A5E52FB96980C4A6698F50ACD47C49F') {
-            throw ('ReShade setup signature did not match the publisher certificate: ' + $check.Status)
-        }
-        "#,
-        &[path],
-    )?;
-    Ok(())
-}
-
-fn reshade(data: &Path, scratch: &Path) -> Result<PathBuf, String> {
+fn reshade(data: &Path) -> Result<PathBuf, String> {
     let path = data.join("cache/dependencies").join(RESHADE_SETUP);
-    if path.is_file() && verify_reshade(&path).is_ok() {
-        return Ok(path);
+    if let Ok(bytes) = platform::read_bounded(&path, 8_000_000) {
+        if platform::sha256(&bytes)? == RESHADE_HASH {
+            return Ok(path);
+        }
     }
     let bytes = online::get(
         &format!("https://reshade.me/downloads/{RESHADE_SETUP}"),
-        55_000_000,
+        8_000_000,
     )?;
-    let checked = scratch.join(RESHADE_SETUP);
-    write(&checked, &bytes)?;
-    verify_reshade(&checked)?;
+    if platform::sha256(&bytes)? != RESHADE_HASH {
+        return Err("The vendor ReShade setup does not match the pinned SHA-256 digest.".into());
+    }
     write(&path, &bytes)?;
     Ok(path)
 }
@@ -236,8 +225,8 @@ pub fn download(
     };
     let stage_proxy = package.join(proxy);
 
-    progress("Fetching the signed ReShade add-on build");
-    let setup = reshade(data, &scratch.0)?;
+    progress("Fetching and verifying the ReShade add-on build");
+    let setup = reshade(data)?;
     let mut rules = vec![(
         if machine == 0x14c {
             r"^ReShade32\.dll$"
