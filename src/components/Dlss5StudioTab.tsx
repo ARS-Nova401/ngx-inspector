@@ -1,0 +1,857 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Cpu,
+  Download,
+  ExternalLink,
+  HardDriveDownload,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles,
+  Unlock,
+} from 'lucide-react';
+import type {
+  Dlss5StackId,
+  DlssVersionRecord,
+  GameDlss5Settings,
+  GameProfile,
+  ModDependencyRecord,
+  NeuralModelScale,
+  Nexus222FgMode,
+  RtxGpuSpec,
+  UpscalerMode,
+} from '../types/domain';
+import {
+  compareVersionStrings,
+  DLSS5_MOD_STACKS,
+  evaluateGpuForDlss5,
+  getApiStackGuidance,
+  getMissingStackDependencies,
+  isMultiplayerInjectionLocked,
+  MULTIPLAYER_CONFIRMATION_PHRASE,
+  verifyMultiplayerUnlockGate,
+} from '../utils/dlss5Engine';
+
+interface Dlss5StudioTabProps {
+  game: GameProfile;
+  activeGpu: RtxGpuSpec;
+  gpuPresetOptionalEnabled: boolean;
+  dlssCatalog: DlssVersionRecord[];
+  dependencies: ModDependencyRecord[];
+  controlHeightPx: number;
+  onUpdateDlss5: (patch: Partial<GameDlss5Settings>) => void;
+  onInstallDlss5: () => void;
+  onUninstallDlss5: (resetDriverDrs?: boolean) => void;
+  onUpdateGameDlssVersionsOnly: () => void;
+  onApplyGpuOptimal: () => void;
+  onSetGpuPresetOptional: (enabled: boolean) => void;
+  onInstallAllDependencies: () => void;
+  onForceDisableDriverAa: () => void;
+  onOpenDlssDownloads: () => void;
+}
+
+const REFERENCE_MATRIX_ROWS = [
+  {
+    key: 'dx12_native',
+    typeLabel: 'DirectX 12 + Native DLSS',
+    stackLabel: 'RenoDX (via ReShade Add-on) or OptiScaler',
+    notes: 'Easiest & most stable. Hooks directly into existing DLSS motion vectors and depth buffers.',
+  },
+  {
+    key: 'dx12_no_dlss',
+    typeLabel: 'DirectX 12 (No DLSS)',
+    stackLabel: 'DLSS5-Feeder + LumeniteFX / ReShade',
+    notes: 'Emulates DLSS calls and pulls depth/motion vectors through ReShade shaders so Neural Rendering can run.',
+  },
+  {
+    key: 'dx11',
+    typeLabel: 'DirectX 11 (With or Without DLSS)',
+    stackLabel: 'OptiScaler (DX12 Bridge) or dlss5-dx11-bridge',
+    notes: 'Translates DX11 calls to DX12 on the fly. Turn off in-game MSAA/SSAA so ReShade can read the depth buffer.',
+  },
+  {
+    key: 'vulkan',
+    typeLabel: 'Vulkan',
+    stackLabel: 'OptiScaler (DX12 Bridge) or DLSS5-Feeder',
+    notes: 'Hit-or-miss. Requires bridging Vulkan to DX12 or feeding optical flow via ReShade; works in some titles and emulators (like RPCS3) but crashes in others.',
+  },
+  {
+    key: 'dx9_10',
+    typeLabel: 'Legacy DirectX 9 / 10',
+    stackLabel: 'GITC + Lumenite TRAA or DXVK + DLSS5-Feeder',
+    notes: 'Requires wrapping older DX calls first (e.g., via DXVK) or using community wrappers like GITC that hook ReShade motion vectors without native DLSS.',
+  },
+];
+
+const NEURAL_SCALES: NeuralModelScale[] = [50, 67, 75, 85, 100];
+const UPSCALER_MODES: UpscalerMode[] = [
+  'DLSS Performance',
+  'DLSS Balanced',
+  'DLSS Quality',
+  'DLAA',
+];
+
+const FG_OPTIONS: { value: Nexus222FgMode; label: string }[] = [
+  { value: 'off', label: 'Off (No Frame Generation)' },
+  { value: 'native_2x', label: 'Hardware Optical Flow 2x (RTX 40 / 50 Series)' },
+  { value: 'nexus222_fsr3_bridge', label: 'Nexus Mods #222 Universal FG Bridge (RTX 30 / 40 / 50)' },
+  { value: 'nexus222_low_latency', label: 'Nexus Mods #222 Low-Latency Pacing Profile' },
+  { value: 'blackwell_mfg_3x', label: 'Blackwell 3x Multi-Frame Generation (RTX 50 Series)' },
+  { value: 'blackwell_mfg_4x', label: 'Blackwell 4x Multi-Frame Generation (RTX 50 Series)' },
+];
+
+export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
+  game,
+  activeGpu,
+  gpuPresetOptionalEnabled,
+  dlssCatalog,
+  dependencies,
+  controlHeightPx,
+  onUpdateDlss5,
+  onInstallDlss5,
+  onUninstallDlss5,
+  onUpdateGameDlssVersionsOnly,
+  onApplyGpuOptimal,
+  onSetGpuPresetOptional,
+  onInstallAllDependencies,
+  onForceDisableDriverAa,
+  onOpenDlssDownloads,
+}) => {
+  const [showUnlockDialog, setShowUnlockDialog] = useState(false);
+  const [checkDllDetection, setCheckDllDetection] = useState(false);
+  const [checkAccountBan, setCheckAccountBan] = useState(false);
+  const [confirmPhrase, setConfirmPhrase] = useState('');
+
+  const locked = isMultiplayerInjectionLocked(
+    game.isMultiplayer,
+    game.dlss5.multiplayerOverrideUnlocked,
+  );
+
+  const guidance = getApiStackGuidance(game.api, game.hasNativeDlss);
+  const activeStackSpec = DLSS5_MOD_STACKS[game.dlss5.overrideStack];
+  const gpuAssessment = evaluateGpuForDlss5(
+    activeGpu,
+    game.dlss5,
+    gpuPresetOptionalEnabled,
+  );
+
+  const requiredDeps = dependencies.filter((d) =>
+    activeStackSpec.requiredDependencies.includes(d.id),
+  );
+  const missingDeps = getMissingStackDependencies(
+    game.dlss5.overrideStack,
+    dependencies,
+  );
+
+  const cachedSrVersions = dlssCatalog.filter(
+    (v) => v.cachedLocally && v.kind === 'dlss_sr',
+  );
+  const cachedFgVersions = dlssCatalog.filter(
+    (v) => v.cachedLocally && v.kind === 'dlss_fg',
+  );
+  const cachedNeuralRuntimes = dlssCatalog.filter(
+    (v) => v.cachedLocally && v.kind === 'dlss5_neural',
+  );
+
+  // Check if a newer DLSS SR or Neural version exists in the catalog than currently selected on this game
+  const newestCatalogSr = [...dlssCatalog]
+    .filter((v) => v.kind === 'dlss_sr')
+    .sort((a, b) => compareVersionStrings(b.version, a.version))[0];
+  const newestCatalogNeural = [...dlssCatalog]
+    .filter((v) => v.kind === 'dlss5_neural')
+    .sort((a, b) => compareVersionStrings(b.version, a.version))[0];
+
+  const hasNewerDlssAvailable =
+    (newestCatalogSr &&
+      compareVersionStrings(
+        newestCatalogSr.version,
+        game.dlss5.selectedDlssSrVersion,
+      ) > 0) ||
+    (newestCatalogNeural &&
+      compareVersionStrings(
+        newestCatalogNeural.version,
+        game.dlss5.selectedDlssNeuralVersion,
+      ) > 0);
+
+  const activeMatrixRowKey =
+    game.api === 'DX12' && game.hasNativeDlss
+      ? 'dx12_native'
+      : game.api === 'DX12'
+        ? 'dx12_no_dlss'
+        : game.api === 'DX11'
+          ? 'dx11'
+          : game.api === 'Vulkan'
+            ? 'vulkan'
+            : 'dx9_10';
+
+  const canConfirmUnlock = verifyMultiplayerUnlockGate({
+    understandDllDetection: checkDllDetection,
+    understandAccountBanRisk: checkAccountBan,
+    confirmationText: confirmPhrase,
+  });
+
+  const handleCompleteMultiplayerUnlock = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canConfirmUnlock) return;
+    onUpdateDlss5({ multiplayerOverrideUnlocked: true });
+    setShowUnlockDialog(false);
+    setCheckDllDetection(false);
+    setCheckAccountBan(false);
+    setConfirmPhrase('');
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* 1. MULTIPLAYER ANTI-CHEAT SAFETY BLOCK */}
+      {game.isMultiplayer && (
+        <section
+          aria-label="Multiplayer Anti-Cheat Protection"
+          className={`p-5 rounded-xl border ${
+            locked
+              ? 'border-red-500/45 bg-red-50/70 dark:bg-red-950/25'
+              : 'border-amber-500/45 bg-amber-50/70 dark:bg-amber-950/20'
+          }`}
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1.5 max-w-3xl">
+              <div className="flex items-center gap-2 text-sm font-bold text-red-800 dark:text-red-300">
+                <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {locked
+                    ? `DLL Injection Blocked — Online Anti-Cheat Detected (${game.antiCheatName ?? 'Active Anti-Cheat'})`
+                    : `Anti-Cheat Lock Overridden for ${game.title} — Proceed Strictly Offline`}
+                </span>
+              </div>
+              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                Injecting <code className="font-mono">dxgi.dll</code>, ReShade depth add-ons, or
+                modified DLSS 5 neural libraries into multiplayer games violates Terms of Service
+                and triggers automated bans in {game.antiCheatName ?? 'anti-cheat software'}.
+              </p>
+            </div>
+
+            <div className="shrink-0">
+              {locked ? (
+                <button
+                  type="button"
+                  onClick={() => setShowUnlockDialog(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-red-600/50 bg-white dark:bg-slate-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer whitespace-nowrap"
+                >
+                  <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Multi-Step Safety Override...</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUninstallDlss5(false);
+                    onUpdateDlss5({ multiplayerOverrideUnlocked: false, enabled: false });
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 cursor-pointer whitespace-nowrap"
+                >
+                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Uninstall &amp; Re-Lock Anti-Cheat</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showUnlockDialog && locked && (
+            <form
+              onSubmit={handleCompleteMultiplayerUnlock}
+              className="mt-4 pt-4 border-t border-red-500/30 space-y-3"
+            >
+              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Complete all 3 confirmation steps to unlock DLL &amp; DLSS 5 overrides for{' '}
+                {game.title}:
+              </p>
+
+              <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={checkDllDetection}
+                  onChange={(e) => setCheckDllDetection(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-400"
+                />
+                <span>
+                  1. I understand that injecting <code className="font-mono">dxgi.dll</code>,
+                  OptiScaler, RenoDX, or custom DLSS DLLs modifies the game process and breaks
+                  online Terms of Service.
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={checkAccountBan}
+                  onChange={(e) => setCheckAccountBan(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-400"
+                />
+                <span>
+                  2. I accept full responsibility for potential permanent account bans from{' '}
+                  {game.antiCheatName ?? 'anti-cheat systems'} and will only launch with anti-cheat
+                  disabled / offline.
+                </span>
+              </label>
+
+              <div className="space-y-1 max-w-md">
+                <label
+                  htmlFor="mp-confirm-phrase"
+                  className="block text-xs font-medium text-slate-800 dark:text-slate-200"
+                >
+                  3. Type <code className="font-mono font-bold">{MULTIPLAYER_CONFIRMATION_PHRASE}</code>{' '}
+                  to confirm:
+                </label>
+                <input
+                  id="mp-confirm-phrase"
+                  type="text"
+                  value={confirmPhrase}
+                  onChange={(e) => setConfirmPhrase(e.target.value)}
+                  placeholder={MULTIPLAYER_CONFIRMATION_PHRASE}
+                  className="w-full px-3 py-2 min-h-[40px] text-xs font-mono rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700"
+                />
+              </div>
+
+              <div className="flex items-center gap-2.5 pt-1">
+                <button
+                  type="submit"
+                  disabled={!canConfirmUnlock}
+                  className="px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  Confirm &amp; Unlock Injection
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowUnlockDialog(false)}
+                  className="px-4 py-2 min-h-[40px] text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  Keep Protected
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
+
+      {/* 2. ONE-CLICK INSTALL, NON-DESTRUCTIVE UPDATE & CLEAN UNINSTALL (RESTORE ORIGINAL STATE) */}
+      <section
+        aria-label="DLSS 5 Neural Rendering Installation and Restoration"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4"
+      >
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+              {game.dlss5.installed
+                ? `DLSS 5 Neural Rendering Installed (${activeStackSpec.shortName})`
+                : 'Original Vanilla Game State — DLSS 5 Not Installed'}
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {game.dlss5.installed
+                ? game.dlss5.originalStateBackedUp
+                  ? 'Original game nvngx_dlss.dll is backed up (.bak). Uninstalling removes all mod files and restores the exact original game directory.'
+                  : 'Mod stack files are staged in the game directory. Uninstalling cleanly removes all injected DLLs and shaders.'
+                : game.dlss5.restoredToOriginalAt
+                  ? `Cleanly uninstalled and restored to original vanilla game state at ${game.dlss5.restoredToOriginalAt}.`
+                  : 'Install DLSS 5 Neural Rendering into this game folder, or keep the game untouched in its original state.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {hasNewerDlssAvailable && (
+              <button
+                type="button"
+                disabled={locked}
+                onClick={onUpdateGameDlssVersionsOnly}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-lime-600/60 bg-lime-50 dark:bg-lime-950/35 text-lime-800 dark:text-lime-300 hover:bg-lime-100 dark:hover:bg-lime-950/50 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Update DLSS DLLs Only (Keep Settings)</span>
+              </button>
+            )}
+
+            {!game.dlss5.installed ? (
+              <button
+                type="button"
+                disabled={locked || missingDeps.length > 0}
+                onClick={onInstallDlss5}
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 text-white dark:text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              >
+                <HardDriveDownload className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Install DLSS 5 Neural Rendering</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={locked}
+                  aria-pressed={game.dlss5.enabled}
+                  onClick={() => onUpdateDlss5({ enabled: !game.dlss5.enabled })}
+                  className={`px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
+                    game.dlss5.enabled
+                      ? 'bg-lime-700 dark:bg-lime-600 border-lime-700 dark:border-lime-500 text-white dark:text-slate-950'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  {game.dlss5.enabled ? 'Override Active' : 'Override Paused'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onUninstallDlss5(false)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-red-500/45 bg-white dark:bg-slate-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Uninstall &amp; Restore Original Game</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Staged File Manifest or Required Stack Dependencies */}
+        <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-1.5">
+            <div className="font-semibold text-slate-700 dark:text-slate-300">
+              {game.dlss5.installed
+                ? `Staged Files in ${game.executable} Folder (${game.dlss5.installedFiles.length})`
+                : 'Game Directory Status'}
+            </div>
+            {game.dlss5.installed && game.dlss5.installedFiles.length > 0 ? (
+              <div className="font-mono text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                {game.dlss5.installedFiles.join(' · ')}
+              </div>
+            ) : (
+              <div className="text-slate-500 dark:text-slate-400">
+                No custom DLLs, ReShade hooks, or shaders injected. Game folder matches unmodified
+                distribution.
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                Required Stack Dependencies ({requiredDeps.length - missingDeps.length}/
+                {requiredDeps.length} Present)
+              </span>
+              {missingDeps.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onInstallAllDependencies}
+                  className="font-semibold text-lime-700 dark:text-lime-400 hover:underline cursor-pointer"
+                >
+                  Install Missing Dependencies
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-slate-400">
+              {requiredDeps.map((dep) => (
+                <a
+                  key={dep.id}
+                  href={dep.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={`inline-flex items-center gap-1 hover:underline ${
+                    dep.installed
+                      ? 'text-slate-700 dark:text-slate-300'
+                      : 'text-amber-700 dark:text-amber-400 font-semibold'
+                  }`}
+                >
+                  <span>
+                    {dep.name.split(' ')[0]} ({dep.installed ? 'Ready' : 'Missing'})
+                  </span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. BROAD RTX 30 / 40 / 50 SERIES ADVISOR (OPTIONAL PRESET) */}
+      <section
+        aria-label="Broad RTX Series Advisor"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Cpu className="w-4 h-4 text-lime-600 dark:text-lime-400" aria-hidden="true" />
+              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
+                {activeGpu.name} Profile ({gpuPresetOptionalEnabled ? 'Optional Preset Active' : 'Manual Scaling Mode'})
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {gpuAssessment.fpsHitAdvisory}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              aria-pressed={gpuPresetOptionalEnabled}
+              onClick={() => onSetGpuPresetOptional(!gpuPresetOptionalEnabled)}
+              className={`px-3 py-2 min-h-[40px] text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
+                gpuPresetOptionalEnabled
+                  ? 'border-lime-600/60 bg-lime-50 dark:bg-lime-950/35 text-lime-800 dark:text-lime-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {gpuPresetOptionalEnabled
+                ? 'Use GPU Series Profile: On'
+                : 'GPU Profile: Off (Manual)'}
+            </button>
+
+            {gpuPresetOptionalEnabled && (
+              <button
+                type="button"
+                disabled={locked}
+                onClick={onApplyGpuOptimal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-lime-600 dark:text-lime-400" aria-hidden="true" />
+                <span>Apply {activeGpu.series} Series Preset</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {gpuAssessment.warnings.length > 0 ? (
+          <div className="p-3.5 rounded-lg border border-amber-500/40 bg-amber-50/60 dark:bg-amber-950/20 space-y-1.5">
+            {gpuAssessment.warnings.map((warn, i) => (
+              <div
+                key={i}
+                className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{warn}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 text-xs text-lime-800 dark:text-lime-300">
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>
+              {gpuPresetOptionalEnabled
+                ? `Balanced for ${activeGpu.name}`
+                : 'Custom user scaling active'}{' '}
+              (Estimated neural + FG VRAM overhead: {gpuAssessment.estimatedVramOverheadGb} GB).
+            </span>
+          </div>
+        )}
+      </section>
+
+      {/* 4. PER-GAME DLSS VERSION SWAP & NEURAL OVERRIDE CONTROLS */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* Left Card: Cached DLSS DLL Swapper + API Override Stack */}
+        <section
+          aria-label="DLSS DLL Swapper and API Override Method"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              01. Per-Game DLSS Version &amp; API Injection Stack
+            </h3>
+            <button
+              type="button"
+              onClick={onOpenDlssDownloads}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-lime-700 dark:text-lime-400 hover:underline cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                NVIDIA/DLSS Cache ({cachedNeuralRuntimes.length + cachedSrVersions.length})
+              </span>
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label
+                htmlFor="dlss-sr-version-select"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                DLSS Super Resolution DLL (github.com/NVIDIA/DLSS)
+              </label>
+              <select
+                id="dlss-sr-version-select"
+                disabled={locked}
+                value={game.dlss5.selectedDlssSrVersion}
+                onChange={(e) => onUpdateDlss5({ selectedDlssSrVersion: e.target.value })}
+                style={{ minHeight: `${controlHeightPx}px` }}
+                className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
+              >
+                {cachedSrVersions.map((v) => (
+                  <option key={v.id} value={v.version}>
+                    v{v.version} — {v.architectureLabel} ({v.binaryName})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="dlss5-neural-version-select"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                DLSS 5 Neural Rendering Runtime (nvngx_dlssnr.dll)
+              </label>
+              <select
+                id="dlss5-neural-version-select"
+                disabled={locked}
+                value={game.dlss5.selectedDlssNeuralVersion}
+                onChange={(e) => onUpdateDlss5({ selectedDlssNeuralVersion: e.target.value })}
+                style={{ minHeight: `${controlHeightPx}px` }}
+                className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
+              >
+                {cachedNeuralRuntimes.map((v) => (
+                  <option key={v.id} value={v.version}>
+                    v{v.version} — {v.architectureLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="dlss5-stack-select"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                DLSS 5 Override Stack ({guidance.gameTypeLabel})
+              </label>
+              <select
+                id="dlss5-stack-select"
+                disabled={locked}
+                value={game.dlss5.overrideStack}
+                onChange={(e) =>
+                  onUpdateDlss5({ overrideStack: e.target.value as Dlss5StackId })
+                }
+                style={{ minHeight: `${controlHeightPx}px` }}
+                className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
+              >
+                {Object.values(DLSS5_MOD_STACKS).map((stack) => {
+                  const isRecommended = guidance.recommendedStacks.includes(stack.id);
+                  return (
+                    <option key={stack.id} value={stack.id}>
+                      {isRecommended ? '★ Recommended: ' : ''}
+                      {stack.name} [{stack.stability}]
+                    </option>
+                  );
+                })}
+              </select>
+              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {activeStackSpec.howItWorks} {activeStackSpec.caveats}
+              </p>
+            </div>
+
+            {activeStackSpec.requiresDisableMsaa && (
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-slate-700 dark:text-slate-300">
+                  <span className="font-semibold">Depth Buffer Requirement:</span> Turn off
+                  in-game MSAA/SSAA so ReShade can read the depth buffer cleanly.
+                </div>
+                <button
+                  type="button"
+                  disabled={locked}
+                  onClick={() => {
+                    onForceDisableDriverAa();
+                    onUpdateDlss5({ disableInGameMsaaConfirmed: true });
+                  }}
+                  className="px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 shrink-0 cursor-pointer disabled:opacity-40"
+                >
+                  Force Driver AA Off
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Right Card: Tame the FPS Hit + Nexus Mods #222 Frame Gen */}
+        <section
+          aria-label="Frame Generation and Performance Optimization"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              02. Performance Scaling &amp; Nexus Mods #222 Frame Gen
+            </h3>
+            <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+              nexusmods.com/site/mods/222
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label
+                htmlFor="upscaler-pairing-select"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Upscaler Pairing (Tame Neural Rendering Overhead)
+              </label>
+              <select
+                id="upscaler-pairing-select"
+                disabled={locked}
+                value={game.dlss5.upscalerMode}
+                onChange={(e) =>
+                  onUpdateDlss5({ upscalerMode: e.target.value as UpscalerMode })
+                }
+                style={{ minHeight: `${controlHeightPx}px` }}
+                className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
+              >
+                {UPSCALER_MODES.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                    {gpuPresetOptionalEnabled && m === activeGpu.recommendedUpscaler
+                      ? ` (Recommended for ${activeGpu.series} Series)`
+                      : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs mb-1.5">
+                <span className="font-medium text-slate-700 dark:text-slate-300">
+                  OptiScaler Neural Model Resolution
+                </span>
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                  {game.dlss5.neuralModelScale}%
+                </span>
+              </div>
+              <div
+                className="grid grid-cols-5 gap-1.5"
+                role="group"
+                aria-label="OptiScaler Neural Model Resolution"
+              >
+                {NEURAL_SCALES.map((scale) => {
+                  const selected = game.dlss5.neuralModelScale === scale;
+                  return (
+                    <button
+                      key={scale}
+                      type="button"
+                      disabled={locked}
+                      aria-pressed={selected}
+                      onClick={() => onUpdateDlss5({ neuralModelScale: scale })}
+                      className={`py-2 min-h-[38px] text-xs font-mono tabular-nums rounded-lg border transition-colors cursor-pointer disabled:opacity-40 ${
+                        selected
+                          ? 'bg-lime-700 dark:bg-lime-600 border-lime-700 dark:border-lime-500 text-white dark:text-slate-950 font-semibold'
+                          : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
+                      }`}
+                    >
+                      {scale}%
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="nexus222-fg-select"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Advanced Frame Generation &amp; Pacing (Nexus Mods #222)
+              </label>
+              <select
+                id="nexus222-fg-select"
+                disabled={locked}
+                value={game.dlss5.nexus222FgMode}
+                onChange={(e) =>
+                  onUpdateDlss5({ nexus222FgMode: e.target.value as Nexus222FgMode })
+                }
+                style={{ minHeight: `${controlHeightPx}px` }}
+                className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
+              >
+                {FG_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="dlss-fg-dll-select"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Frame Generation DLL Binary (Local Cache)
+              </label>
+              <select
+                id="dlss-fg-dll-select"
+                disabled={locked}
+                value={game.dlss5.selectedDlssFgVersion}
+                onChange={(e) => onUpdateDlss5({ selectedDlssFgVersion: e.target.value })}
+                style={{ minHeight: `${controlHeightPx}px` }}
+                className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
+              >
+                {cachedFgVersions.map((v) => (
+                  <option key={v.id} value={v.version}>
+                    v{v.version} — {v.architectureLabel} ({v.binaryName})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* 5. COMPLETE API & ENGINE COMPATIBILITY REFERENCE MATRIX */}
+      <section
+        aria-label="DLSS 5 API Compatibility Matrix"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass overflow-hidden"
+      >
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+            03. Engine &amp; API Mod Stack Reference Matrix
+          </h3>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Matched pipeline for {game.title}:{' '}
+            <strong className="text-slate-900 dark:text-slate-200">{guidance.gameTypeLabel}</strong>
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 bg-slate-50/40 dark:bg-slate-950/30">
+                <th className="py-2.5 px-4 font-semibold">Game Type &amp; API</th>
+                <th className="py-2.5 px-4 font-semibold">Recommended Mod Stack</th>
+                <th className="py-2.5 px-4 font-semibold">How It Works &amp; Caveats</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80">
+              {REFERENCE_MATRIX_ROWS.map((row) => {
+                const isCurrentGameMatch = row.key === activeMatrixRowKey;
+                return (
+                  <tr
+                    key={row.key}
+                    className={
+                      isCurrentGameMatch
+                        ? 'bg-lime-50/60 dark:bg-lime-950/25 text-slate-900 dark:text-white'
+                        : 'text-slate-700 dark:text-slate-300'
+                    }
+                  >
+                    <td className="py-3 px-4 font-semibold whitespace-nowrap">
+                      {row.typeLabel}
+                      {isCurrentGameMatch && (
+                        <span className="ml-2 text-[11px] font-semibold text-lime-700 dark:text-lime-400">
+                          · Active Game
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 font-mono">{row.stackLabel}</td>
+                    <td className="py-3 px-4 leading-relaxed text-slate-600 dark:text-slate-400">
+                      {row.notes}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+};

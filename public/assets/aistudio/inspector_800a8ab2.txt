@@ -1,0 +1,13 @@
+
+Game Type & API	Recommended Mod Stack	How It Works & Caveats
+DirectX 12 + Native DLSS	RenoDX (via ReShade Add-on) or OptiScaler	Easiest & most stable. Hooks directly into existing DLSS motion vectors and depth buffers.
+DirectX 12 (No DLSS)	DLSS5-Feeder + LumeniteFX / ReShade	Emulates DLSS calls and pulls depth/motion vectors through ReShade shaders so Neural Rendering can run.
+DirectX 11 (With or Without DLSS)	OptiScaler (DX12 Bridge) or dlss5-dx11-bridge	Translates DX11 calls to DX12 on the fly. Turn off in-game MSAA/SSAA so ReShade can read the depth buffer.
+Vulkan	OptiScaler (DX12 Bridge) or DLSS5-Feeder	Hit-or-miss. Requires bridging Vulkan to DX12 or feeding optical flow via ReShade; works in some titles and emulators (like RPCS3) but crashes in others.
+Legacy DirectX 9 / 10	GITC + Lumenite TRAA or DXVK + DLSS5-Feeder	Requires wrapping older DX calls first (e.g., via DXVK) or using community wrappers like GITC that hook ReShade motion vectors without native DLSS.
+
+
+Quick Tips Before You Mod
+
+• Avoid multiplayer games: Injecting dxgi.dll or custom DLSS libraries triggers anti-cheat systems.
+• Tame the FPS hit: Neural rendering adds heavy GPU overhead. If your frame rate tanks, pair it with DLSS Performance/Balanced upscaling instead of DLAA, or drop the neural model resolution in OptiScaler.

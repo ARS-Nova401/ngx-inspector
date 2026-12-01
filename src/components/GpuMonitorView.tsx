@@ -1,0 +1,513 @@
+import React, { useState } from 'react';
+import { Layers, Pause, Play, Settings2 } from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ComposedChart,
+  Legend,
+  Line,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import type { GameProfile, GpuTelemetrySample, RtxGpuSpec } from '../types/domain';
+import type { ComputedDpiLayout } from '../utils/dpiAndNip';
+
+interface GpuMonitorViewProps {
+  activeGpu: RtxGpuSpec;
+  gpuPresetOptionalEnabled: boolean;
+  games: GameProfile[];
+  samples: GpuTelemetrySample[];
+  polling: boolean;
+  showDlssOverlay: boolean;
+  showPerfOverlay: boolean;
+  dpi: ComputedDpiLayout;
+  onTogglePolling: () => void;
+  onToggleDlssOverlay: (visible: boolean) => void;
+  onTogglePerfOverlay: (visible: boolean) => void;
+  onOpenOverlaySettings: () => void;
+}
+
+type OverlayFocusMetric = 'combined' | 'clocks' | 'temps' | 'vram';
+
+export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
+  activeGpu,
+  gpuPresetOptionalEnabled,
+  games,
+  samples,
+  polling,
+  showDlssOverlay,
+  showPerfOverlay,
+  dpi,
+  onTogglePolling,
+  onToggleDlssOverlay,
+  onTogglePerfOverlay,
+  onOpenOverlaySettings,
+}) => {
+  const [focusMetric, setFocusMetric] = useState<OverlayFocusMetric>('combined');
+
+  const latest = samples[samples.length - 1] ?? {
+    timestampLabel: 'Now',
+    elapsedSec: 0,
+    coreClockMhz: activeGpu.boostClockMhz,
+    memoryClockMhz: activeGpu.memoryClockMhz,
+    tempC: 63,
+    hotspotTempC: 72,
+    vramUsedGb: 8.2,
+    gpuUtilPct: 89,
+    powerW: Math.round(activeGpu.tdpWatts * 0.8),
+    frameTimeMs: 7.1,
+  };
+
+  const dlss5ActiveGames = games.filter((g) => g.dlss5.enabled && g.dlss5.installed);
+  const totalDrsOverrides = games.reduce(
+    (sum, g) => sum + Object.keys(g.driverOverrides).length,
+    0,
+  );
+
+  return (
+    <div
+      className="max-w-[1440px] mx-auto w-full space-y-6"
+      style={{ padding: `${dpi.containerPaddingPx}px` }}
+    >
+      {/* Header & Telemetry Controls */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100">
+            Real-Time GPU Hardware Performance Overlay
+          </h1>
+          <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            <span>{activeGpu.name}</span>
+            <span aria-hidden="true">·</span>
+            <span>{activeGpu.architecture} Architecture</span>
+            <span aria-hidden="true">·</span>
+            <span>{activeGpu.tensorCoresGen}</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {gpuPresetOptionalEnabled
+                ? 'Broad Series Preset Active'
+                : 'Manual Custom Scaling Mode'}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            aria-pressed={showDlssOverlay}
+            onClick={() => onToggleDlssOverlay(!showDlssOverlay)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
+              showDlssOverlay
+                ? 'border-lime-600/60 bg-lime-50 dark:bg-lime-950/35 text-lime-800 dark:text-lime-300'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>DLSS Indicator: {showDlssOverlay ? 'On' : 'Off'}</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={showPerfOverlay}
+            onClick={() => onTogglePerfOverlay(!showPerfOverlay)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
+              showPerfOverlay
+                ? 'border-lime-600/60 bg-lime-50 dark:bg-lime-950/35 text-lime-800 dark:text-lime-300'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            <span>Mini Perf HUD: {showPerfOverlay ? 'On' : 'Off'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onTogglePolling}
+            className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            {polling ? (
+              <>
+                <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Pause Telemetry</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Resume Telemetry</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Hardware Readouts */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Core &amp; Mem Clock</div>
+          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {latest.coreClockMhz} MHz
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
+            Mem {latest.memoryClockMhz} MHz
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass">
+          <div className="text-xs text-slate-500 dark:text-slate-400">GPU Core &amp; Hotspot</div>
+          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {latest.tempC} °C
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
+            Hotspot {latest.hotspotTempC} °C
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass">
+          <div className="text-xs text-slate-500 dark:text-slate-400">VRAM Usage</div>
+          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {latest.vramUsedGb} / {activeGpu.vramGb} GB
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+            {Math.round((latest.vramUsedGb / activeGpu.vramGb) * 100)}% Allocated · rBAR On
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass">
+          <div className="text-xs text-slate-500 dark:text-slate-400">GPU Load &amp; Power</div>
+          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {latest.gpuUtilPct}% · {latest.powerW} W
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
+            Frame Time {latest.frameTimeMs} ms
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass col-span-2 lg:col-span-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400">DLSS Override State</div>
+          <div className="mt-1 text-lg font-bold text-slate-900 dark:text-white">
+            {dlss5ActiveGames.length > 0 ? 'Active' : 'Inactive'}
+          </div>
+          <div className="text-xs text-lime-700 dark:text-lime-400 font-medium mt-1 tabular-nums">
+            {dlss5ActiveGames.length} DLSS 5 profiles installed
+          </div>
+        </div>
+      </div>
+
+      {/* Primary Interactive Recharts Hardware Performance Overlay */}
+      <section
+        aria-label="Primary Recharts GPU Telemetry Overlay"
+        data-testid="recharts-primary-overlay"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+              Hardware Performance Time-Series Overlay (Clock Speed, Temperature &amp; VRAM)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              1.5s sampling cadence · {samples.length} live rolling samples
+            </p>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Telemetry overlay metric selector"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {(
+              [
+                { id: 'combined', label: 'Combined Overlay' },
+                { id: 'clocks', label: 'Clock Speeds (MHz)' },
+                { id: 'temps', label: 'Temperatures (°C)' },
+                { id: 'vram', label: 'VRAM Usage (GB)' },
+              ] as const
+            ).map((tab) => {
+              const selected = focusMetric === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setFocusMetric(tab.id)}
+                  className={`px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    selected
+                      ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 font-semibold'
+                      : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="h-72 w-full min-w-0 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 p-3">
+          <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+            {focusMetric === 'combined' ? (
+              <ComposedChart data={samples} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.22)" />
+                <XAxis
+                  dataKey="timestampLabel"
+                  tick={{ fontSize: 11, fill: '#64748b' }}
+                  minTickGap={24}
+                />
+                <YAxis
+                  yAxisId="clock"
+                  domain={['dataMin - 120', 'dataMax + 80']}
+                  tick={{ fontSize: 11, fill: '#65a30d' }}
+                  width={56}
+                />
+                <YAxis
+                  yAxisId="thermalVram"
+                  orientation="right"
+                  domain={[0, 95]}
+                  tick={{ fontSize: 11, fill: '#d97706' }}
+                  width={44}
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#0f172a',
+                    borderColor: '#334155',
+                    borderRadius: '8px',
+                    fontSize: '12px',
+                    color: '#f8fafc',
+                  }}
+                />
+                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Area
+                  yAxisId="clock"
+                  type="monotone"
+                  dataKey="coreClockMhz"
+                  name="Core Clock (MHz)"
+                  stroke="#65a30d"
+                  fill="rgba(101, 163, 13, 0.16)"
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                />
+                <Line
+                  yAxisId="thermalVram"
+                  type="monotone"
+                  dataKey="tempC"
+                  name="GPU Temp (°C)"
+                  stroke="#d97706"
+                  strokeWidth={2}
+                  dot={false}
+                  isAnimationActive={false}
+                />
+                <Line
+                  yAxisId="thermalVram"
+                  type="monotone"
+                  dataKey="vramUsedGb"
+                  name="VRAM Used (GB)"
+                  stroke="#0284c7"
+                  strokeWidth={2}
+                  dot={false}
+                  isAnimationActive={false}
+                />
+              </ComposedChart>
+            ) : focusMetric === 'clocks' ? (
+              <AreaChart data={samples} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.22)" />
+                <XAxis dataKey="timestampLabel" tick={{ fontSize: 11, fill: '#64748b' }} minTickGap={24} />
+                <YAxis domain={['auto', 'auto']} tick={{ fontSize: 11, fill: '#64748b' }} width={58} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#0f172a',
+                    borderColor: '#334155',
+                    borderRadius: '8px',
+                    fontSize: '12px',
+                    color: '#f8fafc',
+                  }}
+                />
+                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Area
+                  type="monotone"
+                  dataKey="coreClockMhz"
+                  name="Core Boost Clock (MHz)"
+                  stroke="#65a30d"
+                  fill="rgba(101, 163, 13, 0.2)"
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="memoryClockMhz"
+                  name="VRAM Clock (MHz)"
+                  stroke="#0284c7"
+                  fill="rgba(2, 132, 199, 0.12)"
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            ) : focusMetric === 'temps' ? (
+              <AreaChart data={samples} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.22)" />
+                <XAxis dataKey="timestampLabel" tick={{ fontSize: 11, fill: '#64748b' }} minTickGap={24} />
+                <YAxis domain={[40, 95]} tick={{ fontSize: 11, fill: '#64748b' }} width={46} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#0f172a',
+                    borderColor: '#334155',
+                    borderRadius: '8px',
+                    fontSize: '12px',
+                    color: '#f8fafc',
+                  }}
+                />
+                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Area
+                  type="monotone"
+                  dataKey="tempC"
+                  name="GPU Core Temp (°C)"
+                  stroke="#d97706"
+                  fill="rgba(217, 119, 6, 0.18)"
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="hotspotTempC"
+                  name="Hotspot Junction (°C)"
+                  stroke="#dc2626"
+                  fill="rgba(220, 38, 38, 0.1)"
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            ) : (
+              <AreaChart data={samples} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.22)" />
+                <XAxis dataKey="timestampLabel" tick={{ fontSize: 11, fill: '#64748b' }} minTickGap={24} />
+                <YAxis domain={[0, activeGpu.vramGb]} tick={{ fontSize: 11, fill: '#64748b' }} width={46} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#0f172a',
+                    borderColor: '#334155',
+                    borderRadius: '8px',
+                    fontSize: '12px',
+                    color: '#f8fafc',
+                  }}
+                />
+                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Area
+                  type="monotone"
+                  dataKey="vramUsedGb"
+                  name={`Allocated VRAM (of ${activeGpu.vramGb} GB)`}
+                  stroke="#0284c7"
+                  fill="rgba(2, 132, 199, 0.2)"
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            )}
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      {/* Dedicated 3-Chart Breakdown + Active Driver & Neural Summary */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              Synchronized Subsystem Telemetry (VRAM &amp; Thermal Stability)
+            </h2>
+            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              Peak {Math.max(...samples.map((s) => s.coreClockMhz))} MHz
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                Temperature Trend ({latest.tempC} °C)
+              </div>
+              <div className="h-36 w-full min-w-0 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                  <AreaChart data={samples}>
+                    <XAxis dataKey="timestampLabel" hide />
+                    <YAxis domain={[45, 90]} hide />
+                    <Area
+                      type="monotone"
+                      dataKey="tempC"
+                      stroke="#d97706"
+                      fill="rgba(217, 119, 6, 0.18)"
+                      strokeWidth={2}
+                      isAnimationActive={false}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                VRAM Allocation Trend ({latest.vramUsedGb} / {activeGpu.vramGb} GB)
+              </div>
+              <div className="h-36 w-full min-w-0 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                  <AreaChart data={samples}>
+                    <XAxis dataKey="timestampLabel" hide />
+                    <YAxis domain={[0, activeGpu.vramGb]} hide />
+                    <Area
+                      type="monotone"
+                      dataKey="vramUsedGb"
+                      stroke="#0284c7"
+                      fill="rgba(2, 132, 199, 0.2)"
+                      strokeWidth={2}
+                      isAnimationActive={false}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              Active Driver &amp; DLSS Override Summary
+            </h2>
+            <button
+              type="button"
+              onClick={onOpenOverlaySettings}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-lime-700 dark:text-lime-400 hover:underline cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Overlay Settings</span>
+            </button>
+          </div>
+
+          <div className="divide-y divide-slate-200/80 dark:divide-slate-800 text-xs">
+            <div className="py-2.5 flex items-center justify-between">
+              <span className="text-slate-500 dark:text-slate-400">Active DRS Overrides</span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                {totalDrsOverrides} parameters across {games.length} profiles
+              </span>
+            </div>
+            <div className="py-2.5 flex items-center justify-between">
+              <span className="text-slate-500 dark:text-slate-400">DLSS 5 Installed &amp; Active</span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                {dlss5ActiveGames.length} of {games.length} games
+              </span>
+            </div>
+            <div className="py-2.5 flex items-center justify-between">
+              <span className="text-slate-500 dark:text-slate-400">Hardware Optical Flow FG</span>
+              <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                {activeGpu.supportsHardwareOpticalFlowFg ? 'Supported' : 'Requires Nexus #222 Bridge'}
+              </span>
+            </div>
+            <div className="py-2.5 flex items-center justify-between">
+              <span className="text-slate-500 dark:text-slate-400">Multi-Frame Generation (3x/4x)</span>
+              <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                {activeGpu.supportsMultiFrameGen ? 'Supported (RTX 50 Series)' : 'Not Supported on Series'}
+              </span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};

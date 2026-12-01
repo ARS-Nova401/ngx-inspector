@@ -1,0 +1,312 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { INSPECTOR_PARAMETERS, RTX_GPU_DATABASE } from '../data/catalog';
+import {
+  detectInstalledRtxSeries,
+  DLSS5_MOD_STACKS,
+  evaluateGpuForDlss5,
+  getApiStackGuidance,
+  isWeeklyDlssCheckDue,
+  MULTIPLAYER_CONFIRMATION_PHRASE,
+  ONE_WEEK_MS,
+  parseNvidiaDlssGithubReleases,
+  verifyMultiplayerUnlockGate,
+} from '../utils/dlss5Engine';
+import {
+  computeAutoAndEffectiveDpi,
+  exportGameToNipXml,
+  importNipXmlOverrides,
+} from '../utils/dpiAndNip';
+import { appReducer, createInitialAppState } from './appStore';
+
+test('Auto High-DPI scaling detects Windows scaling & screen resolution while allowing manual preset overrides', () => {
+  const autoStandard = computeAutoAndEffectiveDpi('auto', {
+    screenWidth: 1920,
+    screenHeight: 1080,
+    viewportWidth: 1440,
+    devicePixelRatio: 1.0,
+  });
+  assert.equal(autoStandard.autoDetectedScale, 100);
+  assert.equal(autoStandard.effectiveScalePercent, 100);
+
+  const autoWin150 = computeAutoAndEffectiveDpi('auto', {
+    screenWidth: 2560,
+    screenHeight: 1440,
+    viewportWidth: 1440,
+    devicePixelRatio: 1.5,
+  });
+  assert.equal(autoWin150.autoDetectedScale, 150);
+  assert.equal(autoWin150.pixelsPerPoint, 1.5);
+
+  const manualOverride = computeAutoAndEffectiveDpi(125, {
+    screenWidth: 3840,
+    screenHeight: 2160,
+    viewportWidth: 1440,
+    devicePixelRatio: 2.0,
+  });
+  assert.equal(manualOverride.autoDetectedScale, 200);
+  assert.equal(manualOverride.effectiveScalePercent, 125);
+  assert.equal(manualOverride.pixelsPerPoint, 1.25);
+});
+
+test('DLSS 5 API guidance & required dependencies cover ReShade, RenoDX, DLSS5-Feeder, LumeniteFX, and NVIDIA DLSS', () => {
+  const dx12Native = getApiStackGuidance('DX12', true);
+  assert.equal(dx12Native.recommendedStacks[0], 'renodx');
+  assert.deepEqual(DLSS5_MOD_STACKS.renodx.requiredDependencies, [
+    'nvidia_dlss_sdk',
+    'reshade_addon',
+    'renodx',
+  ]);
+
+  const dx12NoDlss = getApiStackGuidance('DX12', false);
+  assert.equal(dx12NoDlss.recommendedStacks[0], 'dlss5_feeder_lumenite');
+  assert.deepEqual(DLSS5_MOD_STACKS.dlss5_feeder_lumenite.requiredDependencies, [
+    'nvidia_dlss_sdk',
+    'reshade_addon',
+    'dlss5_feeder',
+    'lumenite_fx',
+  ]);
+
+  const dx11 = getApiStackGuidance('DX11', false);
+  assert.equal(dx11.recommendedStacks[0], 'optiscaler_dx12_bridge');
+  assert.equal(dx11.requiresDisableMsaa, true);
+
+  const state = createInitialAppState();
+  const depRepos = state.dependencies.map((d) => d.githubRepo);
+  assert.deepEqual(depRepos, [
+    'NVIDIA/DLSS',
+    'crosire/reshade',
+    'optiscaler/OptiScaler',
+    'jlrouzies-fr/DLSS5-Feeder',
+    'clshortfuse/renodx',
+    'umar-afzaal/LumeniteFX',
+  ]);
+
+  const syncedState = appReducer(state, {
+    type: 'SYNC_UPSTREAM_DEPENDENCIES',
+    resolvedTagsByRepo: {
+      'NVIDIA/DLSS': 'v310.9.16',
+      'optiscaler/OptiScaler': '0.7.8',
+    },
+    timestamp: '2026-12-01 05:20',
+  });
+  assert.ok(syncedState.dependencies.every((d) => d.installed));
+  assert.equal(
+    syncedState.dependencies.find((d) => d.id === 'nvidia_dlss_sdk')?.version,
+    'v310.9.16',
+  );
+  assert.equal(
+    syncedState.dependencies.find((d) => d.id === 'optiscaler')?.version,
+    'v0.7.8',
+  );
+  assert.equal(
+    syncedState.dependencies.find((d) => d.id === 'optiscaler')?.fetchedFromUpstreamAt,
+    '2026-12-01 05:20',
+  );
+});
+
+test('NVIDIA Smooth Motion and expanded NVIDIA Profile Inspector settings serialize cleanly in .nip XML', () => {
+  assert.ok(INSPECTOR_PARAMETERS.length >= 34);
+  const smoothMotion = INSPECTOR_PARAMETERS.find((p) => p.id === 'nvidia_smooth_motion');
+  assert.ok(smoothMotion);
+  assert.equal(smoothMotion.hexSettingId, '0x10E41F82');
+  assert.equal(smoothMotion.visibility, 'both');
+
+  const ngxPreset = INSPECTOR_PARAMETERS.find((p) => p.id === 'ngx_dlss_sr_preset');
+  assert.ok(ngxPreset);
+  assert.equal(ngxPreset.category, 'NGX & Driver Overrides');
+
+  let state = createInitialAppState();
+  state = appReducer(state, {
+    type: 'UPDATE_GAME_DRIVER_SETTING',
+    gameId: 'cyberpunk_2077',
+    paramId: 'nvidia_smooth_motion',
+    defaultVal: 'off',
+    value: 'on',
+    timestamp: '2026-12-01 05:21',
+  });
+  state = appReducer(state, {
+    type: 'UPDATE_GAME_DRIVER_SETTING',
+    gameId: 'cyberpunk_2077',
+    paramId: 'ngx_dlss_sr_preset',
+    defaultVal: 'app_default',
+    value: 'preset_k',
+    timestamp: '2026-12-01 05:21',
+  });
+
+  const cp = state.games.find((g) => g.id === 'cyberpunk_2077')!;
+  const xml = exportGameToNipXml(cp, INSPECTOR_PARAMETERS);
+  assert.ok(xml.includes(String(parseInt('0x10E41F82', 16))));
+  assert.ok(xml.includes('NVIDIA Smooth Motion'));
+  const reimported = importNipXmlOverrides(xml, INSPECTOR_PARAMETERS);
+  assert.equal(reimported.matchedOverrides.nvidia_smooth_motion, 'on');
+  assert.equal(reimported.matchedOverrides.ngx_dlss_sr_preset, 'preset_k');
+});
+
+test('Multiplayer games strictly block DLSS 5 installation and injection until all 3 anti-cheat confirmation inputs pass', () => {
+  let state = createInitialAppState();
+  const cs2Before = state.games.find((g) => g.id === 'counter_strike_2')!;
+  assert.equal(cs2Before.isMultiplayer, true);
+  assert.equal(cs2Before.dlss5.enabled, false);
+  assert.equal(cs2Before.dlss5.installed, false);
+
+  state = appReducer(state, {
+    type: 'INSTALL_GAME_DLSS5',
+    gameId: 'counter_strike_2',
+    timestamp: '2026-12-01 04:10',
+  });
+  assert.equal(state.games.find((g) => g.id === 'counter_strike_2')!.dlss5.installed, false);
+
+  assert.equal(
+    verifyMultiplayerUnlockGate({
+      understandDllDetection: true,
+      understandAccountBanRisk: false,
+      confirmationText: MULTIPLAYER_CONFIRMATION_PHRASE,
+    }),
+    false,
+  );
+
+  assert.equal(
+    verifyMultiplayerUnlockGate({
+      understandDllDetection: true,
+      understandAccountBanRisk: true,
+      confirmationText: MULTIPLAYER_CONFIRMATION_PHRASE,
+    }),
+    true,
+  );
+});
+
+test('Broad RTX GPU Series auto-detection & optional GPU profile mode allow custom user scaling', () => {
+  assert.equal(RTX_GPU_DATABASE.length, 3);
+  assert.equal(
+    detectInstalledRtxSeries('ANGLE (NVIDIA, NVIDIA GeForce RTX 3080 Direct3D11)').gpuId,
+    'rtx_30_series',
+  );
+  assert.equal(
+    detectInstalledRtxSeries('ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti SUPER)').gpuId,
+    'rtx_40_series',
+  );
+  assert.equal(
+    detectInstalledRtxSeries('ANGLE (NVIDIA, NVIDIA GeForce RTX 5090)').gpuId,
+    'rtx_50_series',
+  );
+
+  const rtx30Series = RTX_GPU_DATABASE.find((g) => g.id === 'rtx_30_series')!;
+  const customManualEval = evaluateGpuForDlss5(
+    rtx30Series,
+    {
+      enabled: true,
+      installed: true,
+      selectedDlssSrVersion: '310.9.1.0',
+      selectedDlssFgVersion: '0.110.222',
+      selectedDlssNeuralVersion: '5.1.0.2',
+      overrideStack: 'optiscaler_native',
+      upscalerMode: 'DLSS Quality',
+      neuralModelScale: 100,
+      nexus222FgMode: 'nexus222_fsr3_bridge',
+      nexus222PerfProfile: 'Visual Fidelity',
+      disableInGameMsaaConfirmed: true,
+      multiplayerOverrideUnlocked: false,
+      installedFiles: [],
+      originalStateBackedUp: true,
+    },
+    false, // Optional GPU Series Profile turned OFF by user
+  );
+  assert.equal(customManualEval.status, 'Custom Manual');
+  assert.equal(customManualEval.warnings.length, 0);
+});
+
+test('Weekly NVIDIA/DLSS update check & non-destructive DLSS version update replace solely DLSS versions while keeping all settings intact', () => {
+  const baseEpoch = Date.parse('2026-11-20T00:00:00Z');
+  assert.equal(isWeeklyDlssCheckDue(baseEpoch, baseEpoch + ONE_WEEK_MS - 1000), false);
+  assert.equal(isWeeklyDlssCheckDue(baseEpoch, baseEpoch + ONE_WEEK_MS + 1000), true);
+
+  const parsedGithub = parseNvidiaDlssGithubReleases([
+    {
+      tag_name: 'v310.9.16',
+      name: 'DLSS 310.9.16 SDK',
+      published_at: '2026-10-16T16:07:20Z',
+      html_url: 'https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16',
+    },
+  ]);
+  assert.equal(parsedGithub.length, 1);
+  assert.equal(parsedGithub[0].version, '310.9.16.0');
+
+  let state = createInitialAppState();
+  // Customize Cyberpunk 2077 settings before updating DLSS versions
+  state = appReducer(state, {
+    type: 'UPDATE_GAME_DLSS5',
+    gameId: 'cyberpunk_2077',
+    patch: {
+      upscalerMode: 'DLSS Performance',
+      neuralModelScale: 67,
+      overrideStack: 'optiscaler_native',
+    },
+    timestamp: '2026-12-01 04:00',
+  });
+
+  const cpBefore = state.games.find((g) => g.id === 'cyberpunk_2077')!;
+  assert.equal(cpBefore.dlss5.selectedDlssSrVersion, '310.9.1.0');
+
+  // Check online releases (discovers v310.9.16.0 and Neural v5.2.0.0)
+  state = appReducer(state, {
+    type: 'CHECK_ONLINE_DLSS_UPDATES',
+    extraFetched: parsedGithub,
+    timestamp: '2026-12-01 04:05',
+    epochMs: Date.parse('2026-12-01T12:05:00Z'),
+  });
+  assert.ok(state.newlyFoundDlssCount >= 2);
+
+  // Press Update DLSS Versions -> ONLY version numbers replace older ones; configuration stays untouched
+  state = appReducer(state, {
+    type: 'UPDATE_DLSS_VERSIONS_NON_DESTRUCTIVE',
+    timestamp: '2026-12-01 04:06',
+  });
+
+  const cpAfter = state.games.find((g) => g.id === 'cyberpunk_2077')!;
+  assert.equal(cpAfter.dlss5.selectedDlssSrVersion, '310.9.16.0');
+  assert.equal(cpAfter.dlss5.selectedDlssNeuralVersion, '5.2.0.0');
+  // Verify user configuration & DRS overrides were NOT touched
+  assert.equal(cpAfter.dlss5.upscalerMode, 'DLSS Performance');
+  assert.equal(cpAfter.dlss5.neuralModelScale, 67);
+  assert.equal(cpAfter.dlss5.overrideStack, 'optiscaler_native');
+  assert.deepEqual(cpAfter.driverOverrides, cpBefore.driverOverrides);
+
+  // Also verify .nip XML round-trip
+  const xml = exportGameToNipXml(cpAfter, INSPECTOR_PARAMETERS);
+  const parsedNip = importNipXmlOverrides(xml, INSPECTOR_PARAMETERS);
+  assert.equal(parsedNip.matchedOverrides.anisotropic_filtering, '16x');
+});
+
+test('Installing and uninstalling DLSS 5 Neural Rendering cleanly restores the game to its original state', () => {
+  let state = createInitialAppState();
+  // DOOM Eternal starts uninstalled
+  const doomInitial = state.games.find((g) => g.id === 'doom_eternal')!;
+  assert.equal(doomInitial.dlss5.installed, false);
+  assert.equal(doomInitial.dlss5.installedFiles.length, 0);
+
+  // Install DLSS 5 Neural Rendering
+  state = appReducer(state, {
+    type: 'INSTALL_GAME_DLSS5',
+    gameId: 'doom_eternal',
+    timestamp: '2026-12-01 04:12',
+  });
+  const doomInstalled = state.games.find((g) => g.id === 'doom_eternal')!;
+  assert.equal(doomInstalled.dlss5.installed, true);
+  assert.equal(doomInstalled.dlss5.enabled, true);
+  assert.equal(doomInstalled.dlss5.originalStateBackedUp, true);
+  assert.ok(doomInstalled.dlss5.installedFiles.length >= 3);
+
+  // Uninstall DLSS 5 Neural Rendering -> restores original vanilla game state
+  state = appReducer(state, {
+    type: 'UNINSTALL_GAME_DLSS5',
+    gameId: 'doom_eternal',
+    timestamp: '2026-12-01 04:15',
+  });
+  const doomRestored = state.games.find((g) => g.id === 'doom_eternal')!;
+  assert.equal(doomRestored.dlss5.installed, false);
+  assert.equal(doomRestored.dlss5.enabled, false);
+  assert.equal(doomRestored.dlss5.installedFiles.length, 0);
+  assert.equal(doomRestored.dlss5.originalStateBackedUp, false);
+  assert.equal(doomRestored.dlss5.restoredToOriginalAt, '2026-12-01 04:15');
+});
