@@ -80,7 +80,10 @@ pub const SOURCES: &[(&str, &str)] = &[
         "https://github.com/jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass/releases",
     ),
     ("DXVK", "https://github.com/doitsujin/dxvk/releases"),
-    ("Nexus Mods", "https://www.nexusmods.com/site/mods/222"),
+    (
+        "Universal MFG Unlocker (Nexus Mods)",
+        "https://www.nexusmods.com/site/mods/2551",
+    ),
 ];
 
 #[derive(Default, Deserialize, Serialize)]
