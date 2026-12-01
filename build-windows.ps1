@@ -44,7 +44,8 @@ if ($MakeNsis) {
     Write-Host "[2b/3] NSIS detected ($MakeNsis) — building clean user-scope Setup .exe..." -ForegroundColor Cyan
     Push-Location "$PSScriptRoot\rust-eframe"
     try {
-        & $MakeNsis "/DVERSION=$Version" "/DBIN_PATH=target\x86_64-pc-windows-msvc\release\ngx-inspector.exe" "/DOUT_DIR=..\dist-release" installer.nsi
+        $SetupOut = "..\dist-release\ngx-inspector-v$Version-win64-setup.exe"
+        & $MakeNsis "/DVERSION=$Version" "/DBIN_PATH=target\x86_64-pc-windows-msvc\release\ngx-inspector.exe" "/DOUT_FILE=$SetupOut" "/DLICENSE_PATH=..\LICENSE" "/DREADME_PATH=..\README.md" installer.nsi
         if ($LASTEXITCODE -ne 0) {
             throw "makensis exited with code $LASTEXITCODE"
         }

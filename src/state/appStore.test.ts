@@ -342,5 +342,17 @@ test('Windows .exe deliverables (Portable + NSIS Setup + SHA256SUMS) and self-bu
   );
   assert.ok(releaseWorkflow.includes('choco install nsis -y'));
   assert.ok(releaseWorkflow.includes('GITHUB_PATH'));
+  assert.ok(releaseWorkflow.includes('/DLICENSE_PATH=..\\LICENSE'));
+
+  const installerNsi = fs.readFileSync(
+    path.resolve(process.cwd(), 'rust-eframe/installer.nsi'),
+    'utf8',
+  );
+  assert.equal(
+    installerNsi.includes('../'),
+    false,
+    'installer.nsi must never use POSIX ../ forward-slash paths on Windows makensis.exe',
+  );
+  assert.ok(installerNsi.includes('File /nonfatal'));
 });
 

@@ -111,25 +111,31 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
-          makensis "/DVERSION=$ver" "/DBIN_PATH=target\x86_64-pc-windows-msvc\release\ngx-inspector.exe" "/DOUT_DIR=..\dist-release" installer.nsi
+          New-Item -ItemType Directory -Force -Path "..\dist-release" | Out-Null
+          $setupOut = "..\dist-release\ngx-inspector-v$ver-win64-setup.exe"
+          makensis "/DVERSION=$ver" "/DBIN_PATH=target\x86_64-pc-windows-msvc\release\ngx-inspector.exe" "/DOUT_FILE=$setupOut" "/DLICENSE_PATH=..\LICENSE" "/DREADME_PATH=..\README.md" installer.nsi
           if ($LASTEXITCODE -ne 0) {
             Write-Error "makensis failed with exit code $LASTEXITCODE"
             exit $LASTEXITCODE
+          }
+          if (-not (Test-Path $setupOut)) {
+            Write-Error "Expected installer output was not created at $setupOut"
+            exit 1
           }
 
       - name: Generate SHA256SUMS.txt for SmartScreen & VirusTotal Verification
         shell: pwsh
         run: |
-          $exes = @(Get-ChildItem dist-release/*.exe)
+          $exes = @(Get-ChildItem "dist-release\*.exe")
           if ($exes.Count -lt 2) {
-            Write-Error "Expected both Portable and Setup .exe in dist-release/, found $($exes.Count)"
+            Write-Error "Expected both Portable and Setup .exe in dist-release\, found $($exes.Count)"
             exit 1
           }
           $exes | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)"
-          } | Set-Content -Encoding UTF8 dist-release/SHA256SUMS.txt
-          Get-Content dist-release/SHA256SUMS.txt
+          } | Set-Content -Encoding UTF8 "dist-release\SHA256SUMS.txt"
+          Get-Content "dist-release\SHA256SUMS.txt"
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4

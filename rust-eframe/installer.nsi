@@ -8,15 +8,23 @@
 !endif
 
 !ifndef BIN_PATH
-  !define BIN_PATH "target/x86_64-pc-windows-msvc/release/ngx-inspector.exe"
+  !define BIN_PATH "target\x86_64-pc-windows-msvc\release\ngx-inspector.exe"
 !endif
 
-!ifndef OUT_DIR
-  !define OUT_DIR "../dist-release"
+!ifndef OUT_FILE
+  !define OUT_FILE "..\dist-release\ngx-inspector-v${VERSION}-win64-setup.exe"
+!endif
+
+!ifndef LICENSE_PATH
+  !define LICENSE_PATH "..\LICENSE"
+!endif
+
+!ifndef README_PATH
+  !define README_PATH "..\README.md"
 !endif
 
 Name "ngx-inspector"
-OutFile "${OUT_DIR}/ngx-inspector-v${VERSION}-win64-setup.exe"
+OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\ngx-inspector"
 RequestExecutionLevel user
 Unicode True
@@ -40,8 +48,8 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 Section "Install ngx-inspector" SecMain
   SetOutPath "$INSTDIR"
   File "/oname=ngx-inspector.exe" "${BIN_PATH}"
-  File "../LICENSE"
-  File "../README.md"
+  File /nonfatal "${LICENSE_PATH}"
+  File /nonfatal "${README_PATH}"
 
   CreateDirectory "$LOCALAPPDATA\ngx-inspector\cache"
   CreateDirectory "$LOCALAPPDATA\ngx-inspector\profiles"

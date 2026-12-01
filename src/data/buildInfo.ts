@@ -15,7 +15,7 @@ export const BUILD_INFO = {
   installerArtifact: 'ngx-inspector-v0.1.0-win64-setup.exe',
   installerDownloadPath: '/releases/ngx-inspector-v0.1.0-win64-setup.exe',
   installerSizeLabel: '3.3 MB',
-  installerSha256: '900bb6cbd634d81b5078ce6243f2124a7dc9995a66f0d184b7899cd29f3ad923',
+  installerSha256: 'be71de709d6ddbb2cd2d3ce17c6e9d4e20bf88968f0806383b644a654b5f3117',
   checksumsArtifact: 'SHA256SUMS.txt',
   checksumsDownloadPath: '/releases/SHA256SUMS.txt',
   selfBuildCommand: '.\\build-windows.ps1',
