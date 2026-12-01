@@ -7,7 +7,7 @@
 #>
 
 $ErrorActionPreference = "Stop"
-$Version = "0.2.1"
+$Version = "0.4.0"
 
 Write-Host "=== ngx-inspector v$Version — Native Rust Desktop Builder (Tauri v2) ===" -ForegroundColor Green
 
@@ -29,6 +29,9 @@ try {
             npm ci --no-audit --no-fund
         } else {
             npm install --no-audit --no-fund
+        }
+        if ($LASTEXITCODE -ne 0) {
+            npm install --legacy-peer-deps --no-audit --no-fund
         }
         if ($LASTEXITCODE -ne 0) {
             throw "npm dependency installation failed with exit code $LASTEXITCODE"

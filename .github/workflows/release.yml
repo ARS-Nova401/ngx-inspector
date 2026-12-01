@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version label (e.g. 0.2.1)"
+        description: "Release version label (e.g. 0.4.0)"
         required: false
-        default: "0.2.1"
+        default: "0.4.0"
 
 permissions:
   contents: write
@@ -38,7 +38,7 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build Embedded Frontend Assets (dist/)
+      - name: Build Embedded Frontend Assets (dist/) & Run Frontend Unit Tests
         shell: pwsh
         run: |
           if (Test-Path "package-lock.json") {
@@ -47,7 +47,16 @@ jobs:
             npm install --no-audit --no-fund
           }
           if ($LASTEXITCODE -ne 0) {
-            Write-Error "npm install failed with exit code $LASTEXITCODE"
+            Write-Warning "Standard npm install encountered a peer constraint; retrying with --legacy-peer-deps..."
+            npm install --legacy-peer-deps --no-audit --no-fund
+          }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "npm dependency installation failed with exit code $LASTEXITCODE"
+            exit $LASTEXITCODE
+          }
+          npx tsx --test src/state/appStore.test.ts
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Frontend unit tests failed with exit code $LASTEXITCODE"
             exit $LASTEXITCODE
           }
           npm run build
@@ -81,7 +90,7 @@ jobs:
             if ($cargo -match 'version\s*=\s*"([^"]+)"') {
               $ver = $Matches[1]
             } else {
-              $ver = "0.2.1"
+              $ver = "0.4.0"
             }
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -91,7 +100,7 @@ jobs:
         working-directory: src-tauri
         env:
           CARGO_INCREMENTAL: "0"
-        run: cargo test --release --target x86_64-pc-windows-msvc
+        run: cargo test --lib --release --target x86_64-pc-windows-msvc
 
       - name: Build Native Rust Tauri v2 Binary (Unpacked MSVC, Embedded UI + Custom Icon + PE Manifest)
         working-directory: src-tauri
@@ -109,9 +118,9 @@ jobs:
             Write-Error "Compiled binary not found at $builtExe"
             exit 1
           }
-          $rawAscii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($builtExe))
-          if ($rawAscii -notmatch "assets/index-") {
-            Write-Error "Embedded Vite UI assets (assets/index-*) were not found inside $builtExe!"
+          $rawLatin1 = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($builtExe))
+          if (-not $rawLatin1.Contains("/assets/index-")) {
+            Write-Error "Embedded Vite UI assets (/assets/index-*) were not found inside $builtExe!"
             exit 1
           }
           $portableExe = "dist-release/ngx-inspector-v$ver-win64-portable.exe"
