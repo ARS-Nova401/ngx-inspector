@@ -33,11 +33,21 @@ $PortableOut = Join-Path $OutDir "ngx-inspector-v$Version-win64-portable.exe"
 Copy-Item $BuiltBin $PortableOut -Force
 Write-Host "[2/3] Built Portable .exe -> $PortableOut" -ForegroundColor Green
 
-if (Get-Command makensis -ErrorAction SilentlyContinue) {
-    Write-Host "[2b/3] NSIS detected — building clean user-scope Setup .exe..." -ForegroundColor Cyan
+$MakeNsis = @(
+    (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+    "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+    "$env:ProgramFiles\NSIS\makensis.exe",
+    "$env:LOCALAPPDATA\Programs\NSIS\makensis.exe"
+) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+
+if ($MakeNsis) {
+    Write-Host "[2b/3] NSIS detected ($MakeNsis) — building clean user-scope Setup .exe..." -ForegroundColor Cyan
     Push-Location "$PSScriptRoot\rust-eframe"
     try {
-        makensis "/DVERSION=$Version" installer.nsi
+        & $MakeNsis "/DVERSION=$Version" "/DBIN_PATH=target\x86_64-pc-windows-msvc\release\ngx-inspector.exe" "/DOUT_DIR=..\dist-release" installer.nsi
+        if ($LASTEXITCODE -ne 0) {
+            throw "makensis exited with code $LASTEXITCODE"
+        }
     } finally {
         Pop-Location
     }

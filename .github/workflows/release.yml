@@ -72,17 +72,60 @@ jobs:
           Copy-Item "rust-eframe/target/x86_64-pc-windows-msvc/release/ngx-inspector.exe" $portableExe
           Copy-Item "rust-eframe/target/x86_64-pc-windows-msvc/release/ngx_inspector.pdb" "dist-release/ngx-inspector-v$ver-win64-symbols.pdb" -ErrorAction SilentlyContinue
 
+      - name: Ensure NSIS (makensis) is Installed on Runner
+        shell: pwsh
+        run: |
+          function Find-MakeNsis {
+            @(
+              (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+              "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+              "$env:ProgramFiles\NSIS\makensis.exe",
+              "C:\ProgramData\chocolatey\bin\makensis.exe"
+            ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          }
+
+          $makensisPath = Find-MakeNsis
+          if (-not $makensisPath) {
+            Write-Host "makensis not pre-installed on runner; installing NSIS via Chocolatey..."
+            choco install nsis -y --no-progress
+            $makensisPath = Find-MakeNsis
+          }
+
+          if (-not $makensisPath) {
+            Write-Host "Falling back to winget NSIS.NSIS install..."
+            winget install --id NSIS.NSIS -e --silent --accept-package-agreements --accept-source-agreements
+            $makensisPath = Find-MakeNsis
+          }
+
+          if (-not $makensisPath) {
+            Write-Error "Unable to locate or install makensis.exe on runner."
+            exit 1
+          }
+
+          $nsisDir = Split-Path -Parent $makensisPath
+          Write-Host "Using makensis at: $makensisPath"
+          "$nsisDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Build Clean Windows Installer .exe (NSIS User-Scope Setup)
         working-directory: rust-eframe
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
-          makensis "/DVERSION=$ver" installer.nsi
+          makensis "/DVERSION=$ver" "/DBIN_PATH=target\x86_64-pc-windows-msvc\release\ngx-inspector.exe" "/DOUT_DIR=..\dist-release" installer.nsi
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "makensis failed with exit code $LASTEXITCODE"
+            exit $LASTEXITCODE
+          }
 
       - name: Generate SHA256SUMS.txt for SmartScreen & VirusTotal Verification
         shell: pwsh
         run: |
-          Get-ChildItem dist-release/*.exe | ForEach-Object {
+          $exes = @(Get-ChildItem dist-release/*.exe)
+          if ($exes.Count -lt 2) {
+            Write-Error "Expected both Portable and Setup .exe in dist-release/, found $($exes.Count)"
+            exit 1
+          }
+          $exes | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)"
           } | Set-Content -Encoding UTF8 dist-release/SHA256SUMS.txt
@@ -98,6 +141,7 @@ jobs:
             dist-release/SHA256SUMS.txt
 
       - name: Attest Build Provenance (SLSA Cryptographic Proof)
+        continue-on-error: true
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: "dist-release/*.exe"

@@ -335,5 +335,12 @@ test('Windows .exe deliverables (Portable + NSIS Setup + SHA256SUMS) and self-bu
   assert.ok(sumsContent.includes(BUILD_INFO.installerSha256));
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'build-windows.ps1')), true);
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'build-windows.bat')), true);
+
+  const releaseWorkflow = fs.readFileSync(
+    path.resolve(process.cwd(), '.github/workflows/release.yml'),
+    'utf8',
+  );
+  assert.ok(releaseWorkflow.includes('choco install nsis -y'));
+  assert.ok(releaseWorkflow.includes('GITHUB_PATH'));
 });
 
