@@ -22,11 +22,33 @@ pub struct Release {
     pub prerelease: bool,
     #[serde(default)]
     pub draft: bool,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub binaries: Option<Vec<ReleaseBinary>>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct ReleaseBinary {
+    pub name: String,
+    pub size: u64,
+}
+
+impl Release {
+    pub fn contains(&self, component: Component) -> bool {
+        self.binaries
+            .as_ref()
+            .is_some_and(|items| items.iter().any(|file| file.name == component.filename()))
+    }
 }
 
 impl Releases {
     pub fn due(&self) -> bool {
         now().saturating_sub(self.checked_at) >= WEEK
+            || self
+                .entries
+                .iter()
+                .all(|release| release.binaries.is_none())
     }
 }
 
@@ -87,17 +109,52 @@ pub fn release_cache(root: &Path) -> PathBuf {
 pub fn refresh(root: &Path) -> Result<Releases, String> {
     let raw = get(&format!("{GITHUB}/releases?per_page=30"), 4_000_000)?;
     let entries: Vec<Release> = serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
-    let entries: Vec<_> = entries
+    let mut entries: Vec<_> = entries
         .into_iter()
         .filter(|item| !item.draft && !item.prerelease && valid_tag(&item.tag))
+        .take(8)
         .collect();
     if entries.is_empty() {
         return Err("The upstream response contains no stable SDK releases.".into());
+    }
+    let workers: Vec<_> = entries
+        .iter()
+        .map(|release| {
+            let tag = release.tag.clone();
+            std::thread::spawn(move || {
+                let raw = get(
+                    &format!("{GITHUB}/contents/lib/Windows_x86_64/rel?ref={tag}"),
+                    500_000,
+                )
+                .ok()?;
+                let mut binaries: Vec<ReleaseBinary> = serde_json::from_slice(&raw).ok()?;
+                binaries.retain(|file| {
+                    file.size > 0 && Component::ALL.iter().any(|c| c.filename() == file.name)
+                });
+                Some(binaries)
+            })
+        })
+        .collect();
+    for (release, task) in entries.iter_mut().zip(workers) {
+        release.binaries = task.join().ok().flatten();
+    }
+    if entries.iter().all(|release| release.binaries.is_none()) {
+        return Err(
+            "GitHub returned SDK tags, but the Windows binary inventory could not be verified."
+                .into(),
+        );
     }
     let releases = Releases {
         checked_at: now(),
         entries,
     };
+    for release in &releases.entries {
+        for component in Component::ALL {
+            if let Some(path) = cached(root, &release.tag, component) {
+                record_file_version(&path);
+            }
+        }
+    }
     let bytes = serde_json::to_vec_pretty(&releases).map_err(|error| error.to_string())?;
     platform::atomic_write(&release_cache(root), &bytes).map_err(|error| error.to_string())?;
     Ok(releases)
@@ -112,7 +169,7 @@ fn valid_tag(tag: &str) -> bool {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Component {
     Sr,
     Rr,
@@ -167,7 +224,14 @@ pub fn download(root: &Path, tag: &str, component: Component) -> Result<PathBuf,
     let _ = std::fs::remove_dir(folder);
     check?;
     platform::atomic_write(&file, &bytes).map_err(|error| error.to_string())?;
+    record_file_version(&file);
     Ok(file)
+}
+
+fn record_file_version(path: &Path) {
+    if let Some(version) = platform::file_version(path) {
+        let _ = platform::atomic_write(&path.with_extension("version.txt"), version.as_bytes());
+    }
 }
 
 pub fn verify_nvidia(file: &Path) -> Result<(), String> {
@@ -233,23 +297,6 @@ pub fn artwork(id: u32) -> Result<Vec<u8>, String> {
     .into_iter()
     .find_map(|url| get(&url, 8_000_000).ok())
     .ok_or_else(|| "No Steam artwork available.".into())
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-pub struct Preset {
-    pub title: String,
-    pub url: String,
-    #[serde(default)]
-    pub description: String,
-}
-
-pub fn presets(url: &str) -> Result<Vec<Preset>, String> {
-    let bytes = get(url, 2_000_000)?;
-    let mut entries: Vec<Preset> =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    entries.retain(|entry| !entry.title.is_empty() && entry.url.starts_with("https://"));
-    entries.truncate(500);
-    Ok(entries)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

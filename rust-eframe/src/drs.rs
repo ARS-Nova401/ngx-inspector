@@ -267,6 +267,14 @@ macro_rules! query {
     }};
 }
 
+fn prefer_entry(query: Query, preferred: u32, fallback: u32) -> u32 {
+    if unsafe { query(preferred) }.is_null() {
+        fallback
+    } else {
+        preferred
+    }
+}
+
 struct Session {
     _library: Library,
     handle: Handle,
@@ -433,7 +441,7 @@ impl Session {
         };
         let get = query!(
             (self.query),
-            0x73BF8338u32,
+            prefer_entry(self.query, 0xEA99498D, 0x73BF8338),
             unsafe extern "C" fn(Handle, Handle, u32, *mut Setting, *mut u32) -> Status
         );
         let mut settings = BTreeMap::new();
@@ -451,7 +459,7 @@ impl Session {
         if let Some(profile) = &profile {
             let enumerate = query!(
                 (self.query),
-                0xAE3039DAu32,
+                prefer_entry(self.query, 0xCFD6983E, 0xAE3039DA),
                 unsafe extern "C" fn(Handle, Handle, u32, *mut u32, *mut Setting) -> Status
             );
             for index in 0..profile.settings.min(8192) {
@@ -483,6 +491,7 @@ fn check(status: Status, operation: &str) -> Result<(), String> {
     let reason = match status {
         -9 => "incompatible driver structure",
         -15 => "API unavailable",
+        -137 => "driver requires additional permissions for this setting",
         -160 => "setting unavailable",
         -164 => "profile name already exists",
         -165 => "executable is already assigned",
@@ -536,12 +545,12 @@ pub fn apply(
     };
     let set = query!(
         (session.query),
-        0x577DD202u32,
+        prefer_entry(session.query, 0x8A2CF5F5, 0x577DD202),
         unsafe extern "C" fn(Handle, Handle, *mut Setting, u32, u32) -> Status
     );
     let restore = query!(
         (session.query),
-        0x53F0381Eu32,
+        prefer_entry(session.query, 0x7DD5B261, 0x53F0381E),
         unsafe extern "C" fn(Handle, Handle, u32) -> Status
     );
     for (id, value) in changes {

@@ -1,86 +1,98 @@
-use super::game::release_picker;
 use super::*;
 
-pub(super) fn presets(ui: &mut Ui, app: &mut App, p: Palette) {
-    heading(ui, "Online Presets");
-    muted(ui, "Sync .nip files from an HTTPS source, then review the settings against a local executable.", p);
-    panel(p).show(ui, |ui| {
-        ui.set_min_width((ui.available_width() - 34.0).max(200.0));
-        ui.label(RichText::new("Preset catalog").size(21.0).strong());
+pub(super) fn settings(ui: &mut Ui, app: &mut App, p: Palette) {
+    let sections = [
+        (
+            Section::Downloads,
+            "DLSS & Dependencies",
+            "NVIDIA SDK, offline cache & mods",
+        ),
+        (
+            Section::Overlays,
+            "GPU, Overlays & Mode",
+            "Hardware guidance and telemetry",
+        ),
+        (
+            Section::Appearance,
+            "DPI, Aero & Theme",
+            "Display scaling and colors",
+        ),
+        (
+            Section::Library,
+            "Game Scanner",
+            "Launchers and custom paths",
+        ),
+        (Section::Source, "eframe Source", "Native Rust crate files"),
+    ];
+    let width = ui.available_width();
+    if width > 850.0 {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 24.0;
+            ui.vertical(|ui| {
+                ui.set_width(235.0);
+                heading(ui, "Settings");
+                ui.add_space(8.0);
+                for (id, name, hint) in sections {
+                    let selected = app.section == id;
+                    let card = egui::Frame::new()
+                        .fill(if selected {
+                            p.surface
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if selected {
+                                p.stroke
+                            } else {
+                                Color32::TRANSPARENT
+                            },
+                        ))
+                        .corner_radius(10)
+                        .inner_margin(egui::Margin::symmetric(12, 6));
+                    card.show(ui, |ui| {
+                        ui.set_width(211.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(name)
+                                        .color(if selected { p.text } else { p.muted })
+                                        .strong(),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            app.section = id;
+                        }
+                        muted(ui, hint, p);
+                    });
+                }
+                ui.add_space(10.0);
+                if ui.button("Open Quick Walkthrough & Setup").clicked() {
+                    app.onboarding = 1;
+                }
+            });
+            ui.vertical(|ui| {
+                ui.set_width(width - 259.0);
+                settings_content(ui, app, p);
+            });
+        });
+    } else {
+        heading(ui, "Settings");
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut app.prefs.preset_index).desired_width(470.0).hint_text("HTTPS catalog URL"));
-            if ui.add_enabled(!app.busy("catalog") && !app.prefs.preset_index.is_empty(), egui::Button::new("Sync catalog")).clicked() {
-                let url = app.prefs.preset_index.trim().to_owned();
-                app.job("catalog", move || Ok(Event::Presets(online::presets(&url)?)));
+            for (id, name, _) in sections {
+                ui.selectable_value(&mut app.section, id, name);
             }
         });
-        muted(ui, r#"Catalog format: [{"title":"Preset","url":"https://…/preset.nip","description":"Optional"}]"#, p);
-        ui.hyperlink_to("NVIDIA Profile Inspector project", "https://github.com/Orbmu2k/nvidiaProfileInspector");
-        if app.busy("catalog") { ui.spinner(); }
-        if !app.presets.is_empty() {
-            ui.add(egui::TextEdit::singleline(&mut app.preset_filter).hint_text("Search synced presets"));
-            let filter = app.preset_filter.to_ascii_lowercase();
-            let matches: Vec<_> = app.presets.iter().filter(|entry| {
-                entry.title.to_ascii_lowercase().contains(&filter) || entry.description.to_ascii_lowercase().contains(&filter)
-            }).cloned().collect();
-            for entry in matches.into_iter().take(100) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(entry.title).strong());
-                    muted(ui, entry.description, p);
-                    if ui.add_enabled(!app.busy("preset"), egui::Button::new("Sync & review")).clicked() { app.use_preset(entry.url); }
-                });
-            }
+        settings_content(ui, app, p);
+        if ui.button("Open Quick Walkthrough & Setup").clicked() {
+            app.onboarding = 1;
         }
-    });
-    panel(p).show(ui, |ui| {
-        ui.label(RichText::new("Import a preset").size(21.0).strong());
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut app.preset_url)
-                    .desired_width(470.0)
-                    .hint_text("HTTPS URL to a .nip file"),
-            );
-            if ui
-                .add_enabled(
-                    !app.busy("preset") && !app.preset_url.trim().is_empty(),
-                    egui::Button::new("Download & review"),
-                )
-                .clicked()
-            {
-                app.use_preset(app.preset_url.trim().to_owned());
-            }
-            if ui
-                .add_enabled(!app.busy("preset"), egui::Button::new("Open a local .nip…"))
-                .clicked()
-            {
-                app.job("preset", || {
-                    let Some(path) = platform::pick(platform::Picker::Nip)? else {
-                        return Ok(Event::Cancelled);
-                    };
-                    Ok(Event::Imported(nip::read(&path)?))
-                });
-            }
-            if app.busy("preset") {
-                ui.spinner();
-            }
-        });
-    });
+    }
 }
 
-pub(super) fn settings(ui: &mut Ui, app: &mut App, p: Palette) {
-    heading(ui, "Settings");
-    ui.horizontal_wrapped(|ui| {
-        for (section, title) in [
-            (Section::Appearance, "Appearance & DPI"),
-            (Section::Downloads, "DLSS Downloads"),
-            (Section::Library, "Library & GPU"),
-            (Section::Overlays, "Overlays"),
-            (Section::Source, "Rust / eframe source"),
-        ] {
-            ui.selectable_value(&mut app.section, section, title);
-        }
-    });
-    ui.separator();
+fn settings_content(ui: &mut Ui, app: &mut App, p: Palette) {
     match app.section {
         Section::Appearance => {
             panel(p).show(ui, |ui| appearance(ui, app, p));
@@ -203,47 +215,119 @@ fn gpu_prefs(ui: &mut Ui, app: &mut App, p: Palette) {
 }
 
 fn downloads(ui: &mut Ui, app: &mut App, p: Palette) {
+    let width = ui.available_width();
     panel(p).show(ui, |ui| {
-        ui.set_min_width((ui.available_width() - 34.0).max(200.0));
-        ui.label(RichText::new("NVIDIA DLSS Downloads").size(21.0).strong());
-        muted(ui, "Cache signed Super Resolution, Ray Reconstruction and Frame Generation DLLs from an NVIDIA SDK release.", p);
-        ui.checkbox(&mut app.prefs.weekly, "Check NVIDIA releases once a week while ngx-inspector runs");
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!app.busy("releases"), egui::Button::new("Check for updates")).clicked() { app.refresh(); }
-            if app.busy("releases") { ui.spinner(); }
-            if let Some(latest) = app.releases.entries.first() {
-                muted(ui, format!("Latest cached release list · {}", latest.tag), p);
-                if ui.small_button("Select latest").clicked() { app.tag = latest.tag.clone(); }
-            }
-        });
-        release_picker(ui, app);
-        let cached = online::cached(&app.data, &app.tag, app.component);
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(!app.tag.is_empty() && !app.busy("download"), |ui| {
-                if action(ui, if cached.is_some() { "Download again" } else { "Cache selected DLL" }, p).clicked() {
-                    let data = app.data.clone();
-                    let tag = app.tag.clone();
-                    let component = app.component;
-                    app.job("download", move || {
-                        let file = online::download(&data, &tag, component)?;
-                        Ok(Event::Message(format!("{tag} · {} cached at {}", component.label(), file.display())))
-                    });
-                }
+        ui.set_min_width((width - 34.0).max(200.0));
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Official NVIDIA DLSS Releases").size(23.0).strong());
+                ui.hyperlink_to("NVIDIA/DLSS on GitHub", "https://github.com/NVIDIA/DLSS/releases");
             });
-            if app.busy("download") { ui.spinner(); }
-            if cached.is_some() { muted(ui, "Available offline", p); }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(!app.busy("releases"), egui::Button::new("Check NVIDIA Releases")).clicked() { app.refresh(); }
+                if app.busy("releases") { ui.spinner(); }
+            });
         });
-        ui.hyperlink_to("Official NVIDIA releases", "https://github.com/NVIDIA/DLSS/releases");
+        ui.separator();
+        ui.checkbox(&mut app.prefs.weekly, "Check releases weekly while ngx-inspector runs");
+        muted(ui, "Each entry lists the SDK release. Cached DLLs also show their actual Windows file version.", p);
         if app.selected.is_some() && ui.button("Return to DLSS 5 Studio").clicked() { app.page = Page::Library; }
-        if !app.releases.entries.is_empty() {
-            ui.separator();
-            ui.label(RichText::new("Cache inventory").size(18.0).strong());
-            for release in &app.releases.entries {
-                let cached: Vec<_> = online::Component::ALL.into_iter()
-                    .filter(|&component| online::cached(&app.data, &release.tag, component).is_some())
-                    .map(online::Component::label).collect();
-                if !cached.is_empty() { muted(ui, format!("{} · {}", release.tag, cached.join(" / ")), p); }
+    });
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut app.download_filter, None, "All Libraries");
+        for component in online::Component::ALL {
+            ui.selectable_value(&mut app.download_filter, Some(component), component.label());
+        }
+    });
+    let releases = app.releases.entries.clone();
+    let mut count = 0;
+    panel(p).show(ui, |ui| {
+        ui.set_min_width((width - 34.0).max(200.0));
+        for release in releases.iter().take(8) {
+            for component in online::Component::ALL {
+                if app
+                    .download_filter
+                    .is_some_and(|filter| component != filter)
+                {
+                    continue;
+                }
+                let cached = online::cached(&app.data, &release.tag, component);
+                if !release.contains(component) && cached.is_none() {
+                    continue;
+                }
+                if count > 0 {
+                    ui.separator();
+                }
+                count += 1;
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!("{} · SDK {}", component.label(), release.tag))
+                                .strong(),
+                        );
+                        let meta = release.binaries.as_ref().and_then(|binaries| {
+                            binaries
+                                .iter()
+                                .find(|binary| binary.name == component.filename())
+                        });
+                        let size = meta.map_or_else(String::new, |binary| {
+                            format!(" · {:.1} MiB", binary.size as f64 / 1048576.0)
+                        });
+                        let date = release
+                            .published_at
+                            .as_ref()
+                            .and_then(|date| date.split('T').next())
+                            .unwrap_or("");
+                        muted(ui, format!("{}{size} · {date}", component.filename()), p);
+                        ui.hyperlink_to(
+                            "Release notes",
+                            format!(
+                                "https://github.com/NVIDIA/DLSS/releases/tag/{}",
+                                release.tag
+                            ),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(path) = cached {
+                            let version = path.with_extension("version.txt");
+                            let version = std::fs::read_to_string(version).ok();
+                            ui.colored_label(
+                                p.accent_text(),
+                                version.map_or("Cached offline".into(), |version| {
+                                    format!("Cached · {version}")
+                                }),
+                            );
+                        } else if ui
+                            .add_enabled(
+                                !app.busy("download"),
+                                egui::Button::new("Download & Cache"),
+                            )
+                            .clicked()
+                        {
+                            let data = app.data.clone();
+                            let tag = release.tag.clone();
+                            app.job("download", move || {
+                                let file = online::download(&data, &tag, component)?;
+                                let version = platform::file_version(&file)
+                                    .unwrap_or_else(|| "file version unavailable".into());
+                                Ok(Event::Message(format!(
+                                    "{} {version} cached",
+                                    component.label()
+                                )))
+                            });
+                        }
+                    });
+                });
+                ui.add_space(5.0);
             }
+        }
+        if count == 0 {
+            muted(
+                ui,
+                "Check NVIDIA Releases to load the component inventory.",
+                p,
+            );
         }
     });
     panel(p).show(ui, |ui| {
@@ -320,7 +404,34 @@ fn source(ui: &mut Ui, app: &mut App, p: Palette) {
 }
 
 pub(super) fn monitor(ui: &mut Ui, app: &mut App, p: Palette) {
-    heading(ui, "GPU Monitor");
+    let width = ui.available_width();
+    ui.horizontal_wrapped(|ui| {
+        ui.vertical(|ui| {
+            heading(ui, "Real-Time GPU Performance");
+            if let Some(sample) = app.gpu() {
+                muted(
+                    ui,
+                    format!("{} · Driver {} · NVIDIA SMI", sample.name, sample.driver),
+                    p,
+                );
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .button(if app.monitor_paused {
+                    "Resume Telemetry"
+                } else {
+                    "Pause Telemetry"
+                })
+                .clicked()
+            {
+                app.monitor_paused = !app.monitor_paused;
+            }
+            ui.toggle_value(&mut app.prefs.gpu_overlay, "Mini Perf HUD");
+            ui.toggle_value(&mut app.prefs.dlss_overlay, "DLSS Indicator");
+        });
+    });
+    ui.separator();
     if app.gpus.is_empty() {
         if let Some(error) = &app.gpu_error {
             ui.colored_label(p.warning, error);
@@ -330,93 +441,242 @@ pub(super) fn monitor(ui: &mut Ui, app: &mut App, p: Palette) {
         }
         return;
     }
-    let names: Vec<_> = app.gpus.iter().map(|gpu| gpu.name.clone()).collect();
-    egui::ComboBox::from_id_salt("gpu_monitor_adapter")
-        .selected_text(names[app.gpu_index].clone())
-        .show_ui(ui, |ui| {
-            for (index, name) in names.iter().enumerate() {
-                ui.selectable_value(&mut app.gpu_index, index, name);
-            }
-        });
-    let sample = app.gpu().unwrap();
-    muted(
-        ui,
-        format!("Driver {}  ·  nvidia-smi  ·  2 s sampling", sample.driver),
-        p,
-    );
-    let Some(history) = app.history.get(&sample.id) else {
-        return;
-    };
-    let width = ui.available_width();
-    let metrics: [(&str, &str, fn(&gpu::Sample) -> Option<f32>, Color32); 6] = [
-        ("Graphics clock", "MHz", |s| s.core, p.accent_text()),
+    if app.gpus.len() > 1 {
+        let names: Vec<_> = app.gpus.iter().map(|gpu| gpu.name.clone()).collect();
+        egui::ComboBox::from_id_salt("gpu_monitor_adapter")
+            .selected_text(&names[app.gpu_index])
+            .show_ui(ui, |ui| {
+                for (index, name) in names.iter().enumerate() {
+                    ui.selectable_value(&mut app.gpu_index, index, name);
+                }
+            });
+    }
+    let sample = app.gpu().unwrap().clone();
+    let detected = app
+        .installations
+        .values()
+        .filter(|info| info.stack().is_some())
+        .count();
+    let managed = app.statuses.values().filter(|&&value| value).count();
+    let override_count = app
+        .driver_overrides
+        .values()
+        .filter(|&&value| value)
+        .count();
+    let stats = [
         (
-            "Temperature",
-            "°C",
-            |s| s.temperature,
-            Color32::from_rgb(248, 157, 86),
+            "Core & Memory Clock",
+            format_metric(sample.core, "MHz"),
+            format!("Memory {}", format_metric(sample.memory, "MHz")),
         ),
         (
-            "VRAM",
-            "GiB",
-            |s| s.vram.map(|value| value / 1024.0),
-            Color32::from_rgb(82, 178, 229),
+            "GPU Temperature",
+            format_metric(sample.temperature, "°C"),
+            "GPU core sensor".into(),
         ),
         (
-            "Memory clock",
-            "MHz",
-            |s| s.memory,
-            Color32::from_rgb(99, 194, 187),
+            "VRAM Usage",
+            format!(
+                "{} / {}",
+                format_metric(sample.vram.map(|v| v / 1024.0), "GiB"),
+                format_metric(sample.vram_total.map(|v| v / 1024.0), "GiB")
+            ),
+            "Dedicated GPU memory".into(),
         ),
         (
-            "Utilization",
-            "%",
-            |s| s.utilization,
-            Color32::from_rgb(211, 132, 235),
+            "GPU Load & Power",
+            format!(
+                "{} · {}",
+                format_metric(sample.utilization, "%"),
+                format_metric(sample.power, "W")
+            ),
+            "Current sample".into(),
         ),
         (
-            "Power draw",
-            "W",
-            |s| s.power,
-            Color32::from_rgb(241, 212, 109),
+            "DLSS Overrides",
+            format!("{override_count} driver profiles"),
+            format!("{detected} detected neural installs · {managed} managed file sets"),
         ),
     ];
-    let cols = if width >= 980.0 {
+    let cols = if width >= 1050.0 {
+        5
+    } else if width >= 640.0 {
         3
-    } else if width >= 510.0 {
-        2
     } else {
-        1
+        2
     };
-    let card_width = (width - (cols - 1) as f32 * 12.0) / cols as f32 - 34.0;
-    for row in metrics.chunks(cols) {
+    let card_width = ((width - (cols - 1) as f32 * 12.0) / cols as f32 - 34.0).max(130.0);
+    for row in stats.chunks(cols) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            for (title, units, metric, color) in row {
+            for (title, value, note) in row {
                 panel(p).show(ui, |ui| {
                     ui.set_width(card_width);
-                    ui.label(RichText::new(*title).strong());
-                    ui.label(
-                        RichText::new(format_metric(metric(sample), units))
-                            .size(24.0)
-                            .strong()
-                            .color(*color),
+                    ui.set_min_height(70.0);
+                    muted(ui, *title, p);
+                    ui.add(
+                        egui::Label::new(RichText::new(value).size(19.0).monospace().strong())
+                            .truncate(),
                     );
-                    if *title == "VRAM" && sample.vram_total.is_some() {
-                        muted(
-                            ui,
-                            format!(
-                                "{} total",
-                                format_metric(sample.vram_total.map(|value| value / 1024.0), "GiB")
-                            ),
-                            p,
-                        );
-                    }
-                    chart(ui, history.iter().map(metric), *color, p);
+                    ui.add(egui::Label::new(RichText::new(note).small().color(p.muted)).truncate())
+                        .on_hover_text(note);
                 });
             }
         });
     }
+    ui.add_space(10.0);
+    let Some(history) = app.history.get(&sample.id) else {
+        return;
+    };
+    let series = [
+        (
+            "Core clock",
+            "MHz",
+            p.accent_text(),
+            history.iter().map(|s| s.core).collect::<Vec<_>>(),
+        ),
+        (
+            "Temperature",
+            "°C",
+            Color32::from_rgb(248, 157, 86),
+            history.iter().map(|s| s.temperature).collect(),
+        ),
+        (
+            "VRAM",
+            "GiB",
+            Color32::from_rgb(81, 174, 231),
+            history.iter().map(|s| s.vram.map(|v| v / 1024.0)).collect(),
+        ),
+    ];
+    panel(p).show(ui, |ui| {
+        ui.set_min_width((width - 34.0).max(210.0));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Hardware Performance Over Time")
+                    .size(20.0)
+                    .strong(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for (id, label) in [
+                    (3, "VRAM"),
+                    (2, "Temperature"),
+                    (1, "Clock"),
+                    (0, "Combined Overlay"),
+                ] {
+                    ui.selectable_value(&mut app.monitor_mode, id, label);
+                }
+            });
+        });
+        muted(
+            ui,
+            format!(
+                "{} samples · 2-second sampling{}",
+                history.len(),
+                if app.monitor_mode == 0 {
+                    " · Independent scales"
+                } else {
+                    ""
+                }
+            ),
+            p,
+        );
+        let (rect, hit) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 238.0), egui::Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 7, p.field);
+        let bounds = rect.shrink(16.0);
+        for n in 0..=5 {
+            let y = bounds.top() + bounds.height() * n as f32 / 5.0;
+            painter.line_segment(
+                [egui::pos2(bounds.left(), y), egui::pos2(bounds.right(), y)],
+                Stroke::new(1.0_f32, p.stroke),
+            );
+        }
+        let visible = |index: usize| app.monitor_mode == 0 || app.monitor_mode == index + 1;
+        let mut tooltip = Vec::new();
+        let pointer = hit.hover_pos().map(|position| {
+            (((position.x - bounds.left()) / bounds.width()).clamp(0.0, 1.0)
+                * (history.len().saturating_sub(1)) as f32)
+                .round() as usize
+        });
+        for (index, (label, units, color, values)) in series.iter().enumerate() {
+            if !visible(index) {
+                continue;
+            }
+            let min = values
+                .iter()
+                .flatten()
+                .copied()
+                .reduce(f32::min)
+                .unwrap_or(0.0);
+            let max = values
+                .iter()
+                .flatten()
+                .copied()
+                .reduce(f32::max)
+                .unwrap_or(1.0);
+            let pad = ((max - min) * 0.13).max(if index == 0 { 25.0 } else { 0.5 });
+            let point = |index: usize, value: f32| {
+                egui::pos2(
+                    bounds.left()
+                        + bounds.width() * index as f32
+                            / values.len().saturating_sub(1).max(1) as f32,
+                    bounds.bottom()
+                        - bounds.height() * (value - min + pad) / (max - min + 2.0 * pad),
+                )
+            };
+            for (i, pair) in values.windows(2).enumerate() {
+                if let [Some(a), Some(b)] = pair {
+                    painter.line_segment(
+                        [point(i, *a), point(i + 1, *b)],
+                        Stroke::new(2.0_f32, *color),
+                    );
+                }
+            }
+            if let Some((i, value)) =
+                pointer.and_then(|i| values.get(i).copied().flatten().map(|value| (i, value)))
+            {
+                painter.circle_filled(point(i, value), 4.0, *color);
+                tooltip.push(format!("{label}: {}", format_metric(Some(value), units)));
+            }
+        }
+        if !tooltip.is_empty() {
+            hit.on_hover_text(tooltip.join("\n"));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (index, (name, unit, color, values)) in series.iter().enumerate() {
+                if visible(index) {
+                    ui.colored_label(
+                        *color,
+                        format!(
+                            "● {name} · {}",
+                            format_metric(values.last().copied().flatten(), unit)
+                        ),
+                    );
+                }
+            }
+        });
+    });
+    let mini_width = ui.available_width();
+    ui.columns(2, |columns| {
+        for (ui, title, data, color) in [(
+            &mut columns[0],
+            "Temperature Trend",
+            &series[1].3,
+            series[1].2,
+        )] {
+            panel(p).show(ui, |ui| {
+                ui.set_min_width((mini_width / 2.0 - 43.0).max(150.0));
+                ui.label(RichText::new(title).strong());
+                chart(ui, data.iter().copied(), color, p);
+            });
+        }
+        panel(p).show(&mut columns[1], |ui| {
+            ui.set_min_width((mini_width / 2.0 - 43.0).max(150.0));
+            ui.label(RichText::new("VRAM Allocation Trend").strong());
+            chart(ui, series[2].3.iter().copied(), series[2].2, p);
+        });
+    });
 }
 
 fn format_metric(value: Option<f32>, units: &str) -> String {
@@ -554,30 +814,81 @@ pub(super) fn overlays(ctx: &egui::Context, app: &mut App, p: Palette) {
 
 pub(super) fn onboarding(ctx: &egui::Context, app: &mut App, p: Palette) {
     egui::Modal::new(egui::Id::new("welcome")).show(ctx, |ui| {
-        ui.set_width(490.0_f32.min(ctx.screen_rect().width() - 55.0).max(250.0));
+        let width = 720.0_f32.min(ctx.screen_rect().width() - 55.0).max(250.0);
+        ui.set_width(width);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                muted(ui, format!("First-Start Setup · Step {} of 3", app.onboarding), p);
+                heading(ui, match app.onboarding { 1 => "Welcome to ngx-inspector", 2 => "Quick Settings", _ => "Verify Your Setup" });
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Skip Walkthrough").clicked() { finish(app); }
+            });
+        });
+        ui.separator();
         match app.onboarding {
             1 => {
-                heading(ui, "Welcome to ngx-inspector");
-                ui.label("Scan installed games, edit NVIDIA driver profiles and follow live GPU telemetry.");
+                let features = [
+                    ("Per-Executable Driver Profiles", "Scan installed games and edit their NVIDIA settings. Import or export local .nip files."),
+                    ("DLSS 5 Studio", "Inspect installed DLLs and community stacks. Choose a method based on the graphics API."),
+                    ("NVIDIA DLSS Downloads", "Check for new Super Resolution, Frame Generation and Ray Reconstruction releases."),
+                    ("Live GPU Monitor", "View GPU clock speeds, temperature, memory and DLSS configuration."),
+                ];
+                if width > 540.0 {
+                    for row in features.chunks(2) {
+                        ui.columns(2, |columns| for (col, (title, text)) in columns.iter_mut().zip(row) {
+                            feature_card(col, title, text, p);
+                        });
+                    }
+                } else {
+                    for (title, text) in features { feature_card(ui, title, text, p); }
+                }
             }
-            2 => appearance(ui, app, p),
-            _ => {
-                ui.label(RichText::new("Finish setup").size(28.0).strong());
-                gpu_prefs(ui, app, p);
+            2 => {
+                if width > 540.0 {
+                    ui.columns(2, |columns| {
+                        panel(p).show(&mut columns[0], |ui| appearance(ui, app, p));
+                        panel(p).show(&mut columns[1], |ui| gpu_prefs(ui, app, p));
+                    });
+                } else {
+                    panel(p).show(ui, |ui| appearance(ui, app, p));
+                    panel(p).show(ui, |ui| gpu_prefs(ui, app, p));
+                }
                 ui.checkbox(&mut app.prefs.advanced, "Advanced inspector");
-                ui.checkbox(&mut app.prefs.scan_at_launch, "Scan for installed games");
-                ui.checkbox(&mut app.prefs.gpu_overlay, "Show live GPU overlay");
+                ui.checkbox(&mut app.prefs.gpu_overlay, "Show Mini Perf HUD");
+                ui.checkbox(&mut app.prefs.dlss_overlay, "Show DLSS indicator");
             }
+            3 => {
+                let gpu = app.gpu().map_or_else(|| "Waiting for NVIDIA GPU telemetry".into(), |sample| format!("{} · Driver {}", sample.name, sample.driver));
+                feature_card(ui, "NVIDIA Hardware", &gpu, p);
+                ui.checkbox(&mut app.prefs.scan_at_launch, "Scan for installed games");
+                ui.checkbox(&mut app.prefs.weekly, "Check NVIDIA releases weekly");
+            }
+            _ => {}
         }
         ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            if app.onboarding > 1 && ui.button("Back").clicked() { app.onboarding -= 1; }
-            if ui.button("Skip").clicked() { finish(app); }
-            if app.onboarding > 0 && action(ui, if app.onboarding == 3 { "Start" } else { "Continue" }, p).clicked() {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if app.onboarding > 0 && action(ui, if app.onboarding == 3 { "Start" } else { "Continue →" }, p).clicked() {
                 if app.onboarding == 3 { finish(app); } else { app.onboarding += 1; }
             }
+            if app.onboarding > 1 && ui.button("Back").clicked() { app.onboarding -= 1; }
         });
     });
+}
+
+fn feature_card(ui: &mut Ui, title: &str, description: &str, p: Palette) {
+    let width = ui.available_width();
+    egui::Frame::new()
+        .fill(p.field)
+        .corner_radius(10)
+        .stroke(Stroke::new(1.0_f32, p.stroke))
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width((width - 30.0).max(150.0));
+            ui.set_min_height(67.0);
+            ui.label(RichText::new(title).color(p.text).strong());
+            muted(ui, description, p);
+        });
 }
 
 fn finish(app: &mut App) {

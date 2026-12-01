@@ -46,25 +46,177 @@ pub enum Picker {
 }
 
 pub fn pick(kind: Picker) -> Result<Option<PathBuf>, String> {
+    if matches!(kind, Picker::Folder) {
+        return folder_dialog();
+    }
     let dialog = match kind {
-        Picker::Folder => "$d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.ShowNewFolderButton = $false",
+        Picker::Folder => unreachable!(),
         Picker::Exe => "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Windows applications (*.exe)|*.exe'",
         Picker::Nip => "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Inspector profiles (*.nip)|*.nip'",
         Picker::Artwork => "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Artwork (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg'",
         Picker::Dll => "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'DLSS DLLs (*.dll)|*.dll'",
         Picker::SaveNip => "$d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = 'Inspector profiles (*.nip)|*.nip'; $d.DefaultExt = 'nip'; $d.FileName = 'profile.nip'",
     };
-    let property = if matches!(kind, Picker::Folder) {
-        "SelectedPath"
-    } else {
-        "FileName"
-    };
     let script = format!(
-        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; {dialog}; if ($d.ShowDialog() -eq 'OK') {{ [Console]::Write($d.{property}) }}; $d.Dispose()"
+        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; {dialog}; if ($d.ShowDialog() -eq 'OK') {{ [Console]::Write($d.FileName) }}; $d.Dispose()"
     );
     let output = powershell(&script, &[])?;
     let path = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
     Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+}
+
+fn folder_dialog() -> Result<Option<PathBuf>, String> {
+    use std::{ffi::c_void, os::windows::ffi::OsStringExt, ptr::null_mut};
+    type Interface = *mut *const *const c_void;
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, apartment: u32) -> i32;
+        fn CoUninitialize();
+        fn CoCreateInstance(
+            class: *const Guid,
+            outer: *mut c_void,
+            context: u32,
+            iid: *const Guid,
+            result: *mut Interface,
+        ) -> i32;
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    struct Com(Interface);
+    impl Drop for Com {
+        fn drop(&mut self) {
+            let release: unsafe extern "system" fn(Interface) -> u32 =
+                unsafe { std::mem::transmute(*(*self.0).add(2)) };
+            unsafe {
+                release(self.0);
+            }
+        }
+    }
+    let check = |hr: i32| {
+        if hr < 0 {
+            Err(format!(
+                "Windows folder picker failed (0x{:08X}). Enter the folder path directly.",
+                hr as u32
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    check(unsafe { CoInitializeEx(null_mut(), 2) })?;
+    let _apartment = Apartment;
+    let class = Guid(
+        0xDC1C5A9C,
+        0xE88A,
+        0x4DDE,
+        [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7],
+    );
+    let iid = Guid(
+        0xD57C7288,
+        0xD4AD,
+        0x4768,
+        [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60],
+    );
+    let mut raw = null_mut();
+    check(unsafe { CoCreateInstance(&class, null_mut(), 1, &iid, &mut raw) })?;
+    let dialog = Com(raw);
+
+    // IFileOpenDialog inherits IModalWindow and IFileDialog. IShellItem::GetDisplayName is slot 5.
+    unsafe {
+        let show: unsafe extern "system" fn(Interface, isize) -> i32 =
+            std::mem::transmute(*(*raw).add(3));
+        let set_options: unsafe extern "system" fn(Interface, u32) -> i32 =
+            std::mem::transmute(*(*raw).add(9));
+        let get_options: unsafe extern "system" fn(Interface, *mut u32) -> i32 =
+            std::mem::transmute(*(*raw).add(10));
+        let get_result: unsafe extern "system" fn(Interface, *mut Interface) -> i32 =
+            std::mem::transmute(*(*raw).add(20));
+        let mut options = 0;
+        check(get_options(dialog.0, &mut options))?;
+        check(set_options(dialog.0, options | 0x20 | 0x40 | 0x800))?;
+        let result = show(dialog.0, 0);
+        if result as u32 == 0x8007_04C7 {
+            return Ok(None);
+        }
+        check(result)?;
+        let mut item = null_mut();
+        check(get_result(dialog.0, &mut item))?;
+        let item = Com(item);
+        let name: unsafe extern "system" fn(Interface, u32, *mut *mut u16) -> i32 =
+            std::mem::transmute(*(*item.0).add(5));
+        let mut wide = null_mut();
+        check(name(item.0, 0x8005_8000, &mut wide))?;
+        let len = (0..).find(|&index| *wide.add(index) == 0).unwrap();
+        let path = PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(
+            wide, len,
+        )));
+        CoTaskMemFree(wide.cast());
+        Ok(Some(path))
+    }
+}
+
+pub fn file_version(path: &Path) -> Option<String> {
+    use std::{ffi::c_void, ptr::null_mut};
+    #[link(name = "version")]
+    extern "system" {
+        fn GetFileVersionInfoSizeW(file: *const u16, handle: *mut u32) -> u32;
+        fn GetFileVersionInfoW(file: *const u16, handle: u32, size: u32, data: *mut c_void) -> i32;
+        fn VerQueryValueW(
+            data: *const c_void,
+            key: *const u16,
+            value: *mut *mut c_void,
+            len: *mut u32,
+        ) -> i32;
+    }
+    let file: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut ignored = 0;
+    let size = unsafe { GetFileVersionInfoSizeW(file.as_ptr(), &mut ignored) };
+    if !(1..=4_000_000).contains(&size) {
+        return None;
+    }
+    let mut data = vec![0u8; size as usize];
+    if unsafe { GetFileVersionInfoW(file.as_ptr(), 0, size, data.as_mut_ptr().cast()) } == 0 {
+        return None;
+    }
+    let mut value = null_mut();
+    let mut length = 0;
+    if unsafe {
+        VerQueryValueW(
+            data.as_ptr().cast(),
+            [92u16, 0].as_ptr(),
+            &mut value,
+            &mut length,
+        )
+    } == 0
+        || length < 52
+    {
+        return None;
+    }
+    let fields = value.cast::<u32>();
+    let [signature, high, low] = unsafe {
+        [
+            fields.read_unaligned(),
+            fields.add(2).read_unaligned(),
+            fields.add(3).read_unaligned(),
+        ]
+    };
+    (signature == 0xFEEF04BD && (high != 0 || low != 0)).then(|| {
+        format!(
+            "{}.{}.{}.{}",
+            high >> 16,
+            high & 0xFFFF,
+            low >> 16,
+            low & 0xFFFF
+        )
+    })
 }
 
 pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {

@@ -245,6 +245,8 @@ fn setting_group(ui: &mut Ui, app: &mut App, title: &str, settings: &[Setting], 
                 } else {
                     "Custom"
                 }
+            } else if setting.id == drs::MOTION {
+                "Not configured"
             } else {
                 "Driver value unavailable"
             };
@@ -451,6 +453,21 @@ pub(super) fn inspector(ui: &mut Ui, app: &mut App, _game: &Game, p: Palette) {
     if app.driver.is_none() {
         return;
     }
+    if let Some(info) = app.installation() {
+        if matches!(
+            app.effective_api(_game),
+            Api::Dx11 | Api::Dx12 | Api::Vulkan
+        ) {
+            muted(
+                ui,
+                format!(
+                    "{} · Smooth Motion is set per executable. Restart the game after applying.",
+                    info.api_evidence
+                ),
+                p,
+            );
+        }
+    }
     ui.horizontal_wrapped(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut app.driver_search).hint_text("Find driver settings"),
@@ -533,118 +550,284 @@ fn file_confirmation(ui: &mut Ui, app: &mut App, game: &Game, p: Palette) {
 }
 
 pub(super) fn neural(ui: &mut Ui, app: &mut App, game: &Game, p: Palette) {
-    ui.label(RichText::new("DLSS 5 Studio").size(24.0).strong());
-    let detected = app.gpu().map(|gpu| gpu::Series::detect(&gpu.name));
-    let hardware = match detected.flatten() {
-        Some(gpu::Series::Rtx50) => "RTX 50 Series detected. Native Neural Rendering requires support in the title.",
-        Some(gpu::Series::Rtx30 | gpu::Series::Rtx40) => "This GPU can use supported DLSS components. Managed Neural Rendering paths require RTX 50 Series.",
-        _ => "NVIDIA RTX hardware could not be verified.",
-    };
-    muted(ui, hardware, p);
-    if app.prefs.gpu_preset {
-        let series = if app.prefs.series == gpu::Series::Auto {
-            detected.flatten()
-        } else {
-            Some(app.prefs.series)
-        };
-        if let Some(series) = series {
-            let text = match series {
-                gpu::Series::Rtx30 => "Preset guidance · Try DLSS Super Resolution Quality first.",
-                gpu::Series::Rtx40 => "Preset guidance · Try Super Resolution Quality and in-game Frame Generation.",
-                gpu::Series::Rtx50 => "Preset guidance · Start with Super Resolution Quality. Move to Balanced if Neural Rendering costs too much GPU time.",
-                gpu::Series::Auto => "",
-            };
-            muted(ui, text, p);
-        }
-    }
-    egui::CollapsingHeader::new("Neural Rendering driver controls")
-        .default_open(false)
-        .show(ui, |ui| {
-            driver_head(ui, app, p, false);
-            if app.driver.is_some() && app.rtx50() {
-                ui.add_enabled_ui(!app.busy("driver"), |ui| {
-                    setting_group(ui, app, "Native DLSS 5", NR, p)
-                });
-                driver_save(ui, app, p);
-            }
-        });
-    let working = ["files", "swap", "install", "restore"]
+    let width = ui.available_width();
+    let disk = app.installation().cloned();
+    let api = app.effective_api(game);
+    let recommended = disk.as_ref().and_then(|disk| disk.recommend(game.api));
+    let working = ["files", "installation", "swap", "install", "restore"]
         .iter()
         .any(|name| app.busy(name));
+
     panel(p).show(ui, |ui| {
-        ui.set_min_width((ui.available_width() - 34.0).max(200.0));
-        ui.label(RichText::new("Managed game files").size(20.0).strong());
-        if let Some(status) = &app.stage_status {
-            if status.altered { ui.colored_label(p.warning, "Some files differ from the last recorded install. Inspect recovery before applying again."); }
-            if let Some(method) = &status.mod_method { ui.colored_label(p.accent_text(), format!("Neural package staged · {method}")); }
-            for item in &status.components { ui.label(item); }
-            if status.mod_method.is_none() && status.components.is_empty() { muted(ui, "No overrides managed in this directory.", p); }
-        }
+        ui.set_min_width((width - 34.0).max(200.0));
         ui.horizontal(|ui| {
-            if working { ui.spinner(); }
-            if ui.add_enabled(!working, egui::Button::new("Verify files")).clicked() { app.inspect_files(); }
-            let can_restore = app.stage_status.as_ref().is_some_and(|status| status.mod_method.is_some() || !status.components.is_empty());
-            if ui.add_enabled(!working && can_restore, egui::Button::new("Restore original files")).clicked() {
-                let data = app.data.clone();
-                let game = game.clone();
-                app.job("restore", move || Ok(Event::Stage(game.id(), stage::restore(&data, &game)?)));
-            }
-        });
-    });
-    panel(p).show(ui, |ui| {
-        ui.label(RichText::new("Offline authorization").size(20.0).strong());
-        file_confirmation(ui, app, game, p);
-    });
-    let authorized = !working && !app.online_blocked() && app.confirm.ready() && app.exe.is_some();
-    panel(p).show(ui, |ui| {
-        ui.label(RichText::new("Official DLSS DLLs").size(20.0).strong());
-        muted(ui, "Replace an existing component in this installation. The recovery journal keeps the original DLL.", p);
-        release_picker(ui, app);
-        let destination = app.sdk_target.as_ref().filter(|(id, component, _)| id == &game.id() && *component == app.component)
-            .map(|(_, _, path)| path.clone()).or_else(|| {
-                app.exe.as_ref()?.parent().map(|directory| directory.join(app.component.filename())).filter(|file| file.is_file())
-            });
-        if let Some(path) = &destination { muted(ui, path.display().to_string(), p); }
-        if ui.add_enabled(!working && !app.busy("dll_target") && !app.online_blocked(), egui::Button::new("Choose installed game DLL…")).clicked() {
-            let id = game.id();
-            let component = app.component;
-            app.job("dll_target", move || {
-                let Some(path) = platform::pick(platform::Picker::Dll)? else { return Ok(Event::Cancelled); };
-                Ok(Event::DllTarget(id, component, path))
-            });
-        }
-        let cached = online::cached(&app.data, &app.tag, app.component).is_some();
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Open DLSS Downloads").clicked() { app.page = Page::Settings; app.section = Section::Downloads; }
-            ui.add_enabled_ui(authorized && !app.tag.is_empty() && destination.is_some() && !app.busy("download"), |ui| {
-                if action(ui, if cached { "Apply cached DLL" } else { "Download & apply DLL" }, p).clicked() {
+            let managed = app.stage_status.as_ref().and_then(|status| status.mod_method.as_deref());
+            let headline = match (managed, disk.as_ref().and_then(|info| info.stack())) {
+                (Some(method), _) => format!("Managed Neural Rendering · {method}"),
+                (None, Some(method)) => format!("Existing Neural Rendering · {method}"),
+                _ if working => "Inspecting the game installation…".to_owned(),
+                _ => "Game installation".to_owned(),
+            };
+            ui.label(RichText::new(headline).size(20.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let can_restore = app.stage_status.as_ref().is_some_and(|s| s.mod_method.is_some() || !s.components.is_empty());
+                if ui.add_enabled(!working && can_restore, egui::Button::new("Restore original files")).clicked() {
                     let data = app.data.clone();
                     let game = game.clone();
-                    let exe = app.exe.clone().unwrap();
-                    let destination = destination.unwrap();
-                    let tag = app.tag.clone();
-                    let component = app.component;
-                    let confirmed = app.confirm.ready();
-                    app.job("swap", move || {
-                        if !cached { online::download(&data, &tag, component)?; }
-                        Ok(Event::Stage(game.id(), stage::swap(&data, &game, &exe, &destination, &tag, component, confirmed)?))
+                    app.job("restore", move || Ok(Event::Stage(game.id(), stage::restore(&data, &game)?)));
+                }
+                if ui.add_enabled(!working, egui::Button::new("Rescan game files")).clicked() { app.inspect_files(); }
+            });
+        });
+        if let Some(status) = &app.stage_status {
+            if status.altered { ui.colored_label(p.warning, "Managed files have changed since installation. Review recovery before applying again."); }
+            for item in &status.components { muted(ui, item, p); }
+        }
+        if let Some(disk) = &disk {
+            let external = disk.external_backup || (disk.stack().is_some() && app.stage_status.as_ref().is_none_or(|status| status.mod_method.is_none()));
+            if external { ui.colored_label(p.accent_text(), "Third-party installation detected. Its backup and restore remain with the original tool."); }
+            if disk.binaries.is_empty() { muted(ui, "No DLSS components found in the accessible game files.", p); }
+            else {
+                egui::CollapsingHeader::new(format!("Files on disk · {}", disk.binaries.len()))
+                    .default_open(true).show(ui, |ui| {
+                        for binary in disk.binaries.iter().take(6) { binary_row(ui, game, binary, p); }
+                        if disk.binaries.len() > 6 {
+                            egui::CollapsingHeader::new("More files").show(ui, |ui| {
+                                for binary in disk.binaries.iter().skip(6) { binary_row(ui, game, binary, p); }
+                            });
+                        }
                     });
+            }
+            if !disk.complete { muted(ui, "Inspection reached its file limit or encountered an unreadable folder.", p); }
+        }
+    });
+    ui.add_space(8.0);
+
+    if game.risk == Risk::Online {
+        egui::Frame::new()
+            .fill(p.warning.gamma_multiply(0.10))
+            .stroke(Stroke::new(1.0_f32, p.warning.gamma_multiply(0.65)))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_min_width((width - 34.0).max(200.0));
+                ui.colored_label(
+                    p.warning,
+                    RichText::new("Game file changes blocked").strong(),
+                );
+                muted(ui, &game.risk_source, p);
+            });
+    }
+    panel(p).show(ui, |ui| {
+        ui.set_min_width((width - 34.0).max(200.0));
+        ui.label(RichText::new(recommended.map_or("Graphics route", stage::Method::label)).size(19.0).strong());
+        if let Some(disk) = &disk {
+            let evidence = if game.api == Api::Unknown { disk.api_evidence } else { "User-selected API" };
+            muted(ui, format!("{} · {} · {evidence}", api.label(), disk.architecture()), p);
+        }
+        if let Some(recommended) = recommended {
+            muted(ui, recommended.detail(), p);
+            if recommended == stage::Method::DgVoodoo {
+                ui.hyperlink_to("Open the DirectX 9 setup and package requirements", "https://github.com/jlrouzies-fr/DLSS5-Feeder#install-for-a-directx-9-game-beta");
+            }
+        } else if disk.is_some() {
+            muted(ui, "Select the graphics API in Artwork & Details to get a recommendation.", p);
+        }
+        if let Some(gpu) = app.gpu() {
+            muted(ui, format!("{} · Community neural packages require RTX 50 Series in this app", gpu.name), p);
+        }
+    });
+
+    if !app.online_blocked() {
+        egui::CollapsingHeader::new("Authorize offline game file changes")
+            .default_open(false)
+            .show(ui, |ui| file_confirmation(ui, app, game, p));
+    }
+    let authorized = !working && !app.online_blocked() && app.confirm.ready() && app.exe.is_some();
+    if width > 1020.0 {
+        ui.columns(2, |columns| {
+            official_dlls(
+                &mut columns[0],
+                app,
+                game,
+                p,
+                disk.as_ref(),
+                authorized,
+                working,
+            );
+            neural_package(&mut columns[1], app, game, p, api, authorized);
+        });
+    } else {
+        official_dlls(ui, app, game, p, disk.as_ref(), authorized, working);
+        neural_package(ui, app, game, p, api, authorized);
+    }
+    egui::CollapsingHeader::new("Neural Rendering driver controls").show(ui, |ui| {
+        driver_head(ui, app, p, false);
+        if app.driver.is_some() && app.rtx50() {
+            ui.add_enabled_ui(!app.busy("driver"), |ui| {
+                setting_group(ui, app, "Native DLSS 5", NR, p)
+            });
+            driver_save(ui, app, p);
+        }
+    });
+}
+
+fn binary_row(ui: &mut Ui, game: &Game, binary: &crate::inspect::Binary, p: Palette) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(binary.label).strong());
+        if let Some(version) = &binary.version {
+            ui.monospace(version);
+        }
+        let path = binary.path.strip_prefix(&game.root).unwrap_or(&binary.path);
+        muted(ui, path.display().to_string(), p);
+    });
+}
+
+fn official_dlls(
+    ui: &mut Ui,
+    app: &mut App,
+    game: &Game,
+    p: Palette,
+    disk: Option<&crate::inspect::Installation>,
+    authorized: bool,
+    working: bool,
+) {
+    let width = ui.available_width();
+    panel(p).show(ui, |ui| {
+        ui.set_min_width((width - 34.0).max(210.0));
+        ui.label(RichText::new("NVIDIA DLSS Components").size(18.0).strong());
+        release_picker(ui, app);
+        let id = game.id();
+        let kind = app.component;
+        let found: Vec<_> = disk.into_iter().flat_map(|disk| disk.dlls(kind)).collect();
+        let mut destination = app
+            .sdk_target
+            .as_ref()
+            .filter(|(game, component, _)| game == &id && *component == kind)
+            .map(|(_, _, path)| path.clone())
+            .or_else(|| {
+                if found.len() == 1 {
+                    Some(found[0].path.clone())
+                } else {
+                    None
                 }
             });
-            if cached { muted(ui, "Cached locally", p); }
+        if !found.is_empty() {
+            let selected = destination.as_ref().map(|path| {
+                path.strip_prefix(&game.root)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string()
+            });
+            egui::ComboBox::from_id_salt("installed_dll")
+                .width(300.0)
+                .selected_text(selected.unwrap_or_else(|| "Choose the game DLL to replace".into()))
+                .show_ui(ui, |ui| {
+                    for item in &found {
+                        let path = item.path.strip_prefix(&game.root).unwrap_or(&item.path);
+                        let version = item.version.as_deref().unwrap_or("version unavailable");
+                        if ui
+                            .selectable_value(
+                                &mut destination,
+                                Some(item.path.clone()),
+                                format!("{version} · {}", path.display()),
+                            )
+                            .clicked()
+                        {
+                            app.sdk_target = Some((id.clone(), kind, item.path.clone()));
+                        }
+                    }
+                });
+        } else {
+            muted(ui, "No installed DLL for this component was detected.", p);
+        }
+        if ui
+            .add_enabled(
+                !working && !app.busy("dll_target") && !app.online_blocked(),
+                egui::Button::new("Browse for installed DLL…"),
+            )
+            .clicked()
+        {
+            app.job("dll_target", move || {
+                let Some(path) = platform::pick(platform::Picker::Dll)? else {
+                    return Ok(Event::Cancelled);
+                };
+                Ok(Event::DllTarget(id, kind, path))
+            });
+        }
+        let cached = online::cached(&app.data, &app.tag, kind).is_some();
+        let available = cached
+            || app
+                .releases
+                .entries
+                .iter()
+                .any(|release| release.tag == app.tag && release.contains(kind));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("DLSS Downloads").clicked() {
+                app.page = Page::Settings;
+                app.section = Section::Downloads;
+            }
+            ui.add_enabled_ui(
+                authorized && available && destination.is_some() && !app.busy("download"),
+                |ui| {
+                    if action(
+                        ui,
+                        if cached {
+                            "Apply cached DLL"
+                        } else {
+                            "Download & Apply"
+                        },
+                        p,
+                    )
+                    .clicked()
+                    {
+                        let data = app.data.clone();
+                        let game = game.clone();
+                        let exe = app.exe.clone().unwrap();
+                        let destination = destination.unwrap();
+                        let tag = app.tag.clone();
+                        let confirmed = app.confirm.ready();
+                        app.job("swap", move || {
+                            if !cached {
+                                online::download(&data, &tag, kind)?;
+                            }
+                            Ok(Event::Stage(
+                                game.id(),
+                                stage::swap(
+                                    &data,
+                                    &game,
+                                    &exe,
+                                    &destination,
+                                    &tag,
+                                    kind,
+                                    confirmed,
+                                )?,
+                            ))
+                        });
+                    }
+                },
+            );
         });
     });
+}
+
+fn neural_package(ui: &mut Ui, app: &mut App, game: &Game, p: Palette, api: Api, authorized: bool) {
+    let width = ui.available_width();
     panel(p).show(ui, |ui| {
+        ui.set_min_width((width - 34.0).max(210.0));
         ui.label(
-            RichText::new("Community neural rendering")
-                .size(20.0)
+            RichText::new("Community Neural Rendering")
+                .size(18.0)
                 .strong(),
         );
         let previous = app.method;
         egui::ComboBox::from_id_salt("method")
             .selected_text(app.method.label())
             .show_ui(ui, |ui| {
-                for method in stage::Method::ALL {
+                for method in stage::Method::ALL
+                    .into_iter()
+                    .filter(|method| api == Api::Unknown || method.accepts(api))
+                {
                     ui.selectable_value(&mut app.method, method, method.label());
                 }
             });
@@ -652,21 +835,16 @@ pub(super) fn neural(ui: &mut Ui, app: &mut App, game: &Game, p: Palette) {
             app.payload = None;
         }
         muted(ui, app.method.detail(), p);
-        if game.api == Api::Unknown {
-            muted(
-                ui,
-                "Set the graphics API in Game Details before installing.",
-                p,
-            );
-        }
-        ui.horizontal_wrapped(|ui| {
-            for &(label, url) in stage::SOURCES {
-                ui.hyperlink_to(label, url);
-            }
-        });
+        ui.hyperlink_to(
+            "Package setup guide",
+            "https://github.com/jlrouzies-fr/DLSS5-Feeder#readme",
+        );
         if ui
             .add_enabled(
-                !app.busy("payload") && app.exe.is_some() && !app.online_blocked(),
+                !app.busy("payload")
+                    && app.exe.is_some()
+                    && app.method.accepts(api)
+                    && !app.online_blocked(),
                 egui::Button::new("Choose unpacked payload…"),
             )
             .clicked()
@@ -685,27 +863,29 @@ pub(super) fn neural(ui: &mut Ui, app: &mut App, game: &Game, p: Palette) {
             ui.spinner();
         }
         if let Some(payload) = &app.payload {
-            egui::CollapsingHeader::new(format!("{} proposed files", payload.names.len()))
-                .default_open(true)
-                .show(ui, |ui| {
+            egui::CollapsingHeader::new(format!("{} proposed files", payload.names.len())).show(
+                ui,
+                |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("payload_preview")
-                        .max_height(160.0)
+                        .max_height(150.0)
                         .show(ui, |ui| {
                             for path in &payload.names {
                                 ui.monospace(path);
                             }
                         });
-                });
+                },
+            );
         }
         let rtx50 = app.rtx50();
         ui.add_enabled_ui(
-            authorized && rtx50 && game.api != Api::Unknown && app.payload.is_some(),
+            authorized && rtx50 && app.method.accepts(api) && app.payload.is_some(),
             |ui| {
                 if action(ui, "Install reviewed package", p).clicked() {
                     let payload = app.payload.take().unwrap();
                     let data = app.data.clone();
-                    let game = game.clone();
+                    let mut game = game.clone();
+                    game.api = api;
                     let exe = app.exe.clone().unwrap();
                     let method = app.method;
                     let confirmed = app.confirm.ready();

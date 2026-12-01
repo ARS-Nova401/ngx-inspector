@@ -2,6 +2,7 @@
 
 mod drs;
 mod gpu;
+mod inspect;
 mod layout;
 mod nip;
 mod online;

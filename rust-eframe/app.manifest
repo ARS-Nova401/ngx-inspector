@@ -3,7 +3,7 @@
   <assemblyIdentity
     type="win32"
     name="ARS-Nova401.NgxInspector"
-    version="0.2.0.0"
+    version="0.3.0.0"
     processorArchitecture="amd64"
   />
   <description>ngx-inspector — NVIDIA Profile Inspector &amp; NGX Studio</description>

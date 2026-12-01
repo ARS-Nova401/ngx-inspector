@@ -11,7 +11,6 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Library,
-    Presets,
     Monitor,
     Settings,
 }
@@ -54,7 +53,6 @@ pub struct Preferences {
     pub weekly: bool,
     pub scan_at_launch: bool,
     pub onboarded: bool,
-    pub preset_index: String,
 }
 
 impl Default for Preferences {
@@ -74,7 +72,6 @@ impl Default for Preferences {
             weekly: true,
             scan_at_launch: true,
             onboarded: false,
-            preset_index: String::new(),
         }
     }
 }
@@ -101,7 +98,12 @@ pub enum Event {
     Releases(online::Releases),
     Dependency(online::Dependency, online::Asset),
     PickedPayload(PathBuf, stage::Method, stage::Payload),
-    Presets(Vec<online::Preset>),
+    Installation(
+        String,
+        PathBuf,
+        crate::inspect::Installation,
+        Option<String>,
+    ),
     Imported(Vec<nip::Profile>),
     Message(String),
     Cancelled,
@@ -145,6 +147,12 @@ pub struct App {
     pub custom_value: String,
     pub driver_confirm: bool,
     pub stage_status: Option<stage::Status>,
+    pub installations: BTreeMap<String, crate::inspect::Installation>,
+    pub directory_dialog: bool,
+    pub directory_path: String,
+    pub monitor_mode: usize,
+    pub monitor_paused: bool,
+    pub download_filter: Option<online::Component>,
     pub statuses: BTreeMap<String, bool>,
     pub driver_overrides: BTreeMap<String, bool>,
     pub method: stage::Method,
@@ -161,9 +169,6 @@ pub struct App {
     pub gpu_error: Option<String>,
     pub history: BTreeMap<String, VecDeque<gpu::Sample>>,
     pub art: BTreeMap<String, Option<egui::TextureHandle>>,
-    pub presets: Vec<online::Preset>,
-    pub preset_filter: String,
-    pub preset_url: String,
     pub imports: Vec<nip::Profile>,
     pub import_index: usize,
     pub show_import: bool,
@@ -184,6 +189,7 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
+        theme::fonts(ctx);
         let own = std::env::current_exe()
             .ok()
             .and_then(|path| path.parent().map(Path::to_owned))
@@ -230,7 +236,7 @@ impl App {
             games: stored.games,
             folders: stored.scan_folders,
             page: Page::Library,
-            section: Section::Appearance,
+            section: Section::Downloads,
             game_page: GamePage::Inspector,
             selected: None,
             exe: None,
@@ -246,6 +252,12 @@ impl App {
             custom_value: String::new(),
             driver_confirm: false,
             stage_status: None,
+            installations: BTreeMap::new(),
+            directory_dialog: false,
+            directory_path: String::new(),
+            monitor_mode: 0,
+            monitor_paused: false,
+            download_filter: None,
             statuses: BTreeMap::new(),
             driver_overrides: BTreeMap::new(),
             method: stage::Method::default(),
@@ -262,9 +274,6 @@ impl App {
             gpu_error: None,
             history: BTreeMap::new(),
             art: BTreeMap::new(),
-            presets: Vec::new(),
-            preset_filter: String::new(),
-            preset_url: String::new(),
             imports: Vec::new(),
             import_index: 0,
             show_import: false,
@@ -330,6 +339,29 @@ impl App {
     pub fn game_mut(&mut self) -> Option<&mut scan::Game> {
         let id = self.selected.as_ref()?;
         self.games.iter_mut().find(|game| game.id() == *id)
+    }
+
+    pub fn installation(&self) -> Option<&crate::inspect::Installation> {
+        self.exe
+            .as_ref()
+            .and_then(|exe| self.installations.get(&scan::path_key(exe)))
+    }
+
+    pub fn detected_for(&self, game: &scan::Game) -> Option<&crate::inspect::Installation> {
+        self.installations
+            .get(&scan::path_key(game.executables.first()?))
+    }
+
+    pub fn effective_api(&self, game: &scan::Game) -> scan::Api {
+        if game.api != scan::Api::Unknown {
+            return game.api;
+        }
+        let inspection = if self.selected.as_ref() == Some(&game.id()) {
+            self.installation()
+        } else {
+            self.detected_for(game)
+        };
+        inspection.map_or(scan::Api::Unknown, |info| info.api)
     }
 
     pub fn online_blocked(&self) -> bool {
@@ -430,6 +462,7 @@ impl App {
     }
 
     pub fn inspect_files(&mut self) {
+        self.probe_installation();
         let Some(game) = self.game() else {
             return;
         };
@@ -439,6 +472,21 @@ impl App {
         self.job("files", move || {
             let status = stage::inspect(&data, &root)?;
             Ok(Event::Stage(id, status))
+        });
+    }
+
+    fn probe_installation(&mut self) {
+        let Some((game, exe)) = self.game().cloned().zip(self.exe.clone()) else {
+            return;
+        };
+        self.job("installation", move || {
+            let result = crate::inspect::game(&game, &exe);
+            let risk = if game.risk == scan::Risk::Online {
+                None
+            } else {
+                scan::local_risk(&game.root)
+            };
+            Ok(Event::Installation(game.id(), exe, result, risk))
         });
     }
 
@@ -466,12 +514,29 @@ impl App {
     }
 
     pub fn scan_dir(&mut self) {
+        self.directory_dialog = true;
+    }
+
+    pub fn browse_dir(&mut self) {
         self.job("scan", || {
             let Some(folder) = platform::pick(platform::Picker::Folder)? else {
                 return Ok(Event::Cancelled);
             };
             Ok(Event::Games(scan::manual_dir(folder.clone()), Some(folder)))
         });
+    }
+
+    pub fn scan_typed_path(&mut self) {
+        let path = PathBuf::from(self.directory_path.trim().trim_matches('"'));
+        if !path.is_absolute() || !path.is_dir() {
+            self.message("Enter an existing absolute folder path.", true);
+            return;
+        }
+        if self.job("scan", move || {
+            Ok(Event::Games(scan::manual_dir(path.clone()), Some(path)))
+        }) {
+            self.directory_dialog = false;
+        }
     }
 
     pub fn add_exe(&mut self) {
@@ -546,17 +611,6 @@ impl App {
         }
     }
 
-    pub fn use_preset(&mut self, url: String) {
-        let data = self.data.clone();
-        self.job("preset", move || {
-            let bytes = online::get(&url, 5_000_000)?;
-            let filename = platform::sha256(url.as_bytes())?;
-            let path = data.join("presets").join(format!("{filename}.nip"));
-            platform::atomic_write(&path, &bytes).map_err(|error| error.to_string())?;
-            Ok(Event::Imported(nip::read(&path)?))
-        });
-    }
-
     pub fn gpu(&self) -> Option<&gpu::Sample> {
         self.gpus.get(self.gpu_index)
     }
@@ -587,6 +641,7 @@ impl App {
                 Ok(Event::Games(games, folder)) => {
                     let count = games.len();
                     if let Some(folder) = folder {
+                        self.directory_dialog = false;
                         if !self.folders.contains(&folder) {
                             self.folders.push(folder);
                         }
@@ -660,9 +715,32 @@ impl App {
                         self.stage_status = Some(status);
                         if job != "files" {
                             self.confirm = Confirmation::default();
+                            self.probe_installation();
                         }
                     } else if self.exe.is_some() && self.stage_status.is_none() {
                         self.inspect_files();
+                    }
+                }
+                Ok(Event::Installation(id, exe, result, risk)) => {
+                    if self.selected.as_ref() == Some(&id) && self.exe.as_ref() == Some(&exe) {
+                        if let Some(method) =
+                            self.game().and_then(|game| result.recommend(game.api))
+                        {
+                            if self.payload.is_none() {
+                                self.method = method;
+                            }
+                        }
+                        if let Some(risk) = risk {
+                            if let Some(game) = self.game_mut() {
+                                game.risk = scan::Risk::Online;
+                                game.risk_source = risk;
+                                self.dirty = true;
+                            }
+                        }
+                    }
+                    self.installations.insert(scan::path_key(&exe), result);
+                    if self.exe.as_ref().is_some_and(|selected| selected != &exe) {
+                        self.probe_installation();
                     }
                 }
                 Ok(Event::DllTarget(id, component, path)) => {
@@ -695,7 +773,6 @@ impl App {
                         self.payload = Some(payload);
                     }
                 }
-                Ok(Event::Presets(presets)) => self.presets = presets,
                 Ok(Event::Imported(profiles)) => {
                     self.import_index = self
                         .exe
@@ -772,7 +849,7 @@ impl eframe::App for App {
             ctx.set_zoom_factor(zoom);
         }
         let interval = Duration::from_secs(2);
-        let telem = self.page == Page::Monitor || self.prefs.gpu_overlay;
+        let telem = !self.monitor_paused && (self.page == Page::Monitor || self.prefs.gpu_overlay);
         if self
             .gpu_at
             .is_none_or(|last| telem && last.elapsed() >= interval)

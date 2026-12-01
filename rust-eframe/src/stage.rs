@@ -19,16 +19,24 @@ pub enum Method {
     RenoDx,
     OptiScaler,
     Feeder,
+    DgVoodoo,
     Dxvk,
 }
 
 impl Method {
-    pub const ALL: [Self; 4] = [Self::RenoDx, Self::OptiScaler, Self::Feeder, Self::Dxvk];
+    pub const ALL: [Self; 5] = [
+        Self::RenoDx,
+        Self::OptiScaler,
+        Self::Feeder,
+        Self::DgVoodoo,
+        Self::Dxvk,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::RenoDx => "RenoDX + ReShade",
             Self::OptiScaler => "OptiScaler DLSS-NR",
             Self::Feeder => "DLSS5-Feeder + ReShade",
+            Self::DgVoodoo => "dgVoodoo2 + DLSS5-Feeder",
             Self::Dxvk => "DXVK + DLSS5-Feeder",
         }
     }
@@ -38,23 +46,28 @@ impl Method {
             Self::RenoDx => "DirectX 12 games with native DLSS. Prepare a ReShade proxy and the RenoDX neural add-on.",
             Self::OptiScaler => "Use the upstream DLSS-NR build and proxy configured for the game. API support varies by build.",
             Self::Feeder => "For games without native DLSS. Prepare ReShade, Feeder, a neural consumer and motion-vector shaders.",
+            Self::DgVoodoo => "DirectX 9 through dgVoodoo2 and D3D11 ReShade. A 32-bit game also needs the x64 Feeder host.",
             Self::Dxvk => "For legacy DirectX titles. Prepare DXVK with the correct architecture and a compatible Vulkan ReShade/Feeder setup.",
         }
     }
 
     pub fn suggested(api: Api) -> Self {
         match api {
-            Api::Dx9 | Api::Dx10 => Self::Dxvk,
-            Api::Dx11 | Api::Vulkan | Api::OpenGl => Self::Feeder,
+            Api::Dx9 => Self::DgVoodoo,
+            Api::Dx10 | Api::Dx11 | Api::Vulkan | Api::OpenGl => Self::Feeder,
             _ => Self::RenoDx,
         }
     }
 
-    fn accepts(self, api: Api) -> bool {
+    pub fn accepts(self, api: Api) -> bool {
         match self {
             Self::RenoDx => api == Api::Dx12,
             Self::OptiScaler => matches!(api, Api::Dx11 | Api::Dx12 | Api::Vulkan),
-            Self::Feeder => matches!(api, Api::Dx11 | Api::Dx12 | Api::Vulkan | Api::OpenGl),
+            Self::Feeder => matches!(
+                api,
+                Api::Dx10 | Api::Dx11 | Api::Dx12 | Api::Vulkan | Api::OpenGl
+            ),
+            Self::DgVoodoo => api == Api::Dx9,
             Self::Dxvk => matches!(api, Api::Dx9 | Api::Dx10 | Api::Dx11),
         }
     }
@@ -80,6 +93,10 @@ pub const SOURCES: &[(&str, &str)] = &[
         "https://github.com/jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass/releases",
     ),
     ("DXVK", "https://github.com/doitsujin/dxvk/releases"),
+    (
+        "dgVoodoo2",
+        "https://github.com/dege-diosg/dgVoodoo2/releases",
+    ),
     (
         "Universal MFG Unlocker (Nexus Mods)",
         "https://www.nexusmods.com/site/mods/2551",
@@ -546,6 +563,11 @@ fn allowed(path: &Path) -> bool {
             "nvngx_dlss.dll",
             "_nvngx.dll",
             "renodx-dlss5.addon64",
+            "dxgi.dll",
+            "reshade.ini",
+            "reshadepreset.ini",
+            "winmm.dll",
+            "optiscaler.ini",
         ]
         .iter()
         .any(|file| slash == format!("host64/{file}"));
@@ -579,6 +601,8 @@ fn allowed(path: &Path) -> bool {
             | "reshade.ini"
             | "optiscaler.ini"
             | "dlss5-feed.ini"
+            | "dlss5-feed.cfg"
+            | "dgvoodoo.conf"
             | "dxvk.conf"
             | "reshadepreset.ini"
     ) || (slash.starts_with("renodx-dlss5") && ext == "addon64")
@@ -688,6 +712,41 @@ pub fn prepare(source: &Path, exe: &Path, method: Method) -> Result<Payload, Str
         Method::RenoDx => proxy && reno && model,
         Method::OptiScaler => opti && model,
         Method::Feeder => proxy && feeder && ((model && (opti || reno)) || chicken),
+        Method::DgVoodoo => {
+            let architecture = platform::pe_machine(exe)?;
+            let bridge = has("d3d9.dll") && has("dxgi.dll") && has("dgvoodoo.conf");
+            let helper = has("host64/dlss5-feed-host64.exe")
+                && has("host64/dxgi.dll")
+                && has("host64/nvngx_dlss.dll")
+                && has("host64/nvngx_dlssnr.dll")
+                && (has("host64/renodx-dlss5.addon64")
+                    || (has("host64/winmm.dll") && has("host64/optiscaler.ini")));
+            for name in [
+                "d3d9.dll",
+                "dxgi.dll",
+                "host64/dxgi.dll",
+                "host64/dlss5-feed-host64.exe",
+            ] {
+                if has(name) {
+                    let path = source.join(name);
+                    let expected = if name.starts_with("host64/") {
+                        0x8664
+                    } else {
+                        architecture
+                    };
+                    if platform::pe_machine(&path)? != expected {
+                        return Err(format!("Wrong architecture: {name}"));
+                    }
+                }
+            }
+            bridge
+                && feeder
+                && match architecture {
+                    0x14c => has("dlss5-feed.addon32") && helper,
+                    0x8664 => has("dlss5-feed.addon64") && ((model && (opti || reno)) || chicken),
+                    _ => false,
+                }
+        }
         Method::Dxvk => {
             feeder
                 && has("dxgi.dll")

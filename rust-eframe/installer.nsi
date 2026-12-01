@@ -1,10 +1,10 @@
 ; ngx-inspector NSIS Clean Windows Installer Script
-; Produces: ngx-inspector-v0.2.0-win64-setup.exe (User-scope install, zero UAC prompt, clean uninstaller)
+; Produces: ngx-inspector-v0.3.0-win64-setup.exe (User-scope install, zero UAC prompt, clean uninstaller)
 
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.2.0"
+  !define VERSION "0.3.0"
 !endif
 
 !ifndef BIN_PATH

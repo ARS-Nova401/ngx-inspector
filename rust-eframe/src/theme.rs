@@ -61,6 +61,33 @@ impl Palette {
     }
 }
 
+pub fn fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let folder = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+    let family = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
+    if let Ok(bytes) = std::fs::read(folder.join("segoeui.ttf")) {
+        fonts
+            .font_data
+            .insert("segoe".into(), egui::FontData::from_owned(bytes).into());
+        family.insert(0, "segoe".into());
+    }
+    let mut heading = family.clone();
+    if let Ok(bytes) = std::fs::read(folder.join("seguisb.ttf")) {
+        fonts.font_data.insert(
+            "segoe-semibold".into(),
+            egui::FontData::from_owned(bytes).into(),
+        );
+        heading.insert(0, "segoe-semibold".into());
+    }
+    fonts
+        .families
+        .insert(FontFamily::Name("heading".into()), heading);
+    ctx.set_fonts(fonts);
+}
+
 pub fn apply(ctx: &egui::Context, palette: Palette, light: bool) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(9.0, 9.0);
