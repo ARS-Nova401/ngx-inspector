@@ -1,7 +1,7 @@
 use crate::platform;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, VecDeque},
     env, fs,
     path::{Path, PathBuf},
 };
@@ -157,7 +157,7 @@ fn valid_exe(path: &Path) -> bool {
 }
 
 fn executables(root: &Path, title: &str) -> Vec<PathBuf> {
-    let mut pending = vec![(root.to_owned(), 0)];
+    let mut pending = VecDeque::from([(root.to_owned(), 0)]);
     let mut found = Vec::new();
     let mut visited = 0;
     let title: String = title
@@ -165,10 +165,10 @@ fn executables(root: &Path, title: &str) -> Vec<PathBuf> {
         .filter(char::is_ascii_alphanumeric)
         .collect::<String>()
         .to_ascii_lowercase();
-    while let Some((folder, depth)) = pending.pop() {
+    while let Some((folder, depth)) = pending.pop_front() {
         for entry in entries(&folder) {
             visited += 1;
-            if visited > 30_000 {
+            if visited > 8000 {
                 break;
             }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
@@ -178,6 +178,18 @@ fn executables(root: &Path, title: &str) -> Vec<PathBuf> {
             };
             if kind.is_dir()
                 && depth < 7
+                && ![
+                    "assets",
+                    "textures",
+                    "pak",
+                    "paks",
+                    "videos",
+                    "movies",
+                    "sounds",
+                    "docs",
+                    "resources",
+                ]
+                .contains(&name.as_str())
                 && exists_dir(&path)
                 && ![
                     "redistributable",
@@ -194,7 +206,14 @@ fn executables(root: &Path, title: &str) -> Vec<PathBuf> {
                 .iter()
                 .any(|word| name.contains(word))
             {
-                pending.push((path, depth + 1));
+                if matches!(
+                    name.as_str(),
+                    "bin" | "binaries" | "win64" | "win32" | "x64"
+                ) {
+                    pending.push_front((path, depth + 1));
+                } else {
+                    pending.push_back((path, depth + 1));
+                }
             } else if kind.is_file()
                 && valid_exe(&path)
                 && ![
@@ -228,7 +247,7 @@ fn executables(root: &Path, title: &str) -> Vec<PathBuf> {
                 found.push((score, bytes, path));
             }
         }
-        if visited > 30_000 {
+        if visited > 8000 {
             break;
         }
     }
@@ -264,7 +283,7 @@ fn make_game(
     if executables.is_empty() {
         return None;
     }
-    let evidence = known_online(&title, steam_id).or_else(|| local_risk(&root));
+    let evidence = known_online(&title, steam_id).or_else(|| risk_markers(&root, 2, 1024));
     Some(Game {
         title,
         root,
@@ -307,6 +326,10 @@ fn known_online(title: &str, id: Option<u32>) -> Option<String> {
 }
 
 pub fn local_risk(root: &Path) -> Option<String> {
+    risk_markers(root, 5, 20_000)
+}
+
+fn risk_markers(root: &Path, max_depth: usize, max_entries: usize) -> Option<String> {
     const MARKERS: &[&str] = &[
         "easyanticheat",
         "battleye",
@@ -323,12 +346,12 @@ pub fn local_risk(root: &Path) -> Option<String> {
         "equ8",
         "ricochet",
     ];
-    let mut pending = vec![(root.to_owned(), 0)];
+    let mut pending = VecDeque::from([(root.to_owned(), 0)]);
     let mut visited = 0;
-    while let Some((folder, depth)) = pending.pop() {
+    while let Some((folder, depth)) = pending.pop_front() {
         for entry in entries(&folder) {
             visited += 1;
-            if visited > 20_000 {
+            if visited > max_entries {
                 return None;
             }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
@@ -338,11 +361,11 @@ pub fn local_risk(root: &Path) -> Option<String> {
                     entry.file_name().to_string_lossy()
                 ));
             }
-            if depth < 5
+            if depth < max_depth
                 && entry.file_type().is_ok_and(|kind| kind.is_dir())
                 && exists_dir(&entry.path())
             {
-                pending.push((entry.path(), depth + 1));
+                pending.push_back((entry.path(), depth + 1));
             }
         }
     }
@@ -489,10 +512,10 @@ fn read_vdf(path: &Path) -> Option<Vdf> {
     ))
 }
 
-fn steam(games: &mut Vec<Game>, roots: &[PathBuf]) {
-    let mut libraries = BTreeSet::new();
+fn steam(roots: &[PathBuf], mut found: impl FnMut(Game)) {
+    let mut libraries = BTreeMap::new();
     for root in roots {
-        libraries.insert(root.clone());
+        libraries.insert(path_key(root), root.clone());
         if let Some(folders) = read_vdf(&root.join("steamapps/libraryfolders.vdf")) {
             if let Some(Vdf::Map(map)) = folders.get("libraryfolders") {
                 for (id, value) in map {
@@ -504,13 +527,14 @@ fn steam(games: &mut Vec<Game>, roots: &[PathBuf]) {
                         .and_then(Vdf::text)
                         .or_else(|| value.text())
                     {
-                        libraries.insert(PathBuf::from(path));
+                        let path = PathBuf::from(path);
+                        libraries.insert(path_key(&path), path);
                     }
                 }
             }
         }
     }
-    for library in libraries {
+    for library in libraries.into_values() {
         let apps = library.join("steamapps");
         for entry in entries(&apps) {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
@@ -545,7 +569,7 @@ fn steam(games: &mut Vec<Game>, roots: &[PathBuf]) {
             let root = apps.join("common").join(folder);
             let executables = executables(&root, &title);
             if let Some(game) = make_game(root, title, Launcher::Steam, Some(id), executables) {
-                games.push(game);
+                found(game);
             }
         }
     }
@@ -597,7 +621,7 @@ fn epic(games: &mut Vec<Game>) {
     }
 }
 
-pub fn auto() -> Vec<Game> {
+pub fn auto(mut report: impl FnMut(Vec<Game>)) -> Vec<Game> {
     let mut games = Vec::new();
     let settings = platform::powershell(r#"
         [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -617,13 +641,34 @@ pub fn auto() -> Vec<Game> {
     let mut steam_roots: Vec<_> = values("steam")
         .filter_map(|item| item.as_str().map(PathBuf::from))
         .collect();
-    for drive in values("drives").filter_map(|item| item.as_str()) {
+    let drives: Vec<_> = values("drives").filter_map(|item| item.as_str()).collect();
+    if let Some(program_files) = env::var_os("ProgramFiles(x86)") {
+        steam_roots.push(PathBuf::from(program_files).join("Steam"));
+    }
+    for drive in &drives {
         let disk = Path::new(drive);
         steam_roots.extend([
             disk.join("SteamLibrary"),
             disk.join("Steam"),
             disk.join("Program Files (x86)/Steam"),
         ]);
+    }
+    let mut batch = Vec::new();
+    let mut first = true;
+    steam(&steam_roots, |game| {
+        batch.push(game);
+        if first || batch.len() >= 8 {
+            report(std::mem::take(&mut batch));
+            first = false;
+        }
+    });
+    epic(&mut batch);
+    if !batch.is_empty() {
+        report(batch);
+    }
+
+    for drive in drives {
+        let disk = Path::new(drive);
         scan_children(&mut games, &disk.join("XboxGames"), Launcher::Xbox, true);
         for (folder, launcher) in [
             ("GOG Games", Launcher::Gog),
@@ -674,8 +719,6 @@ pub fn auto() -> Vec<Game> {
             games.push(game);
         }
     }
-    steam(&mut games, &steam_roots);
-    epic(&mut games);
     games
 }
 
@@ -717,4 +760,38 @@ pub fn merge(games: &mut Vec<Game>, found: Vec<Game>) {
         }
     }
     games.sort_by_cached_key(|game| game.title.to_lowercase());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steam_discovers_a_game_in_a_secondary_library() {
+        let folder = std::env::temp_dir().join(format!("ngx-steam-test-{}", std::process::id()));
+        let steam = folder.join("Steam");
+        let library = folder.join("SteamLibrary");
+        let game = library.join("steamapps/common/Test Game");
+        let executable = game.join("Binaries/Win64/TestGame-Win64-Shipping.exe");
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        fs::create_dir_all(steam.join("steamapps")).unwrap();
+        fs::write(&executable, b"fixture").unwrap();
+        let library_path = library.to_string_lossy().replace('\\', r"\\");
+        fs::write(
+            steam.join("steamapps/libraryfolders.vdf"),
+            format!(r#""libraryfolders" {{ "1" {{ "path" "{library_path}" }} }}"#),
+        )
+        .unwrap();
+        fs::write(
+            library.join("steamapps/appmanifest_12345.acf"),
+            r#""AppState" { "appid" "12345" "name" "Test Game" "installdir" "Test Game" }"#,
+        )
+        .unwrap();
+        let mut results = Vec::new();
+        super::steam(&[steam], |game| results.push(game));
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].steam_id, Some(12345));
+        assert_eq!(results[0].executables, [executable]);
+    }
 }

@@ -89,6 +89,8 @@ struct Stored {
 
 pub enum Event {
     Games(Vec<scan::Game>, Option<PathBuf>),
+    ScanProgress(Vec<scan::Game>),
+    ScanFinished(usize),
     Art(String, Result<egui::ColorImage, String>),
     CustomArt(String, PathBuf, egui::ColorImage),
     Stage(String, stage::Status),
@@ -442,12 +444,24 @@ impl App {
 
     pub fn scan_auto(&mut self) {
         let folders = self.folders.clone();
+        let sender = self.sender.clone();
+        let context = self.context.clone();
         self.job("scan", move || {
-            let mut games = scan::auto();
+            let mut count = 0;
+            let mut emit = |games: Vec<scan::Game>| {
+                if games.is_empty() {
+                    return;
+                }
+                count += games.len();
+                let _ = sender.send(("scan", Ok(Event::ScanProgress(games))));
+                context.request_repaint();
+            };
+            let games = scan::auto(&mut emit);
+            emit(games);
             for path in folders {
-                games.extend(scan::manual_dir(path));
+                emit(scan::manual_dir(path));
             }
-            Ok(Event::Games(games, None))
+            Ok(Event::ScanFinished(count))
         });
     }
 
@@ -553,10 +567,23 @@ impl App {
 
     fn drain(&mut self) {
         while let Ok((job, message)) = self.receiver.try_recv() {
-            self.busy.remove(job);
+            if !matches!(&message, Ok(Event::ScanProgress(_))) {
+                self.busy.remove(job);
+            }
             match message {
                 Ok(Event::Cancelled) => {}
                 Ok(Event::Message(message)) => self.message(message, false),
+                Ok(Event::ScanProgress(games)) => {
+                    scan::merge(&mut self.games, games);
+                    self.dirty = true;
+                }
+                Ok(Event::ScanFinished(count)) => self.message(
+                    format!(
+                        "Scan found {count} installation entries. {} in the library.",
+                        self.games.len()
+                    ),
+                    false,
+                ),
                 Ok(Event::Games(games, folder)) => {
                     let count = games.len();
                     if let Some(folder) = folder {
