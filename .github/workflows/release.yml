@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version label (e.g. 0.2.0)"
+        description: "Release version label (e.g. 0.2.1)"
         required: false
-        default: "0.2.0"
+        default: "0.2.1"
 
 permissions:
   contents: write
@@ -37,14 +37,31 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
 
       - name: Build Embedded Frontend Assets (dist/)
         shell: pwsh
         run: |
-          npm ci
+          if (Test-Path "package-lock.json") {
+            npm ci --no-audit --no-fund
+          } else {
+            npm install --no-audit --no-fund
+          }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "npm install failed with exit code $LASTEXITCODE"
+            exit $LASTEXITCODE
+          }
           npm run build
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "npm run build failed with exit code $LASTEXITCODE"
+            exit $LASTEXITCODE
+          }
           if (Test-Path "dist/releases") { Remove-Item -Recurse -Force "dist/releases" }
+          if (Test-Path "dist/assets/aistudio") { Remove-Item -Recurse -Force "dist/assets/aistudio" }
+          if (-not (Test-Path "dist/index.html")) {
+            Write-Error "Expected dist/index.html after frontend build, but it was not found."
+            exit 1
+          }
+          Write-Host "Built embedded frontend dist/ bundle cleanly."
 
       - name: Install Rust Stable Toolchain (MSVC x64)
         uses: dtolnay/rust-toolchain@stable
@@ -64,26 +81,42 @@ jobs:
             if ($cargo -match 'version\s*=\s*"([^"]+)"') {
               $ver = $Matches[1]
             } else {
-              $ver = "0.2.0"
+              $ver = "0.2.1"
             }
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Build Native Rust Tauri v2 Binary (Unpacked MSVC, Custom Icon + PE Manifest)
+      - name: Run Windows Rust Backend Unit Tests (Scanner + DLSS 5 Restore)
+        working-directory: src-tauri
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo test --release --target x86_64-pc-windows-msvc
+
+      - name: Build Native Rust Tauri v2 Binary (Unpacked MSVC, Embedded UI + Custom Icon + PE Manifest)
         working-directory: src-tauri
         env:
           CARGO_INCREMENTAL: "0"
         run: cargo build --release --target x86_64-pc-windows-msvc
 
-      - name: Package Portable .exe (Zero Registry Footprint)
+      - name: Package Portable .exe & Verify Embedded Web UI Bundle
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
           $ver = "${{ steps.meta.outputs.version }}"
+          $builtExe = "src-tauri/target/x86_64-pc-windows-msvc/release/ngx-inspector.exe"
+          if (-not (Test-Path $builtExe)) {
+            Write-Error "Compiled binary not found at $builtExe"
+            exit 1
+          }
+          $rawAscii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($builtExe))
+          if ($rawAscii -notmatch "assets/index-") {
+            Write-Error "Embedded Vite UI assets (assets/index-*) were not found inside $builtExe!"
+            exit 1
+          }
           $portableExe = "dist-release/ngx-inspector-v$ver-win64-portable.exe"
-          Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/ngx-inspector.exe" $portableExe
-          Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/ngx_inspector.pdb" "dist-release/ngx-inspector-v$ver-win64-symbols.pdb" -ErrorAction SilentlyContinue
+          Copy-Item $builtExe $portableExe -Force
+          Write-Host "Verified embedded desktop UI inside $portableExe ($(([math]::Round((Get-Item $portableExe).Length / 1MB, 2))) MB)."
 
       - name: Ensure NSIS (makensis) is Installed on Runner
         shell: pwsh
@@ -172,6 +205,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: "ngx-inspector ${{ steps.meta.outputs.tag }} (Windows x64 Portable + Installer)"
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             dist-release/ngx-inspector-v*-win64-portable.exe
             dist-release/ngx-inspector-v*-win64-setup.exe

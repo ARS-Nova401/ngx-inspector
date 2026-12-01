@@ -179,6 +179,33 @@ pub fn open_in_file_manager(target_path: &str) -> Result<(), String> {
     }
 }
 
+pub fn open_external_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return Err("Only http(s) URLs may be opened externally.".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c == '"' || c == '\'') {
+        return Err("Invalid characters in URL.".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("rundll32.exe");
+        cmd.arg("url.dll,FileProtocolHandler")
+            .arg(trimmed)
+            .creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn()
+            .map_err(|e| format!("Failed opening browser for {trimmed}: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("xdg-open").arg(trimmed).spawn();
+        Ok(())
+    }
+}
+
 pub fn find_file_named_recursive(dir: &Path, target_lower: &str, max_depth: usize) -> Option<PathBuf> {
     if !dir.exists() || !dir.is_dir() {
         return None;

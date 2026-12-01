@@ -37,6 +37,7 @@ import {
   desktopInstallDlss5ToGame,
   desktopListCachedItems,
   desktopLoadPersistedState,
+  desktopOpenExternalUrl,
   desktopOpenPathInExplorer,
   desktopPickGameExecutable,
   desktopPickScanFolder,
@@ -283,6 +284,25 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+  }, [isDesktop]);
+
+  // Route external http(s) links to the user's default Windows browser in desktop mode
+  useEffect(() => {
+    if (!isDesktop) return;
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const href = anchor.getAttribute('href') ?? '';
+      if (href.startsWith('https://') || href.startsWith('http://')) {
+        e.preventDefault();
+        desktopOpenExternalUrl(href).catch(() => {
+          // Ignore browser launch errors
+        });
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    return () => document.removeEventListener('click', onDocClick);
   }, [isDesktop]);
 
   // Listen for window resize & OS DPI scaling changes automatically

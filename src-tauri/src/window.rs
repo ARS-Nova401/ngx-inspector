@@ -1,15 +1,14 @@
 use tauri::WebviewWindow;
 
-/// Applies native Windows 11 DWM Dark/Light titlebar, Mica/Acrylic backdrop attribute,
-/// and crisp WebView2 High-DPI zoom scaling.
+/// Applies native Windows 10/11 DWM Dark/Light immersive titlebar and locks WebView2 zoom to 1.0
+/// so CSS High-DPI root font scaling + OS PerMonitorV2 render identically to the web UI without double-scaling.
 pub fn apply_native_window_appearance(
     window: &WebviewWindow,
     theme: &str,
-    aero_effect: &str,
-    dpi_scale_percent: u32,
+    _aero_effect: &str,
+    _dpi_scale_percent: u32,
 ) -> Result<(), String> {
-    let clamped_zoom = ((dpi_scale_percent as f64) / 100.0).clamp(0.85, 2.0);
-    let _ = window.set_zoom(clamped_zoom);
+    let _ = window.set_zoom(1.0);
 
     #[cfg(windows)]
     {
@@ -28,29 +27,12 @@ pub fn apply_native_window_appearance(
                     std::mem::size_of::<i32>() as u32,
                 );
             }
-
-            // DWMWA_SYSTEMBACKDROP_TYPE = 38 (Windows 11 22H2+):
-            // 1 = None, 2 = Mica, 3 = Acrylic, 4 = Tabbed Mica
-            let backdrop: i32 = match aero_effect {
-                "mica" => 2,
-                "acrylic" => 3,
-                "subtle" => 4,
-                _ => 1,
-            };
-            unsafe {
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    38,
-                    &backdrop as *const i32 as *const _,
-                    std::mem::size_of::<i32>() as u32,
-                );
-            }
         }
     }
 
     #[cfg(not(windows))]
     {
-        let _ = (theme, aero_effect);
+        let _ = theme;
     }
 
     Ok(())

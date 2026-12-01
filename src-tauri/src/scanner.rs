@@ -239,15 +239,26 @@ pub fn scan_all_games(folders: &[ScanFolderInput], timestamp: &str) -> ScanGames
                 }
             }
         }
-        // Also derive steamapps parent from any user-enabled Steam folder
+        // Also derive steam library root whether user pointed to ...\steamapps\common, ...\steamapps, or the library root itself
         for f in folders.iter().filter(|f| f.enabled && f.launcher == "Steam") {
             let p = PathBuf::from(&f.path);
-            if let Some(steamapps) = p.parent() {
-                if let Some(lib_root) = steamapps.parent() {
-                    let lib_buf = lib_root.to_path_buf();
-                    if !steam_lib_roots.contains(&lib_buf) {
-                        steam_lib_roots.push(lib_buf);
-                    }
+            let leaf = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let resolved_lib = if leaf == "common" {
+                p.parent().and_then(Path::parent).map(Path::to_path_buf)
+            } else if leaf == "steamapps" {
+                p.parent().map(Path::to_path_buf)
+            } else if p.join("steamapps").exists() {
+                Some(p.clone())
+            } else {
+                None
+            };
+            if let Some(lib_buf) = resolved_lib {
+                if !steam_lib_roots.contains(&lib_buf) {
+                    steam_lib_roots.push(lib_buf);
                 }
             }
         }
@@ -452,30 +463,39 @@ pub fn scan_all_games(folders: &[ScanFolderInput], timestamp: &str) -> ScanGames
         scanned_folder_count += 1;
         let mut count_for_folder = 0usize;
 
-        // First check if the folder ITSELF directly contains a game (e.g. user added a specific game folder directly!)
-        if folder.launcher == "Custom" {
+        // First check if a Custom folder ITSELF is a single game's install root (e.g. D:\Games\Cyberpunk 2077 or Unreal root)
+        if folder.launcher == "Custom" && is_single_game_install_root(&root) {
             let root_key = normalize_path_str(&root).to_lowercase();
             if !seen_install_keys.contains(&root_key) {
-                if let Some(direct_exe) = find_direct_or_shallow_exe_if_single_game(&root) {
-                    let folder_title = root
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Custom Game")
-                        .to_string();
-                    if !is_ignored_title(&folder_title) {
+                let folder_title = root
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Custom Game")
+                    .to_string();
+                if !is_ignored_title(&folder_title) {
+                    let picked = parse_xbox_game_dir(&root)
+                        .or_else(|| {
+                            pick_primary_game_exe(&root, &folder_title, 4)
+                                .map(|exe| (folder_title.clone(), exe))
+                        });
+                    if let Some((resolved_title, direct_exe)) = picked {
                         if let Some(profile) = build_profile_from_exe(
                             &direct_exe,
                             &folder.launcher,
-                            Some(folder_title),
+                            Some(resolved_title),
                             None,
                             timestamp,
                         ) {
                             seen_install_keys.insert(root_key);
                             results.push(profile);
                             count_for_folder += 1;
+                            *folder_counts.entry(folder.id.clone()).or_insert(0) += count_for_folder;
+                            continue;
                         }
                     }
                 }
+            } else {
+                continue;
             }
         }
 
@@ -687,29 +707,56 @@ fn is_ignored_exe(exe_name_lower: &str) -> bool {
         .any(|bad| exe_name_lower.contains(bad))
 }
 
-fn find_direct_or_shallow_exe_if_single_game(dir: &Path) -> Option<PathBuf> {
-    // Only treat a custom folder itself as a single game if it directly contains a qualifying .exe (depth 0)
-    // or Unreal Binaries/Win64.
-    let mut best: Option<(u64, PathBuf)> = None;
+fn is_single_game_install_root(dir: &Path) -> bool {
     if let Ok(entries) = fs::read_dir(dir) {
+        let mut has_engine_dir = false;
+        let mut has_binaries_sub = false;
         for entry in entries.flatten() {
             let p = entry.path();
+            let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let lower = name.to_lowercase();
             if p.is_file() {
-                if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                    let lower = name.to_lowercase();
-                    if lower.ends_with(".exe") && !is_ignored_exe(&lower) {
-                        let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                        if size >= 256 * 1024 {
-                            if best.as_ref().map(|(s, _)| size > *s).unwrap_or(true) {
-                                best = Some((size, p));
-                            }
-                        }
+                if lower.ends_with(".exe") && !is_ignored_exe(&lower) {
+                    let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                    if size >= 256 * 1024 {
+                        return true;
                     }
+                }
+                if matches!(
+                    lower.as_str(),
+                    "unityplayer.dll"
+                        | "steam_api64.dll"
+                        | "steam_api.dll"
+                        | "nvngx_dlss.dll"
+                        | "microsoftgame.config"
+                ) {
+                    return true;
+                }
+            } else if p.is_dir() {
+                if lower == "engine" {
+                    has_engine_dir = true;
+                }
+                if lower == "binaries" && p.join("Win64").is_dir() {
+                    return true;
+                }
+                if lower == "bin" && (p.join("x64").is_dir() || p.join("x64_dx12").is_dir()) {
+                    return true;
+                }
+                if lower == "content" && p.join("MicrosoftGame.config").is_file() {
+                    return true;
+                }
+                if p.join("Binaries").join("Win64").is_dir() {
+                    has_binaries_sub = true;
                 }
             }
         }
+        if has_engine_dir && has_binaries_sub {
+            return true;
+        }
     }
-    best.map(|(_, p)| p)
+    false
 }
 
 /// Finds the real primary game executable inside a game's installation folder.
@@ -774,7 +821,8 @@ fn collect_exe_candidates(
             if depth == 0 {
                 score += 20;
             }
-            if p.to_string_lossy().to_lowercase().contains("binaries\\win64") {
+            let path_norm = p.to_string_lossy().to_lowercase().replace('/', "\\");
+            if path_norm.contains("binaries\\win64") {
                 score += 50;
             }
 
@@ -900,7 +948,7 @@ pub fn build_profile_from_exe(
             upscaler_mode: "DLSS Quality".to_string(),
             neural_model_scale: 85,
             nexus222_fg_mode: "off".to_string(),
-            nexus222_perf_profile: "Balanced Performance".to_string(),
+            nexus222_perf_profile: "Balanced Pacing".to_string(),
             disable_in_game_msaa_confirmed: false,
             multiplayer_override_unlocked: false,
             installed_files: staged_files,
@@ -912,12 +960,16 @@ pub fn build_profile_from_exe(
 
 fn find_game_root_from_exe(exe_dir: &Path) -> PathBuf {
     // Walk up out of Binaries/Win64 or bin/x64 to inspect the full game directory for EAC/DLSS
-    let lower = exe_dir.to_string_lossy().to_lowercase();
+    let lower = exe_dir.to_string_lossy().to_lowercase().replace('/', "\\");
     if lower.ends_with("\\binaries\\win64") {
         if let Some(p) = exe_dir.parent().and_then(Path::parent).and_then(Path::parent) {
             return p.to_path_buf();
         }
-    } else if lower.ends_with("\\bin\\x64") || lower.ends_with("\\x64") {
+    } else if lower.ends_with("\\bin\\x64") || lower.ends_with("\\bin\\x64_dx12") {
+        if let Some(p) = exe_dir.parent().and_then(Path::parent) {
+            return p.to_path_buf();
+        }
+    } else if lower.ends_with("\\x64") {
         if let Some(p) = exe_dir.parent() {
             return p.to_path_buf();
         }
@@ -1041,3 +1093,123 @@ pub fn normalize_path_str(path: &Path) -> String {
         s
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_sized_file(path: &Path, size_bytes: usize) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, vec![0x4Du8; size_bytes]).unwrap();
+    }
+
+    #[test]
+    fn steam_acf_scanner_finds_real_games_and_filters_helpers_and_vr_tools() {
+        let tmp = std::env::temp_dir().join(format!("ngx_test_steam_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let steamapps = tmp.join("steamapps");
+        let common = steamapps.join("common");
+        fs::create_dir_all(&common).unwrap();
+
+        fs::write(
+            steamapps.join("appmanifest_1091500.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"1091500\"\n\t\"name\"\t\t\"Cyberpunk 2077\"\n\t\"installdir\"\t\t\"Cyberpunk 2077\"\n}\n",
+        )
+        .unwrap();
+        let cp_bin = common.join("Cyberpunk 2077").join("bin").join("x64");
+        write_sized_file(&cp_bin.join("Cyberpunk2077.exe"), 3_500_000);
+        write_sized_file(&cp_bin.join("CrashReporter.exe"), 900_000);
+        write_sized_file(&cp_bin.join("nvngx_dlss.dll"), 128);
+
+        fs::write(
+            steamapps.join("appmanifest_250820.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"250820\"\n\t\"name\"\t\t\"SteamVR\"\n\t\"installdir\"\t\t\"SteamVR\"\n}\n",
+        )
+        .unwrap();
+        write_sized_file(&common.join("SteamVR").join("removeusbhelper.exe"), 600_000);
+
+        let folders = vec![ScanFolderInput {
+            id: "steam_1".to_string(),
+            launcher: "Steam".to_string(),
+            path: normalize_path_str(&common),
+            enabled: true,
+            detected_titles: 0,
+            exists_on_disk: Some(true),
+        }];
+
+        let res = scan_all_games(&folders, "2026-12-01 12:00");
+        let _ = fs::remove_dir_all(&tmp);
+
+        let cp = res.games.iter().find(|g| g.title == "Cyberpunk 2077");
+        assert!(cp.is_some(), "Must detect Cyberpunk 2077 from Steam .acf");
+        let cp = cp.unwrap();
+        assert_eq!(cp.executable, "Cyberpunk2077.exe");
+        assert_eq!(cp.steam_app_id.as_deref(), Some("1091500"));
+        assert_eq!(cp.api, "DX12");
+        assert!(cp.has_native_dlss);
+        assert_eq!(cp.dlss5.nexus222_perf_profile, "Balanced Pacing");
+        assert!(
+            !res.games.iter().any(|g| g.title.contains("SteamVR")),
+            "Must never include SteamVR in game library"
+        );
+    }
+
+    #[test]
+    fn xbox_and_custom_single_game_unreal_folders_resolve_cleanly() {
+        let tmp = std::env::temp_dir().join(format!("ngx_test_xbox_unreal_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let xbox_root = tmp.join("XboxGames");
+        let doom_content = xbox_root.join("DOOM Eternal").join("Content");
+        fs::create_dir_all(&doom_content).unwrap();
+        fs::write(
+            doom_content.join("MicrosoftGame.config"),
+            r#"<Game configVersion="1"><ShellVisuals DefaultDisplayName="DOOM Eternal"/><ExecutableList><Executable Name="gamelaunchhelper.exe"/><Executable Name="DOOMEternalx64vk.exe"/></ExecutableList></Game>"#,
+        )
+        .unwrap();
+        write_sized_file(&doom_content.join("gamelaunchhelper.exe"), 500_000);
+        write_sized_file(&doom_content.join("DOOMEternalx64vk.exe"), 4_200_000);
+        write_sized_file(&doom_content.join("vulkan-1.dll"), 64);
+
+        let wukong_root = tmp.join("BlackMythWukong");
+        fs::create_dir_all(wukong_root.join("Engine").join("Binaries")).unwrap();
+        write_sized_file(&wukong_root.join("b1.exe"), 350_000);
+        let shipping_dir = wukong_root.join("b1").join("Binaries").join("Win64");
+        write_sized_file(&shipping_dir.join("b1-Win64-Shipping.exe"), 8_000_000);
+        write_sized_file(&shipping_dir.join("d3d12core.dll"), 64);
+
+        let folders = vec![
+            ScanFolderInput {
+                id: "xbox_1".to_string(),
+                launcher: "Xbox".to_string(),
+                path: normalize_path_str(&xbox_root),
+                enabled: true,
+                detected_titles: 0,
+                exists_on_disk: Some(true),
+            },
+            ScanFolderInput {
+                id: "custom_wukong".to_string(),
+                launcher: "Custom".to_string(),
+                path: normalize_path_str(&wukong_root),
+                enabled: true,
+                detected_titles: 0,
+                exists_on_disk: Some(true),
+            },
+        ];
+
+        let res = scan_all_games(&folders, "2026-12-01 12:05");
+        let _ = fs::remove_dir_all(&tmp);
+
+        assert_eq!(res.games.len(), 2, "Expected exactly DOOM Eternal + BlackMythWukong (no duplicate Engine/b1 entries)");
+        let doom = res.games.iter().find(|g| g.title == "DOOM Eternal").unwrap();
+        assert_eq!(doom.executable, "DOOMEternalx64vk.exe");
+        assert_eq!(doom.api, "Vulkan");
+
+        let wukong = res.games.iter().find(|g| g.title == "BlackMythWukong").unwrap();
+        assert_eq!(wukong.executable, "b1-Win64-Shipping.exe");
+        assert_eq!(wukong.api, "DX12");
+    }
+}
+

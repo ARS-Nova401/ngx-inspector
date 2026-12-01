@@ -7,7 +7,7 @@
 #>
 
 $ErrorActionPreference = "Stop"
-$Version = "0.2.0"
+$Version = "0.2.1"
 
 Write-Host "=== ngx-inspector v$Version — Native Rust Desktop Builder (Tauri v2) ===" -ForegroundColor Green
 
@@ -25,7 +25,14 @@ Push-Location $PSScriptRoot
 try {
     Write-Host "[1/4] Building embedded desktop UI bundle (Vite + React + Tailwind)..." -ForegroundColor Cyan
     if (-not (Test-Path "$PSScriptRoot\node_modules")) {
-        npm ci
+        if (Test-Path "$PSScriptRoot\package-lock.json") {
+            npm ci --no-audit --no-fund
+        } else {
+            npm install --no-audit --no-fund
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "npm dependency installation failed with exit code $LASTEXITCODE"
+        }
     }
     npm run build
     if ($LASTEXITCODE -ne 0) {
@@ -33,6 +40,9 @@ try {
     }
     if (Test-Path "$PSScriptRoot\dist\releases") {
         Remove-Item -Recurse -Force "$PSScriptRoot\dist\releases"
+    }
+    if (Test-Path "$PSScriptRoot\dist\assets\aistudio") {
+        Remove-Item -Recurse -Force "$PSScriptRoot\dist\assets\aistudio"
     }
 } finally {
     Pop-Location

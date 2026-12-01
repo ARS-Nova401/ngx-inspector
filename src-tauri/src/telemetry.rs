@@ -21,23 +21,36 @@ pub fn classify_rtx_series(gpu_name: &str) -> String {
 }
 
 pub fn query_nvidia_smi() -> LiveGpuTelemetry {
-    let mut cmd = Command::new("nvidia-smi");
-    cmd.args([
-        "--query-gpu=name,driver_version,clocks.current.graphics,clocks.current.memory,temperature.gpu,memory.used,memory.total,utilization.gpu,power.draw,fan.speed",
-        "--format=csv,noheader,nounits",
-    ]);
+    let candidates = [
+        "nvidia-smi",
+        r"C:\Windows\System32\nvidia-smi.exe",
+        r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
+    ];
 
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut successful_output = None;
+    for bin in candidates {
+        let mut cmd = Command::new(bin);
+        cmd.args([
+            "--query-gpu=name,driver_version,clocks.current.graphics,clocks.current.memory,temperature.gpu,memory.used,memory.total,utilization.gpu,power.draw,fan.speed",
+            "--format=csv,noheader,nounits",
+        ]);
+
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                successful_output = Some(out);
+                break;
+            }
+        }
     }
 
-    let Ok(output) = cmd.output() else {
+    let Some(output) = successful_output else {
         return unavailable_telemetry();
     };
-    if !output.status.success() {
-        return unavailable_telemetry();
-    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let Some(first_line) = stdout.lines().next().map(str::trim).filter(|l| !l.is_empty()) else {

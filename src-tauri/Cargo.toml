@@ -1,11 +1,15 @@
 [package]
 name = "ngx-inspector"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Native Windows desktop frontend for NVIDIA Profile Inspector, NVIDIA Smooth Motion, NGX/DLSS management, and DLSS 5 Neural Rendering"
 authors = ["ARS-Nova401"]
 license = "MIT"
 repository = "https://github.com/ARS-Nova401/ngx-inspector"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
 
 [lib]
 name = "ngx_inspector_lib"

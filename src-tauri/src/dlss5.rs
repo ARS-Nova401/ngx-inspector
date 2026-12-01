@@ -239,3 +239,97 @@ fn stage_runtime_files_from_cache(cache_dir: &Path, game_dir: &Path, staged: &mu
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dlss5_install_stages_files_and_uninstall_restores_original_dll_byte_for_byte() {
+        let tmp = std::env::temp_dir().join(format!("ngx_test_dlss5_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let data_dir = tmp.join("portable_data");
+        let cache_dir = data_dir.join("cache");
+        let dlss_cache_dir = cache_dir.join("dlss");
+        let deps_cache_dir = cache_dir.join("deps");
+        let profiles_dir = data_dir.join("profiles");
+        let backups_dir = data_dir.join("backups");
+        let tools_dir = data_dir.join("tools");
+        let state_file = data_dir.join("ngx_state.json");
+
+        for d in [
+            &data_dir,
+            &cache_dir,
+            &dlss_cache_dir,
+            &deps_cache_dir,
+            &profiles_dir,
+            &backups_dir,
+            &tools_dir,
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+
+        let paths = AppPaths {
+            is_portable: true,
+            data_dir,
+            cache_dir,
+            dlss_cache_dir: dlss_cache_dir.clone(),
+            deps_cache_dir: deps_cache_dir.clone(),
+            profiles_dir,
+            backups_dir,
+            tools_dir,
+            state_file,
+        };
+
+        let cached_ver_dir = dlss_cache_dir.join("dlss_310_9_1_0");
+        fs::create_dir_all(&cached_ver_dir).unwrap();
+        fs::write(cached_ver_dir.join("nvngx_dlss.dll"), b"UPGRADED_DLSS_310_9_1_0").unwrap();
+
+        let renodx_cache = deps_cache_dir.join("renodx");
+        fs::create_dir_all(&renodx_cache).unwrap();
+        fs::write(renodx_cache.join("renodx-dlss5.addon64"), b"RENODX_ADDON_PAYLOAD").unwrap();
+
+        let game_dir = tmp.join("Cyberpunk2077");
+        fs::create_dir_all(&game_dir).unwrap();
+        let original_bytes = b"ORIGINAL_VANILLA_GAME_DLSS_BYTES";
+        fs::write(game_dir.join("nvngx_dlss.dll"), original_bytes).unwrap();
+
+        let req = InstallDlss5Request {
+            game_id: "game_cyberpunk_2077".to_string(),
+            game_title: "Cyberpunk 2077".to_string(),
+            install_path: game_dir.to_string_lossy().to_string(),
+            override_stack: "renodx".to_string(),
+            selected_dlss_sr_version: "310.9.1.0".to_string(),
+            selected_dlss_neural_version: "5.1.0.2".to_string(),
+            upscaler_mode: "DLSS Quality".to_string(),
+            neural_model_scale: 85,
+            nexus222_fg_mode: "off".to_string(),
+            nexus222_perf_profile: "Balanced Pacing".to_string(),
+        };
+
+        let install_res = install_dlss5_to_game_dir(&paths, &req).unwrap();
+        assert!(install_res.success);
+        assert_eq!(
+            fs::read(game_dir.join("nvngx_dlss.dll")).unwrap(),
+            b"UPGRADED_DLSS_310_9_1_0"
+        );
+        assert!(game_dir.join("renodx-dlss5.addon64").exists());
+        assert!(game_dir.join("OptiScaler.ini").exists());
+        assert!(game_dir.join(MANIFEST_FILE).exists());
+
+        let uninst_res =
+            uninstall_dlss5_from_game_dir(&paths, &req.game_id, &req.install_path).unwrap();
+        assert!(uninst_res.success);
+        assert_eq!(
+            fs::read(game_dir.join("nvngx_dlss.dll")).unwrap(),
+            original_bytes
+        );
+        assert!(!game_dir.join("renodx-dlss5.addon64").exists());
+        assert!(!game_dir.join("OptiScaler.ini").exists());
+        assert!(!game_dir.join(MANIFEST_FILE).exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+

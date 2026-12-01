@@ -354,11 +354,29 @@ test('Windows .exe deliverables (Portable + NSIS Setup + SHA256SUMS) and self-bu
     'utf8',
   );
   assert.ok(releaseWorkflow.includes('actions/setup-node@v4'));
+  assert.equal(
+    releaseWorkflow.includes('cache: "npm"'),
+    false,
+    'release.yml must never set cache: "npm" when package-lock.json is not tracked',
+  );
+  assert.ok(releaseWorkflow.includes('Test-Path "package-lock.json"'));
+  assert.ok(releaseWorkflow.includes('npm install --no-audit --no-fund'));
+  assert.ok(releaseWorkflow.includes('assets/index-'));
   assert.ok(releaseWorkflow.includes('working-directory: src-tauri'));
   assert.ok(releaseWorkflow.includes('choco install nsis -y'));
   assert.ok(releaseWorkflow.includes('GITHUB_PATH'));
   assert.ok(releaseWorkflow.includes('/DLICENSE_PATH=..\\LICENSE'));
   assert.ok(releaseWorkflow.includes('/DICON_PATH=icons\\icon.ico'));
+
+  const cargoToml = fs.readFileSync(
+    path.resolve(process.cwd(), 'src-tauri/Cargo.toml'),
+    'utf8',
+  );
+  assert.ok(
+    cargoToml.includes('default = ["custom-protocol"]') &&
+      cargoToml.includes('custom-protocol = ["tauri/custom-protocol"]'),
+    'Cargo.toml must enable tauri/custom-protocol by default so cargo build --release embeds ../dist UI assets',
+  );
 
   const installerNsi = fs.readFileSync(
     path.resolve(process.cwd(), 'src-tauri/installer.nsi'),

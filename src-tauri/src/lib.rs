@@ -15,112 +15,151 @@ use models::{
 use storage::AppPaths;
 use tauri::Manager;
 
-#[tauri::command]
-fn get_desktop_info() -> DesktopInfo {
-    AppPaths::resolve().to_desktop_info()
+async fn run_blocking<T, F>(work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("Background task error: {e}"))
 }
 
 #[tauri::command]
-fn load_persisted_state() -> Option<String> {
-    let paths = AppPaths::resolve();
-    storage::load_state_json(&paths)
+async fn get_desktop_info() -> Result<DesktopInfo, String> {
+    run_blocking(|| AppPaths::resolve().to_desktop_info()).await
 }
 
 #[tauri::command]
-fn save_persisted_state(json: String) -> Result<(), String> {
-    let paths = AppPaths::resolve();
-    storage::save_state_json(&paths, &json)
+async fn load_persisted_state() -> Result<Option<String>, String> {
+    run_blocking(|| {
+        let paths = AppPaths::resolve();
+        storage::load_state_json(&paths)
+    })
+    .await
 }
 
 #[tauri::command]
-fn list_cached_items() -> CachedDiskInventory {
-    AppPaths::resolve().inventory_cached_items()
+async fn save_persisted_state(json: String) -> Result<(), String> {
+    run_blocking(move || {
+        let paths = AppPaths::resolve();
+        storage::save_state_json(&paths, &json)
+    })
+    .await?
 }
 
 #[tauri::command]
-fn open_path_in_explorer(target_path: String) -> Result<(), String> {
-    storage::open_in_file_manager(&target_path)
+async fn list_cached_items() -> Result<CachedDiskInventory, String> {
+    run_blocking(|| AppPaths::resolve().inventory_cached_items()).await
 }
 
 #[tauri::command]
-fn get_default_scan_folders() -> Vec<ScanFolderInput> {
-    scanner::discover_default_scan_folders()
+async fn open_path_in_explorer(target_path: String) -> Result<(), String> {
+    run_blocking(move || storage::open_in_file_manager(&target_path)).await?
 }
 
 #[tauri::command]
-fn pick_scan_folder() -> Option<String> {
-    scanner::pick_folder_dialog()
+async fn open_external_url(url: String) -> Result<(), String> {
+    run_blocking(move || storage::open_external_url(&url)).await?
 }
 
 #[tauri::command]
-fn pick_game_executable(timestamp: String) -> Option<ScannedGameProfile> {
-    scanner::pick_game_exe_dialog(&timestamp)
+async fn get_default_scan_folders() -> Result<Vec<ScanFolderInput>, String> {
+    run_blocking(scanner::discover_default_scan_folders).await
 }
 
 #[tauri::command]
-fn scan_games_on_disk(folders: Vec<ScanFolderInput>, timestamp: String) -> ScanGamesResult {
-    scanner::scan_all_games(&folders, &timestamp)
+async fn pick_scan_folder() -> Result<Option<String>, String> {
+    run_blocking(scanner::pick_folder_dialog).await
 }
 
 #[tauri::command]
-fn poll_gpu_telemetry() -> LiveGpuTelemetry {
-    telemetry::query_nvidia_smi()
+async fn pick_game_executable(timestamp: String) -> Result<Option<ScannedGameProfile>, String> {
+    run_blocking(move || scanner::pick_game_exe_dialog(&timestamp)).await
 }
 
 #[tauri::command]
-fn fetch_github_dlss_releases() -> Result<Vec<GithubDlssReleaseItem>, String> {
-    downloads::fetch_nvidia_dlss_releases()
+async fn scan_games_on_disk(
+    folders: Vec<ScanFolderInput>,
+    timestamp: String,
+) -> Result<ScanGamesResult, String> {
+    run_blocking(move || scanner::scan_all_games(&folders, &timestamp)).await
 }
 
 #[tauri::command]
-fn download_dlss_version(
+async fn poll_gpu_telemetry() -> Result<LiveGpuTelemetry, String> {
+    run_blocking(telemetry::query_nvidia_smi).await
+}
+
+#[tauri::command]
+async fn fetch_github_dlss_releases() -> Result<Vec<GithubDlssReleaseItem>, String> {
+    run_blocking(downloads::fetch_nvidia_dlss_releases).await?
+}
+
+#[tauri::command]
+async fn download_dlss_version(
     version_id: String,
     version: String,
     download_url: String,
 ) -> Result<DownloadAssetResult, String> {
-    let paths = AppPaths::resolve();
-    downloads::download_dlss_to_cache(&paths, &version_id, &version, &download_url)
+    run_blocking(move || {
+        let paths = AppPaths::resolve();
+        downloads::download_dlss_to_cache(&paths, &version_id, &version, &download_url)
+    })
+    .await?
 }
 
 #[tauri::command]
-fn sync_and_download_dependency(
+async fn sync_and_download_dependency(
     dep_id: String,
     github_repo: String,
 ) -> Result<DownloadAssetResult, String> {
-    let paths = AppPaths::resolve();
-    let into_tools = dep_id.eq_ignore_ascii_case("nvidiaProfileInspector");
-    downloads::sync_and_download_github_repo(&paths, &dep_id, &github_repo, into_tools)
+    run_blocking(move || {
+        let paths = AppPaths::resolve();
+        let into_tools = dep_id.eq_ignore_ascii_case("nvidiaProfileInspector");
+        downloads::sync_and_download_github_repo(&paths, &dep_id, &github_repo, into_tools)
+    })
+    .await?
 }
 
 #[tauri::command]
-fn apply_nip_profile(game_title: String, nip_xml: String) -> Result<ApplyNipResult, String> {
-    let paths = AppPaths::resolve();
-    inspector::apply_nip_profile_to_driver(&paths, &game_title, &nip_xml)
+async fn apply_nip_profile(game_title: String, nip_xml: String) -> Result<ApplyNipResult, String> {
+    run_blocking(move || {
+        let paths = AppPaths::resolve();
+        inspector::apply_nip_profile_to_driver(&paths, &game_title, &nip_xml)
+    })
+    .await?
 }
 
 #[tauri::command]
-fn export_nip_file(default_name: String, nip_xml: String) -> Result<Option<String>, String> {
-    inspector::export_nip_with_dialog(&default_name, &nip_xml)
+async fn export_nip_file(default_name: String, nip_xml: String) -> Result<Option<String>, String> {
+    run_blocking(move || inspector::export_nip_with_dialog(&default_name, &nip_xml)).await?
 }
 
 #[tauri::command]
-fn import_nip_file() -> Result<Option<NipFileImportResult>, String> {
-    inspector::import_nip_with_dialog()
+async fn import_nip_file() -> Result<Option<NipFileImportResult>, String> {
+    run_blocking(inspector::import_nip_with_dialog).await?
 }
 
 #[tauri::command]
-fn install_dlss5_to_game(req: InstallDlss5Request) -> Result<Dlss5OperationResult, String> {
-    let paths = AppPaths::resolve();
-    dlss5::install_dlss5_to_game_dir(&paths, &req)
+async fn install_dlss5_to_game(req: InstallDlss5Request) -> Result<Dlss5OperationResult, String> {
+    run_blocking(move || {
+        let paths = AppPaths::resolve();
+        dlss5::install_dlss5_to_game_dir(&paths, &req)
+    })
+    .await?
 }
 
 #[tauri::command]
-fn uninstall_dlss5_from_game(
+async fn uninstall_dlss5_from_game(
     game_id: String,
     install_path: String,
 ) -> Result<Dlss5OperationResult, String> {
-    let paths = AppPaths::resolve();
-    dlss5::uninstall_dlss5_from_game_dir(&paths, &game_id, &install_path)
+    run_blocking(move || {
+        let paths = AppPaths::resolve();
+        dlss5::uninstall_dlss5_from_game_dir(&paths, &game_id, &install_path)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -151,6 +190,7 @@ pub fn run() {
             save_persisted_state,
             list_cached_items,
             open_path_in_explorer,
+            open_external_url,
             get_default_scan_folders,
             pick_scan_folder,
             pick_game_executable,

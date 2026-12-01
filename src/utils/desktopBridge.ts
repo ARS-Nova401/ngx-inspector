@@ -245,6 +245,11 @@ export async function desktopOpenPathInExplorer(targetPath: string): Promise<voi
   await invoke('open_path_in_explorer', { targetPath });
 }
 
+export async function desktopOpenExternalUrl(url: string): Promise<void> {
+  if (!isDesktopRuntime()) return;
+  await invoke('open_external_url', { url });
+}
+
 export async function desktopGetDefaultScanFolders(): Promise<ScanFolderEntry[] | null> {
   if (!isDesktopRuntime()) return null;
   const raw = await invoke<ScanFolderEntry[]>('get_default_scan_folders');

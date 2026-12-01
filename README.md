@@ -4,7 +4,7 @@
 
 ---
 
-## Highlights (v0.2.0 — Native Rust Desktop Rewrite)
+## Highlights (v0.2.1 — Native Rust Desktop Rewrite)
 
 - **100% Pixel-Exact Desktop UI + Native Rust Speed**: Uses a lightweight native Rust (`src-tauri/`) backend with OS-native Edge WebView2 (zero bundled Chromium) and native Windows 11 DWM Dark Mode & Mica/Acrylic backdrop styling — ultra-fast startup and low memory usage.
 - **Clean First Launch (Zero Pre-Seeded Fake Games)**: Starts with an empty library on fresh install. Scan your actual Steam (`libraryfolders.vdf` + `appmanifest_*.acf` across all drives), Epic Games (`Manifests/*.item`), Xbox (`MicrosoftGame.config`), GOG, and Battle.net installs, browse any custom folder via native Windows dialog, or add any individual `.exe`.
@@ -20,8 +20,8 @@
 
 ### Option 1: Download Prebuilt Windows x64 `.exe`
 Grab the latest verified release from **[GitHub Releases](https://github.com/ARS-Nova401/ngx-inspector/releases/latest)**:
-- **`ngx-inspector-v0.2.0-win64-portable.exe`** — Single standalone executable; stores all state, backups, and cached DLLs in `./portable_data/` with zero Windows Registry changes.
-- **`ngx-inspector-v0.2.0-win64-setup.exe`** — Clean user-scope Windows installer (`%LOCALAPPDATA%\Programs\ngx-inspector`) with Start Menu shortcut and `Uninstall.exe` (no UAC admin prompt).
+- **`ngx-inspector-v0.2.1-win64-portable.exe`** — Single standalone executable; stores all state, backups, and cached DLLs in `./portable_data/` with zero Windows Registry changes.
+- **`ngx-inspector-v0.2.1-win64-setup.exe`** — Clean user-scope Windows installer (`%LOCALAPPDATA%\Programs\ngx-inspector`) with Start Menu shortcut and `Uninstall.exe` (no UAC admin prompt).
 - **`SHA256SUMS.txt`** — Checksums for independent verification.
 
 ### Option 2: Build It Yourself on Windows
@@ -33,7 +33,7 @@ cd ngx-inspector
 .\build-windows.ps1
 ```
 
-Both `ngx-inspector-v0.2.0-win64-portable.exe` and `ngx-inspector-v0.2.0-win64-setup.exe` plus `SHA256SUMS.txt` will be created in `.\dist-release\`.
+Both `ngx-inspector-v0.2.1-win64-portable.exe` and `ngx-inspector-v0.2.1-win64-setup.exe` plus `SHA256SUMS.txt` will be created in `.\dist-release\`.
 
 ---
 
