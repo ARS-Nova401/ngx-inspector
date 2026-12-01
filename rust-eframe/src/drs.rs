@@ -16,25 +16,20 @@ pub const AF_MODE: u32 = 0x10D2BB16;
 pub const AF_LEVEL: u32 = 0x101E61A9;
 pub const SR_OVERRIDE: u32 = 0x10E41E01;
 pub const SR_PRESET: u32 = 0x10E41DF3;
+pub const SR_MODE: u32 = 0x10AFB768;
+pub const SR_SCALE: u32 = 0x10E41DF5;
 pub const RR_OVERRIDE: u32 = 0x10E41E02;
 pub const RR_PRESET: u32 = 0x10E41DF7;
+pub const RR_MODE: u32 = 0x10BD9423;
+pub const RR_SCALE: u32 = 0x10C7D4A2;
 pub const FG_OVERRIDE: u32 = 0x10E41E03;
 pub const FG_MODE: u32 = 0x10308298;
 pub const MFG: u32 = 0x104D6667;
-pub const MOTION: u32 = 0x10E41F82;
+pub const MOTION: u32 = 0xB0D384C0;
+pub const MOTION_APIS: u32 = 0xB0CC0875;
 pub const NR_OVERRIDE: u32 = 0x10E41E04;
 pub const NR_PRESET: u32 = 0x10E41DF8;
-pub const NGX_SETTINGS: &[u32] = &[
-    SR_OVERRIDE,
-    SR_PRESET,
-    RR_OVERRIDE,
-    RR_PRESET,
-    FG_OVERRIDE,
-    FG_MODE,
-    MFG,
-    NR_OVERRIDE,
-    NR_PRESET,
-];
+pub const NGX_SETTINGS: &[u32] = &[SR_OVERRIDE, RR_OVERRIDE, FG_OVERRIDE, NR_OVERRIDE];
 pub const COMMON: &[u32] = &[
     VSYNC,
     REFRESH,
@@ -47,12 +42,17 @@ pub const COMMON: &[u32] = &[
     AF_LEVEL,
     SR_OVERRIDE,
     SR_PRESET,
+    SR_MODE,
+    SR_SCALE,
     RR_OVERRIDE,
     RR_PRESET,
+    RR_MODE,
+    RR_SCALE,
     FG_OVERRIDE,
     FG_MODE,
     MFG,
     MOTION,
+    MOTION_APIS,
     NR_OVERRIDE,
     NR_PRESET,
 ];
@@ -286,12 +286,11 @@ impl Drop for Session {
 
 impl Session {
     fn open() -> Result<Self, String> {
-        let library =
-            Library(unsafe { LoadLibraryExW(wide("nvapi64.dll")?.as_ptr(), null_mut(), 0x800) });
-        if library.0.is_null() {
-            std::mem::forget(library);
+        let handle = unsafe { LoadLibraryExW(wide("nvapi64.dll")?.as_ptr(), null_mut(), 0x800) };
+        if handle.is_null() {
             return Err("The NVIDIA NVAPI driver DLL is unavailable.".into());
         }
+        let library = Library(handle);
         let address = unsafe { GetProcAddress(library.0, c"nvapi_QueryInterface".as_ptr().cast()) };
         if address.is_null() {
             return Err("The NVIDIA driver does not expose NVAPI.".into());

@@ -246,6 +246,39 @@ fn downloads(ui: &mut Ui, app: &mut App, p: Palette) {
             }
         }
     });
+    panel(p).show(ui, |ui| {
+        ui.label(RichText::new("Community dependencies").size(21.0).strong());
+        muted(ui, "Cache upstream release archives with a published SHA-256. Assemble the packages for your game before opening them in DLSS 5 Studio.", p);
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("dependency_package").selected_text(app.dependency.label()).show_ui(ui, |ui| {
+                for dep in online::Dependency::ALL {
+                    ui.selectable_value(&mut app.dependency, dep, dep.label());
+                }
+            });
+            if ui.add_enabled(!app.busy("dependency_check"), egui::Button::new("Check upstream")).clicked() {
+                let package = app.dependency;
+                app.job("dependency_check", move || Ok(Event::Dependency(package, online::dependency(package)?)));
+            }
+            if app.busy("dependency_check") { ui.spinner(); }
+        });
+        if let Some((_, asset)) = app.dependency_asset.clone().filter(|(package, _)| *package == app.dependency) {
+            ui.horizontal_wrapped(|ui| {
+                let path = asset.cache_path(&app.data);
+                let cached = std::fs::metadata(&path).is_ok_and(|meta| meta.len() == asset.size);
+                ui.label(format!("{} · {:.1} MiB", asset.name, asset.size as f64 / 1_048_576.0));
+                if ui.add_enabled(!app.busy("dependency_download"), egui::Button::new(if cached { "Verify & download again" } else { "Cache archive" })).clicked() {
+                    let data = app.data.clone();
+                    app.job("dependency_download", move || {
+                        let cached = asset.download(&data)?;
+                        Ok(Event::Message(format!("Verified archive cached at {}", cached.display())))
+                    });
+                }
+                if app.busy("dependency_download") { ui.spinner(); }
+                if cached { muted(ui, path.display().to_string(), p); }
+            });
+        }
+        ui.horizontal_wrapped(|ui| for &(label, url) in stage::SOURCES { ui.hyperlink_to(label, url); });
+    });
 }
 
 fn source(ui: &mut Ui, app: &mut App, p: Palette) {

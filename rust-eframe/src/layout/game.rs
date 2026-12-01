@@ -2,6 +2,15 @@ use super::*;
 use std::path::PathBuf;
 
 const SWITCH: &[(&str, u32)] = &[("Off", 0), ("On", 1)];
+const QUALITY: &[(&str, u32)] = &[
+    ("Performance", 0),
+    ("Balanced", 1),
+    ("Quality", 2),
+    ("Application controlled", 3),
+    ("DLAA", 4),
+    ("Ultra Performance", 5),
+    ("Custom", 6),
+];
 const SR_PRESETS: &[(&str, u32)] = &[
     ("Application default", 0),
     ("C", 3),
@@ -69,6 +78,20 @@ const DISPLAY: &[Setting] = &[
         title: "NVIDIA Smooth Motion",
         options: SWITCH,
     },
+    Setting {
+        id: drs::MOTION_APIS,
+        title: "Smooth Motion APIs",
+        options: &[
+            ("None", 0),
+            ("DX12", 1),
+            ("DX11", 2),
+            ("DX11 + DX12", 3),
+            ("Vulkan", 4),
+            ("DX12 + Vulkan", 5),
+            ("DX11 + Vulkan", 6),
+            ("All supported APIs", 7),
+        ],
+    },
 ];
 const FILTERS: &[Setting] = &[
     Setting {
@@ -118,6 +141,16 @@ const NGX: &[Setting] = &[
         options: SR_PRESETS,
     },
     Setting {
+        id: drs::SR_MODE,
+        title: "Super Resolution quality",
+        options: QUALITY,
+    },
+    Setting {
+        id: drs::SR_SCALE,
+        title: "Super Resolution custom scale (%)",
+        options: &[],
+    },
+    Setting {
         id: drs::RR_OVERRIDE,
         title: "Ray Reconstruction driver override",
         options: SWITCH,
@@ -126,6 +159,16 @@ const NGX: &[Setting] = &[
         id: drs::RR_PRESET,
         title: "Ray Reconstruction model",
         options: RR_PRESETS,
+    },
+    Setting {
+        id: drs::RR_MODE,
+        title: "Ray Reconstruction quality",
+        options: QUALITY,
+    },
+    Setting {
+        id: drs::RR_SCALE,
+        title: "Ray Reconstruction custom scale (%)",
+        options: &[],
     },
     Setting {
         id: drs::FG_OVERRIDE,
@@ -220,14 +263,28 @@ fn setting_group(ui: &mut Ui, app: &mut App, title: &str, settings: &[Setting], 
                 ui.horizontal_wrapped(|ui| {
                     ui.add_sized([215.0, 29.0], egui::Label::new(setting.title));
                     if setting.options.is_empty() {
+                        let scale = matches!(setting.id, drs::SR_SCALE | drs::RR_SCALE);
                         let mut limit = selected.unwrap_or(0);
+                        let max = if scale { 100 } else { 1023 };
                         if ui
-                            .add(egui::DragValue::new(&mut limit).range(0..=1023).speed(1.0))
+                            .add(egui::DragValue::new(&mut limit).range(0..=max).speed(1.0))
                             .changed()
                         {
-                            selected = Some(limit);
+                            selected = Some(if scale && limit != 0 {
+                                limit.max(33)
+                            } else {
+                                limit
+                            });
                         }
-                        muted(ui, "0 = off", p);
+                        muted(
+                            ui,
+                            if scale {
+                                "33–100% in Custom mode · 0 = off"
+                            } else {
+                                "0 = off"
+                            },
+                            p,
+                        );
                     } else {
                         let label = selected.map_or_else(
                             || {

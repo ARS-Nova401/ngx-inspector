@@ -97,6 +97,7 @@ pub enum Event {
     Risk(String, scan::Risk, String),
     Gpu(Vec<gpu::Sample>),
     Releases(online::Releases),
+    Dependency(online::Dependency, online::Asset),
     PickedPayload(PathBuf, stage::Method, stage::Payload),
     Presets(Vec<online::Preset>),
     Imported(Vec<nip::Profile>),
@@ -151,6 +152,8 @@ pub struct App {
     pub tag: String,
     pub component: online::Component,
     pub sdk_target: Option<(String, online::Component, PathBuf)>,
+    pub dependency: online::Dependency,
+    pub dependency_asset: Option<(online::Dependency, online::Asset)>,
     pub gpu_index: usize,
     pub gpus: Vec<gpu::Sample>,
     pub gpu_error: Option<String>,
@@ -173,6 +176,7 @@ pub struct App {
     gpu_at: Option<Instant>,
     release_at: Option<Instant>,
     last_prefs: Option<Preferences>,
+    save_enabled: bool,
     pub dirty: bool,
 }
 
@@ -216,6 +220,7 @@ impl App {
             .first()
             .map_or_else(String::new, |entry| entry.tag.clone());
         let (sender, receiver) = mpsc::channel();
+        let save_enabled = notice.is_none();
         let mut app = Self {
             prefs: stored.prefs,
             data,
@@ -248,6 +253,8 @@ impl App {
             tag,
             component: online::Component::Sr,
             sdk_target: None,
+            dependency: online::Dependency::Feeder,
+            dependency_asset: None,
             gpu_index: 0,
             gpus: Vec::new(),
             gpu_error: None,
@@ -268,6 +275,7 @@ impl App {
             sender,
             receiver,
             last_prefs: None,
+            save_enabled,
             dirty: false,
             gpu_at: None,
             release_at: None,
@@ -652,6 +660,9 @@ impl App {
                     self.releases = releases;
                     self.message("NVIDIA DLSS release list updated.", false);
                 }
+                Ok(Event::Dependency(package, asset)) => {
+                    self.dependency_asset = Some((package, asset))
+                }
                 Ok(Event::PickedPayload(exe, method, payload)) => {
                     if self.exe.as_ref() == Some(&exe) && self.method == method {
                         self.payload = Some(payload);
@@ -758,12 +769,7 @@ impl eframe::App for App {
         if self.last_prefs.as_ref() != Some(&self.prefs) {
             ctx.request_repaint();
         }
-        if self.dirty
-            && !(self
-                .notice
-                .as_ref()
-                .is_some_and(|(text, _)| text.starts_with("Could not read the library:")))
-        {
+        if self.dirty && self.save_enabled {
             self.save();
         }
     }

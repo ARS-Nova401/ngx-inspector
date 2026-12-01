@@ -20,7 +20,7 @@ Portable mode keeps application state, artwork, DLLs and recovery journals in `p
 - Reads and saves NVIDIA Driver Settings with NVAPI. Review changes, including imports from NVIDIA Profile Inspector `.nip` files, before applying. Advanced mode exposes additional driver settings and raw DWORD entries. The driver can bind several executables to one profile.
 - Reads NVIDIA `nvidia-smi` telemetry for the selected GPU. The history, metrics and overlay use actual samples. Auto DPI follows native Windows scaling.
 - Checks stable NVIDIA SDK releases manually or weekly while running. The app caches Windows x64 DLLs from the official repository and validates their NVIDIA signatures. Replacing a game component leaves the original in the recovery journal and only changes the selected DLL.
-- Shows DLSS 5 driver controls and manages unpacked community packages for RenoDX/ReShade, OptiScaler, DLSS5-Feeder and a DXVK/Feeder path with an RTX 50 Series GPU. The self-contained package must match the game and chosen method. Use the upstream links in the Studio for game-specific setup instructions and dependencies.
+- Shows DLSS 5 driver controls and manages unpacked community packages for RenoDX/ReShade, OptiScaler, DLSS5-Feeder and a DXVK/Feeder path with an RTX 50 Series GPU. Settings can download supported upstream archives and verify their published SHA-256 digests. Assemble a package that matches the game and chosen method using the upstream instructions linked in the Studio.
 - Offers a user-supplied HTTPS catalog or direct HTTPS .nip imports under Online Presets. Catalog entries have `title`, `url` and an optional `description`. Every preset is reviewed before edits are applied.
 
 ## Compatibility and recovery

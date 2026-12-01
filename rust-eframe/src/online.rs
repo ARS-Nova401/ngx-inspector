@@ -37,11 +37,12 @@ fn now() -> u64 {
         .as_secs()
 }
 
-pub fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
+fn curl(url: &str, max: u64) -> Result<std::process::Command, String> {
     if !url.starts_with("https://") || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("Enter a valid HTTPS URL.".into());
     }
-    let output = platform::system_tool("curl.exe")
+    let mut command = platform::system_tool("curl.exe");
+    command
         .args([
             "--disable",
             "--silent",
@@ -53,7 +54,7 @@ pub fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
             "--connect-timeout",
             "6",
             "--max-time",
-            "75",
+            "240",
             "--proto",
             "=https",
             "--proto-redir",
@@ -61,7 +62,13 @@ pub fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
             "--max-filesize",
         ])
         .arg(max.to_string())
-        .args(["--user-agent", "ngx-inspector", "--url", url])
+        .args(["--user-agent", "ngx-inspector", "--url", url]);
+    Ok(command)
+}
+
+pub fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
+    let output = curl(url, max as u64)?
+        .args(["--max-time", "25"])
         .output()
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
@@ -243,4 +250,162 @@ pub fn presets(url: &str) -> Result<Vec<Preset>, String> {
     entries.retain(|entry| !entry.title.is_empty() && entry.url.starts_with("https://"));
     entries.truncate(500);
     Ok(entries)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Dependency {
+    Feeder,
+    OptiScaler,
+    RenoDx,
+    NeuralModel,
+    Dxvk,
+}
+
+impl Dependency {
+    pub const ALL: [Self; 5] = [
+        Self::Feeder,
+        Self::OptiScaler,
+        Self::RenoDx,
+        Self::NeuralModel,
+        Self::Dxvk,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Feeder => "DLSS5-Feeder",
+            Self::OptiScaler => "OptiScaler DLSS-NR",
+            Self::RenoDx => "RenoDX neural add-on",
+            Self::NeuralModel => "Neural model archive",
+            Self::Dxvk => "DXVK",
+        }
+    }
+
+    fn repo(self) -> &'static str {
+        match self {
+            Self::Feeder => "jlrouzies-fr/DLSS5-Feeder",
+            Self::OptiScaler => "jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass",
+            Self::RenoDx | Self::NeuralModel => "RankFTW/rhi-repo",
+            Self::Dxvk => "doitsujin/dxvk",
+        }
+    }
+
+    fn accepts(self, name: &str) -> bool {
+        match self {
+            Self::Feeder => name.starts_with("DLSS5-Feeder-") && name.ends_with(".zip"),
+            Self::OptiScaler => name.starts_with("OptiScaler-NR-") && name.ends_with(".zip"),
+            Self::RenoDx => name.starts_with("renodx-dlss5_") && name.ends_with(".zip"),
+            Self::NeuralModel => name.starts_with("nvngx_dlssnr_") && name.ends_with("-nvidia.zip"),
+            Self::Dxvk => {
+                name.starts_with("dxvk-") && name.ends_with(".tar.gz") && !name.contains("native")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Asset {
+    pub name: String,
+    pub size: u64,
+    browser_download_url: String,
+    digest: Option<String>,
+}
+
+fn asset_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+}
+
+pub fn dependency(package: Dependency) -> Result<Asset, String> {
+    #[derive(Deserialize)]
+    struct Published {
+        draft: bool,
+        prerelease: bool,
+        assets: Vec<Asset>,
+    }
+    let repo = package.repo();
+    let bytes = get(
+        &format!("https://api.github.com/repos/{repo}/releases?per_page=24"),
+        8_000_000,
+    )?;
+    let releases: Vec<Published> =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let prefix = format!("https://github.com/{repo}/releases/download/");
+    releases
+        .into_iter()
+        .filter(|release| !release.draft && !release.prerelease)
+        .flat_map(|release| release.assets)
+        .find(|asset| {
+            package.accepts(&asset.name)
+                && asset_name(&asset.name)
+                && asset.browser_download_url.starts_with(&prefix)
+                && asset.checksum().is_some()
+                && asset.size > 0
+                && asset.size <= 350_000_000
+        })
+        .ok_or_else(|| {
+            format!(
+                "No verified release asset is available for {}.",
+                package.label()
+            )
+        })
+}
+
+impl Asset {
+    fn checksum(&self) -> Option<&str> {
+        self.digest
+            .as_deref()?
+            .strip_prefix("sha256:")
+            .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    }
+
+    pub fn cache_path(&self, data: &Path) -> PathBuf {
+        data.join("cache/dependencies").join(&self.name)
+    }
+
+    pub fn download(&self, data: &Path) -> Result<PathBuf, String> {
+        let expected = self
+            .checksum()
+            .ok_or("The upstream SHA-256 digest is missing.")?;
+        let target = self.cache_path(data);
+        let parent = target.parent().ok_or("Invalid dependency cache.")?;
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        let temporary = parent.join(format!(".{}-{}.tmp", self.name, std::process::id()));
+        let result = (|| {
+            let output = curl(&self.browser_download_url, self.size)?
+                .arg("--output")
+                .arg(&temporary)
+                .output()
+                .map_err(|error| error.to_string())?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+            }
+            if std::fs::metadata(&temporary)
+                .map_err(|error| error.to_string())?
+                .len()
+                != self.size
+            {
+                return Err("Archive size differs from the upstream release record.".into());
+            }
+            let hash = platform::powershell(
+                "$ErrorActionPreference='Stop'; (Get-FileHash -LiteralPath $env:NGX_PATH_0 -Algorithm SHA256).Hash",
+                &[&temporary]
+            )?;
+            if !String::from_utf8_lossy(&hash.stdout)
+                .trim()
+                .eq_ignore_ascii_case(expected)
+            {
+                return Err("Archive SHA-256 differs from the upstream release record.".into());
+            }
+            platform::replace(&temporary, &target).map_err(|error| error.to_string())?;
+            Ok(target)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(temporary);
+        }
+        result
+    }
 }
