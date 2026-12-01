@@ -93,7 +93,7 @@ fn curl(url: &str, max: u64) -> Result<std::process::Command, String> {
 
 pub fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
     let output = curl(url, max as u64)?
-        .args(["--max-time", "25"])
+        .args(["--max-time", if max > 8_000_000 { "180" } else { "25" }])
         .output()
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
@@ -343,6 +343,17 @@ impl Dependency {
         }
     }
 
+    fn cache_key(self) -> &'static str {
+        match self {
+            Self::Feeder => "feeder",
+            Self::OptiScaler => "optiscaler",
+            Self::RenoDx => "renodx",
+            Self::NeuralModel => "neural-model",
+            Self::Dxvk => "dxvk",
+            Self::DgVoodoo => "dgvoodoo",
+        }
+    }
+
     fn accepts(self, name: &str) -> bool {
         match self {
             Self::Feeder => name.starts_with("DLSS5-Feeder-") && name.ends_with(".zip"),
@@ -377,6 +388,31 @@ fn asset_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
+pub fn dependency_cached(data: &Path, package: Dependency) -> Result<Asset, String> {
+    let path = data
+        .join("cache/dependencies")
+        .join(format!("{}.json", package.cache_key()));
+    match dependency(package) {
+        Ok(asset) => {
+            if let Ok(bytes) = serde_json::to_vec(&asset) {
+                let _ = platform::atomic_write(&path, &bytes);
+            }
+            Ok(asset)
+        }
+        Err(error) => {
+            let asset: Asset = serde_json::from_slice(
+                &platform::read_bounded(&path, 30_000).map_err(|_| error.clone())?,
+            )
+            .map_err(|_| error.clone())?;
+            if asset.approved_for(package) && asset.matches_file(&asset.cache_path(data)) {
+                Ok(asset)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
 pub fn dependency(package: Dependency) -> Result<Asset, String> {
     #[derive(Deserialize)]
     struct Published {
@@ -391,19 +427,11 @@ pub fn dependency(package: Dependency) -> Result<Asset, String> {
     )?;
     let releases: Vec<Published> =
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    let prefix = format!("https://github.com/{repo}/releases/download/");
     releases
         .into_iter()
         .filter(|release| !release.draft && !release.prerelease)
         .flat_map(|release| release.assets)
-        .find(|asset| {
-            package.accepts(&asset.name)
-                && asset_name(&asset.name)
-                && asset.browser_download_url.starts_with(&prefix)
-                && asset.checksum().is_some()
-                && asset.size > 0
-                && asset.size <= 350_000_000
-        })
+        .find(|asset| asset.approved_for(package))
         .ok_or_else(|| {
             format!(
                 "No verified release asset is available for {}.",
@@ -413,6 +441,18 @@ pub fn dependency(package: Dependency) -> Result<Asset, String> {
 }
 
 impl Asset {
+    fn approved_for(&self, dependency: Dependency) -> bool {
+        dependency.accepts(&self.name)
+            && asset_name(&self.name)
+            && self.browser_download_url.starts_with(&format!(
+                "https://github.com/{}/releases/download/",
+                dependency.repo()
+            ))
+            && self.checksum().is_some()
+            && self.size > 0
+            && self.size <= 350_000_000
+    }
+
     fn checksum(&self) -> Option<&str> {
         self.digest
             .as_deref()?

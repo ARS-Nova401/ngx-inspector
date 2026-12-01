@@ -215,8 +215,9 @@ const NR: &[Setting] = &[
 fn setting_group(ui: &mut Ui, app: &mut App, title: &str, settings: &[Setting], p: Palette) {
     panel(p).show(ui, |ui| {
         ui.set_min_width((ui.available_width() - 34.0).max(200.0));
-        ui.label(RichText::new(title).size(20.0).strong());
+        ui.label(RichText::new(title).size(19.0).strong());
         let search = app.driver_search.to_lowercase();
+        let width = ui.available_width();
         for setting in settings {
             if !search.is_empty()
                 && !setting.title.to_lowercase().contains(&search)
@@ -261,9 +262,29 @@ fn setting_group(ui: &mut Ui, app: &mut App, title: &str, settings: &[Setting], 
                 }
             });
             let baseline = selected;
+            ui.separator();
             ui.push_id(setting.id, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.add_sized([215.0, 29.0], egui::Label::new(setting.title));
+                    let label_width = if width >= 820.0 { width - 465.0 } else { 200.0 };
+                    let description = match setting.id {
+                        drs::MOTION => Some("Driver frame interpolation for compatible games"),
+                        drs::SR_SCALE | drs::RR_SCALE => {
+                            Some("Custom render scale as a percentage")
+                        }
+                        _ => None,
+                    };
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(label_width, 44.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(label_width);
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.label(RichText::new(setting.title).strong());
+                            if let Some(description) = description {
+                                ui.label(RichText::new(description).small().color(p.muted));
+                            }
+                        },
+                    );
                     if setting.options.is_empty() {
                         let scale = matches!(setting.id, drs::SR_SCALE | drs::RR_SCALE);
                         let mut limit = selected.unwrap_or(0);
@@ -308,7 +329,7 @@ fn setting_group(ui: &mut Ui, app: &mut App, title: &str, settings: &[Setting], 
                             },
                         );
                         egui::ComboBox::from_id_salt("setting")
-                            .width(176.0)
+                            .width(if width >= 820.0 { 208.0 } else { 176.0 })
                             .selected_text(label)
                             .show_ui(ui, |ui| {
                                 for (label, value) in setting.options {

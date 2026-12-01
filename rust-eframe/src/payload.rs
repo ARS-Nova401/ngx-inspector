@@ -151,7 +151,7 @@ fn reshade(data: &Path, scratch: &Path) -> Result<PathBuf, String> {
 }
 
 fn archive(data: &Path, package: Dependency) -> Result<PathBuf, String> {
-    online::dependency(package)?.download(data)
+    online::dependency_cached(data, package)?.download(data)
 }
 
 fn sr(data: &Path) -> Result<PathBuf, String> {
@@ -346,4 +346,50 @@ pub fn download(
     settings(&package, bridge, feeder)?;
     progress("Reviewing files and preparing the recovery journal");
     stage::prepare(&package, exe, method)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::{Launcher, Risk};
+
+    #[test]
+    #[ignore = "Downloads the upstream package archives to a temporary directory"]
+    fn builds_real_32_bit_dx9_payload() {
+        let scratch = Scratch::new(&std::env::temp_dir().join("ngx-payload-test")).unwrap();
+        let root = scratch.0.join("game");
+        let exe = root.join("Game.exe");
+        let mut pe = [0_u8; 70];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60] = 64;
+        pe[64..68].copy_from_slice(b"PE\0\0");
+        pe[68..70].copy_from_slice(&0x14c_u16.to_le_bytes());
+        write(&exe, &pe).unwrap();
+        let game = Game {
+            title: "Test DX9 game".into(),
+            root,
+            executables: vec![exe.clone()],
+            launcher: Launcher::Manual,
+            steam_id: None,
+            api: Api::Dx9,
+            art: None,
+            accent: None,
+            risk: Risk::SinglePlayer,
+            risk_source: String::new(),
+        };
+        let payload = download(&scratch.0, &game, &exe, Method::DgVoodoo, |step| {
+            eprintln!("{step}")
+        })
+        .unwrap();
+        assert!(payload
+            .names
+            .iter()
+            .any(|name| name == "host64/dlss5-feed-host64.exe"));
+        assert!(payload.names.iter().any(|name| name == "d3d9.dll"));
+        assert!(payload
+            .names
+            .iter()
+            .any(|name| name == "host64/nvngx_dlssnr.dll"));
+        assert!(!game.root.join("d3d9.dll").exists());
+    }
 }

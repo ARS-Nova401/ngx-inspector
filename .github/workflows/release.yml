@@ -7,6 +7,10 @@ on:
         description: Optional version check against Cargo.toml
         required: false
         type: string
+      verify_upstream_payload:
+        description: Assemble a temporary DX9 package before publication
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -35,6 +39,10 @@ jobs:
       - name: Test native application
         working-directory: rust-eframe
         run: cargo test --locked --release --target x86_64-pc-windows-msvc
+      - name: Verify the upstream DLSS 5 package
+        if: inputs.verify_upstream_payload == true
+        working-directory: rust-eframe
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc builds_real_32_bit_dx9_payload -- --ignored --nocapture
       - name: Install NSIS if needed
         shell: pwsh
         run: |

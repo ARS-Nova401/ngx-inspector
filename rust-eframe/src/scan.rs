@@ -890,7 +890,19 @@ mod tests {
         )
         .unwrap();
         let mut results = Vec::new();
-        super::steam(&[steam], |game| results.push(game));
+        let roots = super::steam(&[steam], |game| results.push(game));
+        let common = library.join("steamapps/common");
+        assert_eq!(roots.len(), 1);
+        assert!(already_scanned(&common, &[], &roots));
+        assert!(already_scanned(&common.join("."), &[], &roots));
+        assert_eq!(
+            title_anti_cheat("Overwatch 2", None),
+            Some("Blizzard Defense Matrix")
+        );
+        assert_eq!(
+            named_anti_cheat("Local marker: BEService_x64.exe"),
+            Some("BattlEye")
+        );
         let _ = fs::remove_dir_all(&folder);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].steam_id, Some(12345));
