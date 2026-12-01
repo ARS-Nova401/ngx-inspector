@@ -277,12 +277,20 @@ fn library(ui: &mut Ui, app: &mut App, p: Palette) {
         );
     };
     if width > 930.0 {
-        ui.horizontal(|ui| {
-            ui.vertical(title);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                library_actions(ui, app)
-            });
-        });
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, 65.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(width - 510.0, 60.0),
+                    Layout::top_down(Align::Min),
+                    title,
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    library_actions(ui, app)
+                });
+            },
+        );
     } else {
         title(ui);
         ui.horizontal_wrapped(|ui| library_actions(ui, app));
@@ -381,7 +389,11 @@ fn library(ui: &mut Ui, app: &mut App, p: Palette) {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 20.0;
                 for game in row {
-                    game_card(ui, app, game, p, width, loaded);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(width, row_height),
+                        Layout::top_down(Align::Min),
+                        |ui| game_card(ui, app, game, p, width, loaded),
+                    );
                 }
             });
             ui.add_space(10.0);
@@ -806,29 +818,42 @@ fn game_screen(ui: &mut Ui, app: &mut App, game: &Game, mut p: Palette) {
     if app.game_page == GamePage::Inspector && width > 1080.0 {
         let sidebar = 226.0;
         ui.horizontal_top(|ui| {
-            panel(p).show(ui, |ui| {
-                ui.set_width(sidebar - 34.0);
-                ui.label(RichText::new("Game Profiles").strong());
-                egui::ScrollArea::vertical()
-                    .id_salt("inspector_library")
-                    .max_height(435.0)
-                    .show(ui, |ui| {
-                        let mut requested = None;
-                        for item in &app.games {
-                            if ui
-                                .selectable_label(item.id() == game.id(), &item.title)
-                                .clicked()
-                            {
-                                requested = Some(item.id());
-                            }
-                        }
-                        if let Some(id) = requested {
-                            if id != game.id() {
-                                app.open(id, GamePage::Inspector);
-                            }
-                        }
-                    });
-            });
+            ui.allocate_ui_with_layout(
+                Vec2::new(sidebar, 475.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    panel(p).show(ui, |ui| {
+                        ui.set_width(sidebar - 34.0);
+                        ui.label(RichText::new("Game Profiles").strong());
+                        egui::ScrollArea::vertical()
+                            .id_salt("inspector_library")
+                            .max_height(435.0)
+                            .show(ui, |ui| {
+                                let mut requested = None;
+                                for item in &app.games {
+                                    if ui
+                                        .add(
+                                            egui::Button::selectable(
+                                                item.id() == game.id(),
+                                                &item.title,
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&item.title)
+                                        .clicked()
+                                    {
+                                        requested = Some(item.id());
+                                    }
+                                }
+                                if let Some(id) = requested {
+                                    if id != game.id() {
+                                        app.open(id, GamePage::Inspector);
+                                    }
+                                }
+                            });
+                    })
+                },
+            );
             ui.vertical(|ui| {
                 ui.set_width((width - sidebar - 12.0).max(460.0));
                 inspector(ui, app, game, p);

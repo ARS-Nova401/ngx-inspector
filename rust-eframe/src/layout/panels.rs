@@ -510,17 +510,28 @@ pub(super) fn monitor(ui: &mut Ui, app: &mut App, p: Palette) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             for (title, value, note) in row {
-                panel(p).show(ui, |ui| {
-                    ui.set_width(card_width);
-                    ui.set_min_height(70.0);
-                    muted(ui, *title, p);
-                    ui.add(
-                        egui::Label::new(RichText::new(value).size(19.0).monospace().strong())
-                            .truncate(),
-                    );
-                    ui.add(egui::Label::new(RichText::new(note).small().color(p.muted)).truncate())
-                        .on_hover_text(note);
-                });
+                ui.allocate_ui_with_layout(
+                    Vec2::new(card_width + 34.0, 104.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        panel(p).show(ui, |ui| {
+                            ui.set_width(card_width);
+                            ui.set_min_height(70.0);
+                            muted(ui, *title, p);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(value).size(19.0).monospace().strong(),
+                                )
+                                .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(RichText::new(note).small().color(p.muted))
+                                    .truncate(),
+                            )
+                            .on_hover_text(note);
+                        });
+                    },
+                );
             }
         });
     }
