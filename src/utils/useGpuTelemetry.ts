@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { GpuTelemetrySample, RtxGpuSpec } from '../types/domain';
+import {
+  desktopPollGpuTelemetry,
+  isDesktopRuntime,
+  type LiveGpuTelemetry,
+} from './desktopBridge';
 
 function formatElapsedLabel(secondsAgo: number): string {
   if (secondsAgo <= 0) return 'Now';
@@ -43,26 +48,93 @@ function createInitialSamples(
   });
 }
 
+function pushSample(
+  prev: GpuTelemetrySample[],
+  nextPoint: Omit<GpuTelemetrySample, 'timestampLabel' | 'elapsedSec'>,
+): GpuTelemetrySample[] {
+  const base = prev.length >= 24 ? prev.slice(prev.length - 23) : prev;
+  const shifted = base.map((item, idx, arr) => {
+    const secsAgo = Math.round((arr.length - idx) * 1.5);
+    return {
+      ...item,
+      timestampLabel: formatElapsedLabel(secsAgo),
+      elapsedSec: -secsAgo,
+    };
+  });
+
+  return [
+    ...shifted,
+    {
+      timestampLabel: 'Now',
+      elapsedSec: 0,
+      ...nextPoint,
+    },
+  ];
+}
+
+export interface GpuTelemetryHookResult {
+  samples: GpuTelemetrySample[];
+  liveHardware: LiveGpuTelemetry | null;
+}
+
 export function useGpuTelemetry(
   activeGpu: RtxGpuSpec,
   activeNeuralCount: number,
   polling: boolean,
-): GpuTelemetrySample[] {
+  onHardwareDetected?: (hw: LiveGpuTelemetry) => void,
+): GpuTelemetryHookResult {
+  const desktop = isDesktopRuntime();
+  const [liveHardware, setLiveHardware] = useState<LiveGpuTelemetry | null>(null);
   const [samples, setSamples] = useState<GpuTelemetrySample[]>(() =>
-    createInitialSamples(activeGpu, activeNeuralCount),
+    desktop ? [] : createInitialSamples(activeGpu, activeNeuralCount),
   );
 
-  // Reset baseline smoothly when GPU series switches
+  // Reset web preview baseline when GPU series changes (desktop uses real live nvidia-smi samples)
   useEffect(() => {
-    setSamples(createInitialSamples(activeGpu, activeNeuralCount));
-  }, [activeGpu.id, activeNeuralCount]);
+    if (!desktop) {
+      setSamples(createInitialSamples(activeGpu, activeNeuralCount));
+    }
+  }, [desktop, activeGpu.id, activeNeuralCount]);
 
   useEffect(() => {
     if (!polling) return;
+    let cancelled = false;
     let tick = 0;
-    const timer = window.setInterval(() => {
+
+    const sampleOnce = async () => {
+      if (desktop) {
+        try {
+          const hw = await desktopPollGpuTelemetry();
+          if (cancelled || !hw) return;
+          setLiveHardware(hw);
+          if (hw.available) {
+            onHardwareDetected?.(hw);
+            const frameTimeMs =
+              hw.gpuUtilPct > 5
+                ? Number((1000 / Math.max(30, 60 + (100 - hw.gpuUtilPct) * 1.1)).toFixed(2))
+                : 0;
+            setSamples((prev) =>
+              pushSample(prev, {
+                coreClockMhz: Math.round(hw.coreClockMhz),
+                memoryClockMhz: Math.round(hw.memoryClockMhz),
+                tempC: Math.round(hw.tempC),
+                hotspotTempC: Math.round(hw.hotspotTempC),
+                vramUsedGb: Number(hw.vramUsedGb.toFixed(2)),
+                gpuUtilPct: Math.round(hw.gpuUtilPct),
+                powerW: Math.round(hw.powerW),
+                frameTimeMs,
+              }),
+            );
+            return;
+          }
+        } catch {
+          // Fall through if nvidia-smi is unavailable on non-NVIDIA host
+        }
+      }
+
       tick += 1;
       setSamples((prev) => {
+        const seed = prev.length > 0 ? prev : createInitialSamples(activeGpu, activeNeuralCount);
         const t = Date.now() / 1100 + tick * 0.35;
         const wave = Math.sin(t) * 0.5 + 0.5;
         const secondary = Math.cos(t * 0.65) * 0.5 + 0.5;
@@ -80,35 +152,29 @@ export function useGpuTelemetry(
         const powerW = Math.round(activeGpu.tdpWatts * (0.75 + wave * 0.16));
         const frameTimeMs = Number((6.5 + (1 - wave) * 1.5).toFixed(2));
 
-        const shifted = prev.slice(1).map((item, idx, arr) => {
-          const secsAgo = Math.round((arr.length - idx) * 1.5);
-          return {
-            ...item,
-            timestampLabel: formatElapsedLabel(secsAgo),
-            elapsedSec: -secsAgo,
-          };
+        return pushSample(seed, {
+          coreClockMhz,
+          memoryClockMhz,
+          tempC,
+          hotspotTempC,
+          vramUsedGb,
+          gpuUtilPct,
+          powerW,
+          frameTimeMs,
         });
-
-        return [
-          ...shifted,
-          {
-            timestampLabel: 'Now',
-            elapsedSec: 0,
-            coreClockMhz,
-            memoryClockMhz,
-            tempC,
-            hotspotTempC,
-            vramUsedGb,
-            gpuUtilPct,
-            powerW,
-            frameTimeMs,
-          },
-        ];
       });
+    };
+
+    void sampleOnce();
+    const timer = window.setInterval(() => {
+      void sampleOnce();
     }, 1500);
 
-    return () => window.clearInterval(timer);
-  }, [polling, activeGpu, activeNeuralCount]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [desktop, polling, activeGpu, activeNeuralCount]);
 
-  return samples;
+  return { samples, liveHardware };
 }

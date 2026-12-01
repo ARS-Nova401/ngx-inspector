@@ -4,12 +4,14 @@ import type { MainNavTab } from '../types/domain';
 
 interface TopBarProps {
   activeNav: MainNavTab;
+  isScanning?: boolean;
   onSelectNav: (nav: MainNavTab) => void;
   onScanGames: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
   activeNav,
+  isScanning = false,
   onSelectNav,
   onScanGames,
 }) => {
@@ -22,16 +24,24 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="flex items-center justify-between gap-2 sm:gap-8 px-3 sm:px-6 py-3 border-b border-slate-200/80 dark:border-slate-800/90 aero-glass sticky top-0 z-30">
-      {/* Zone 1: Single text element wordmark */}
+      {/* Zone 1: Brand icon + wordmark */}
       <a
         href="#library"
         onClick={(e) => {
           e.preventDefault();
           onSelectNav('library');
         }}
-        className="font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lime-600"
+        className="inline-flex items-center gap-2.5 font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lime-600"
       >
-        {BUILD_INFO.appName}
+        <img
+          src="/app-icon.png"
+          alt=""
+          aria-hidden="true"
+          width={24}
+          height={24}
+          className="w-6 h-6 rounded-md shrink-0"
+        />
+        <span>{BUILD_INFO.appName}</span>
       </a>
 
       {/* Zone 2: 4 concise single-line navigation links */}
@@ -44,7 +54,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               type="button"
               onClick={() => onSelectNav(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`min-h-[40px] inline-flex items-center transition-colors whitespace-nowrap shrink-0 border-b-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lime-600 ${
+              className={`min-h-[40px] inline-flex items-center transition-colors whitespace-nowrap shrink-0 border-b-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lime-600 cursor-pointer ${
                 isActive
                   ? 'border-lime-600 dark:border-lime-500 text-slate-900 dark:text-white font-semibold'
                   : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -61,10 +71,11 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="flex items-center shrink-0">
         <button
           type="button"
+          disabled={isScanning}
           onClick={onScanGames}
-          className="px-3 sm:px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 text-white dark:text-slate-950 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lime-600 cursor-pointer"
+          className="px-3 sm:px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 disabled:opacity-60 text-white dark:text-slate-950 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lime-600 cursor-pointer"
         >
-          Scan Games
+          {isScanning ? 'Scanning...' : 'Scan Games'}
         </button>
       </div>
     </header>

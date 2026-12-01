@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version label (e.g. 0.1.0)"
+        description: "Release version label (e.g. 0.2.0)"
         required: false
-        default: "0.1.0"
+        default: "0.2.0"
 
 permissions:
   contents: write
@@ -33,6 +33,19 @@ jobs:
           }
           Write-Host "Verified: 0 proprietary .dll or .addon64 binaries in repository."
 
+      - name: Setup Node.js 22 (Build Embedded Desktop UI)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Build Embedded Frontend Assets (dist/)
+        shell: pwsh
+        run: |
+          npm ci
+          npm run build
+          if (Test-Path "dist/releases") { Remove-Item -Recurse -Force "dist/releases" }
+
       - name: Install Rust Stable Toolchain (MSVC x64)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -47,18 +60,18 @@ jobs:
           } elseif ("${{ inputs.version }}") {
             $ver = "${{ inputs.version }}"
           } else {
-            $cargo = Get-Content "rust-eframe/Cargo.toml" -Raw
+            $cargo = Get-Content "src-tauri/Cargo.toml" -Raw
             if ($cargo -match 'version\s*=\s*"([^"]+)"') {
               $ver = $Matches[1]
             } else {
-              $ver = "0.1.0"
+              $ver = "0.2.0"
             }
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Build Native Rust eframe Binary (Unpacked MSVC, PE Manifest + Symbols Preserved)
-        working-directory: rust-eframe
+      - name: Build Native Rust Tauri v2 Binary (Unpacked MSVC, Custom Icon + PE Manifest)
+        working-directory: src-tauri
         env:
           CARGO_INCREMENTAL: "0"
         run: cargo build --release --target x86_64-pc-windows-msvc
@@ -69,8 +82,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
           $ver = "${{ steps.meta.outputs.version }}"
           $portableExe = "dist-release/ngx-inspector-v$ver-win64-portable.exe"
-          Copy-Item "rust-eframe/target/x86_64-pc-windows-msvc/release/ngx-inspector.exe" $portableExe
-          Copy-Item "rust-eframe/target/x86_64-pc-windows-msvc/release/ngx_inspector.pdb" "dist-release/ngx-inspector-v$ver-win64-symbols.pdb" -ErrorAction SilentlyContinue
+          Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/ngx-inspector.exe" $portableExe
+          Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/ngx_inspector.pdb" "dist-release/ngx-inspector-v$ver-win64-symbols.pdb" -ErrorAction SilentlyContinue
 
       - name: Ensure NSIS (makensis) is Installed on Runner
         shell: pwsh
@@ -107,13 +120,13 @@ jobs:
           "$nsisDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Build Clean Windows Installer .exe (NSIS User-Scope Setup)
-        working-directory: rust-eframe
+        working-directory: src-tauri
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
           New-Item -ItemType Directory -Force -Path "..\dist-release" | Out-Null
           $setupOut = "..\dist-release\ngx-inspector-v$ver-win64-setup.exe"
-          makensis "/DVERSION=$ver" "/DBIN_PATH=target\x86_64-pc-windows-msvc\release\ngx-inspector.exe" "/DOUT_FILE=$setupOut" "/DLICENSE_PATH=..\LICENSE" "/DREADME_PATH=..\README.md" installer.nsi
+          makensis "/DVERSION=$ver" "/DBIN_PATH=target\x86_64-pc-windows-msvc\release\ngx-inspector.exe" "/DOUT_FILE=$setupOut" "/DLICENSE_PATH=..\LICENSE" "/DREADME_PATH=..\README.md" "/DICON_PATH=icons\icon.ico" installer.nsi
           if ($LASTEXITCODE -ne 0) {
             Write-Error "makensis failed with exit code $LASTEXITCODE"
             exit $LASTEXITCODE

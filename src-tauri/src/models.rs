@@ -1,0 +1,172 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopInfo {
+    pub version: String,
+    pub is_portable: bool,
+    pub data_dir: String,
+    pub cache_dir: String,
+    pub profiles_dir: String,
+    pub backups_dir: String,
+    pub tools_dir: String,
+    pub has_nvidia_inspector_tool: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanFolderInput {
+    pub id: String,
+    pub launcher: String,
+    pub path: String,
+    pub enabled: bool,
+    pub detected_titles: usize,
+    #[serde(default)]
+    pub exists_on_disk: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameDlss5Payload {
+    pub enabled: bool,
+    pub installed: bool,
+    pub selected_dlss_sr_version: String,
+    pub selected_dlss_fg_version: String,
+    pub selected_dlss_neural_version: String,
+    pub override_stack: String,
+    pub upscaler_mode: String,
+    pub neural_model_scale: u32,
+    pub nexus222_fg_mode: String,
+    pub nexus222_perf_profile: String,
+    pub disable_in_game_msaa_confirmed: bool,
+    pub multiplayer_override_unlocked: bool,
+    pub installed_files: Vec<String>,
+    pub original_state_backed_up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored_to_original_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedGameProfile {
+    pub id: String,
+    pub title: String,
+    pub executable: String,
+    pub launcher: String,
+    pub install_path: String,
+    pub api: String,
+    pub has_native_dlss: bool,
+    pub is_multiplayer: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anti_cheat_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_app_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_artwork_url: Option<String>,
+    pub title_accent: String,
+    pub genre: String,
+    pub last_modified: String,
+    pub driver_overrides: HashMap<String, String>,
+    pub dlss5: GameDlss5Payload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanGamesResult {
+    pub games: Vec<ScannedGameProfile>,
+    pub folder_counts: HashMap<String, usize>,
+    pub scanned_folder_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveGpuTelemetry {
+    pub available: bool,
+    pub gpu_name: String,
+    pub series_id: String,
+    pub driver_version: String,
+    pub core_clock_mhz: f64,
+    pub memory_clock_mhz: f64,
+    pub temp_c: f64,
+    pub hotspot_temp_c: f64,
+    pub vram_used_gb: f64,
+    pub vram_total_gb: f64,
+    pub gpu_util_pct: f64,
+    pub power_w: f64,
+    pub fan_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubDlssReleaseItem {
+    pub id: String,
+    pub version: String,
+    pub release_date: String,
+    pub release_url: String,
+    pub download_url: String,
+    pub asset_name: String,
+    pub size_mb: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadAssetResult {
+    pub success: bool,
+    pub tag: String,
+    pub cached_path: String,
+    pub file_count: usize,
+    pub files: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyNipResult {
+    pub success: bool,
+    pub nip_path: String,
+    pub applied_to_driver: bool,
+    pub used_inspector_tool: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NipFileImportResult {
+    pub file_name: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallDlss5Request {
+    pub game_id: String,
+    pub game_title: String,
+    pub install_path: String,
+    pub override_stack: String,
+    pub selected_dlss_sr_version: String,
+    pub selected_dlss_neural_version: String,
+    pub upscaler_mode: String,
+    pub neural_model_scale: u32,
+    pub nexus222_fg_mode: String,
+    pub nexus222_perf_profile: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dlss5OperationResult {
+    pub success: bool,
+    pub installed_files: Vec<String>,
+    pub backed_up_files: Vec<String>,
+    pub backup_dir: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedDiskInventory {
+    pub cached_dlss_versions: Vec<String>,
+    pub cached_dependency_ids: Vec<String>,
+    pub has_nvidia_inspector: bool,
+}

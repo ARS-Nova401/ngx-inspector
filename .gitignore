@@ -1,6 +1,7 @@
 node_modules/
 build/
 dist/
+dist-release/
 coverage/
 .DS_Store
 *.log
@@ -9,7 +10,7 @@ coverage/
 .playwright-cli/
 
 # Rust / Cargo build outputs
-rust-eframe/target/
+src-tauri/target/
 target/
 
 # GitHub ToS & Redistribution Safety:

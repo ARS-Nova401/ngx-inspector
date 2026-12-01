@@ -187,6 +187,7 @@ export interface ScanFolderEntry {
   path: string;
   enabled: boolean;
   detectedTitles: number;
+  existsOnDisk?: boolean;
 }
 
 export interface OnlinePreset {

@@ -8,6 +8,7 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  FolderOpen,
   FolderSearch,
   Layers,
   Monitor,
@@ -42,6 +43,7 @@ import {
   type DisplayEnvironment,
   validateWindowsScanFolder,
 } from '../utils/dpiAndNip';
+import type { DesktopInfo } from '../utils/desktopBridge';
 import { RustSourcePanel } from './RustSourcePanel';
 
 interface SettingsViewProps {
@@ -64,12 +66,22 @@ interface SettingsViewProps {
   distributionMode: DistributionMode;
   showDlssOverlay: boolean;
   showPerfOverlay: boolean;
+  isDesktop: boolean;
+  desktopInfo: DesktopInfo | null;
+  liveDriverVersion: string | null;
+  isScanning: boolean;
+  busyDlssId: string | null;
+  busyDepId: string | null;
   onSelectCategory: (cat: SettingsCategory) => void;
   onToggleCacheDlss: (versionId: string, cached: boolean) => void;
+  onDownloadDlssBinary?: (item: DlssVersionRecord) => Promise<string | null>;
+  onFetchGithubDlssDesktop?: () => Promise<DlssVersionRecord[] | null>;
   onCheckOnlineDlssUpdates: (extraFetched?: DlssVersionRecord[]) => void;
   onSetWeeklyDlssAutoUpdate: (enabled: boolean) => void;
   onUpdateAllGamesDlssNonDestructive: () => void;
   onSetDependencyInstalled: (dependencyId: DependencyId, installed: boolean) => void;
+  onDownloadSingleDependency?: (dep: ModDependencyRecord) => Promise<string | null>;
+  onFetchAllUpstreamDepsDesktop?: () => Promise<string | null>;
   onInstallAllDependencies: () => void;
   onSyncUpstreamDependencies: (resolvedTagsByRepo: Record<string, string>) => void;
   onSetTheme: (theme: ThemeMode) => void;
@@ -77,6 +89,8 @@ interface SettingsViewProps {
   onSetAeroEffect: (effect: AeroEffectLevel) => void;
   onSetDpiMode: (mode: DpiMode) => void;
   onAddScanFolder: (path: string, launcher: LauncherName) => void;
+  onBrowseScanFolder: () => void;
+  onRemoveScanFolder: (folderId: string) => void;
   onToggleScanFolder: (folderId: string) => void;
   onRunScanner: () => void;
   onSetSelectedGpu: (gpuId: RtxGpuSpec['id']) => void;
@@ -86,6 +100,7 @@ interface SettingsViewProps {
   onSetShowDlssOverlay: (visible: boolean) => void;
   onSetShowPerfOverlay: (visible: boolean) => void;
   onOpenOnboarding: () => void;
+  onOpenDiskPath?: (targetPath: string) => void;
 }
 
 const CATEGORIES: {
@@ -120,8 +135,8 @@ const CATEGORIES: {
   },
   {
     id: 'eframe_source',
-    label: 'eframe Source',
-    description: 'Native Rust egui crate files',
+    label: 'Rust Desktop Source',
+    description: 'Native Rust Tauri v2 backend',
     Icon: Code2,
   },
 ];
@@ -146,12 +161,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   distributionMode,
   showDlssOverlay,
   showPerfOverlay,
+  isDesktop,
+  desktopInfo,
+  liveDriverVersion,
+  isScanning,
+  busyDlssId,
+  busyDepId,
   onSelectCategory,
   onToggleCacheDlss,
+  onDownloadDlssBinary,
+  onFetchGithubDlssDesktop,
   onCheckOnlineDlssUpdates,
   onSetWeeklyDlssAutoUpdate,
   onUpdateAllGamesDlssNonDestructive,
   onSetDependencyInstalled,
+  onDownloadSingleDependency,
+  onFetchAllUpstreamDepsDesktop,
   onInstallAllDependencies,
   onSyncUpstreamDependencies,
   onSetTheme,
@@ -159,6 +184,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSetAeroEffect,
   onSetDpiMode,
   onAddScanFolder,
+  onBrowseScanFolder,
+  onRemoveScanFolder,
   onToggleScanFolder,
   onRunScanner,
   onSetSelectedGpu,
@@ -168,6 +195,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSetShowDlssOverlay,
   onSetShowPerfOverlay,
   onOpenOnboarding,
+  onOpenDiskPath,
 }) => {
   const [dlssFilterKind, setDlssFilterKind] = useState<DlssDllKind | 'all'>('all');
   const [checkingRepo, setCheckingRepo] = useState(false);
@@ -182,6 +210,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleFetchUpstreamDependencies = async () => {
     setSyncingUpstreamDeps(true);
     setRepoStatusNote(null);
+
+    if (isDesktop && onFetchAllUpstreamDepsDesktop) {
+      try {
+        const msg = await onFetchAllUpstreamDepsDesktop();
+        setSyncingUpstreamDeps(false);
+        if (msg) setRepoStatusNote(msg);
+        return;
+      } catch (err) {
+        setSyncingUpstreamDeps(false);
+        setRepoStatusNote(
+          err instanceof Error ? err.message : 'Upstream dependency download failed.',
+        );
+        return;
+      }
+    }
+
     const resolvedTags = await fetchUpstreamGithubDependencies(dependencies);
     onSyncUpstreamDependencies(resolvedTags);
     setSyncingUpstreamDeps(false);
@@ -200,30 +244,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setRepoStatusNote(null);
     let liveRecords: DlssVersionRecord[] = [];
 
-    try {
-      const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 3600);
-      const res = await fetch(
-        'https://api.github.com/repos/NVIDIA/DLSS/releases?per_page=4',
-        {
-          headers: { Accept: 'application/vnd.github+json' },
-          signal: controller.signal,
-        },
-      );
-      window.clearTimeout(timeout);
-
-      if (res.ok) {
-        const json: unknown = await res.json();
-        liveRecords = parseNvidiaDlssGithubReleases(json);
+    if (isDesktop && onFetchGithubDlssDesktop) {
+      try {
+        const nativeRecords = await onFetchGithubDlssDesktop();
+        if (nativeRecords && nativeRecords.length > 0) {
+          liveRecords = nativeRecords;
+        }
+      } catch {
+        // Fallback to offline manifest below
       }
-    } catch {
-      // Offline / rate-limited environments fall back cleanly to bundled NVIDIA/DLSS release manifest
+    } else {
+      try {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 3600);
+        const res = await fetch(
+          'https://api.github.com/repos/NVIDIA/DLSS/releases?per_page=4',
+          {
+            headers: { Accept: 'application/vnd.github+json' },
+            signal: controller.signal,
+          },
+        );
+        window.clearTimeout(timeout);
+
+        if (res.ok) {
+          const json: unknown = await res.json();
+          liveRecords = parseNvidiaDlssGithubReleases(json);
+        }
+      } catch {
+        // Offline / rate-limited environments fall back cleanly to bundled NVIDIA/DLSS release manifest
+      }
     }
 
     onCheckOnlineDlssUpdates(liveRecords);
     setCheckingRepo(false);
     setRepoStatusNote(
-      'Fetched newest releases from github.com/NVIDIA/DLSS/releases. Press "Update All Profiles to Newest DLSS" to upgrade DLL binaries without modifying your game settings.',
+      liveRecords.length > 0
+        ? `Fetched ${liveRecords.length} official release(s) from github.com/NVIDIA/DLSS/releases. Press "Update All Profiles to Newest DLSS" to upgrade DLL binaries without modifying your game settings.`
+        : 'Checked github.com/NVIDIA/DLSS/releases. Press "Update All Profiles to Newest DLSS" to upgrade DLL binaries without modifying your game settings.',
     );
   };
 
@@ -379,6 +436,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span>{checkingRepo ? 'Checking NVIDIA/DLSS...' : 'Check NVIDIA/DLSS Releases'}</span>
                   </button>
 
+                  {isDesktop && desktopInfo?.cacheDir && onOpenDiskPath && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDiskPath(desktopInfo.cacheDir)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2.5 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Open Cache</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={handleNonDestructiveUpgradeAll}
@@ -520,11 +588,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => onToggleCacheDlss(item.id, true)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                        disabled={busyDlssId === item.id}
+                        onClick={async () => {
+                          if (isDesktop && onDownloadDlssBinary) {
+                            const msg = await onDownloadDlssBinary(item);
+                            if (msg) setRepoStatusNote(msg);
+                          } else {
+                            onToggleCacheDlss(item.id, true);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Download &amp; Cache</span>
+                        <span>
+                          {busyDlssId === item.id ? 'Downloading...' : 'Download & Cache'}
+                        </span>
                       </button>
                     )}
                   </div>
@@ -617,15 +695,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
+                        disabled={busyDepId === dep.id}
                         aria-pressed={dep.installed}
-                        onClick={() => onSetDependencyInstalled(dep.id, !dep.installed)}
-                        className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                        onClick={async () => {
+                          if (!dep.installed && isDesktop && onDownloadSingleDependency) {
+                            const msg = await onDownloadSingleDependency(dep);
+                            if (msg) setRepoStatusNote(msg);
+                          } else {
+                            onSetDependencyInstalled(dep.id, !dep.installed);
+                          }
+                        }}
+                        className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap ${
                           dep.installed
                             ? 'bg-lime-50 dark:bg-lime-950/40 border-lime-600/50 text-lime-800 dark:text-lime-300'
                             : 'bg-amber-50 dark:bg-amber-950/40 border-amber-500/60 text-amber-800 dark:text-amber-300'
                         }`}
                       >
-                        {dep.installed ? 'Present & Verified' : 'Missing — Click to Fetch'}
+                        {busyDepId === dep.id
+                          ? 'Downloading...'
+                          : dep.installed
+                            ? 'Present & Verified'
+                            : 'Missing — Click to Fetch'}
                       </button>
                     </div>
                   </div>
@@ -646,8 +736,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Installed GPU Series &amp; Optional Scaling Profile
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                    Automatically selects your broad RTX series from installed hardware ({detectedGpuAdapterName}). You can also disable the GPU preset to configure upscaling and neural resolution manually.
+                    Automatically selects your broad RTX series from installed hardware ({detectedGpuAdapterName}
+                    {liveDriverVersion ? ` · NVIDIA Driver ${liveDriverVersion}` : ''}). You can also disable the GPU preset to configure upscaling and neural resolution manually.
                   </p>
+                  {isDesktop && desktopInfo && (
+                    <div className="flex flex-wrap items-center gap-2 mt-2 text-xs font-mono text-slate-500 dark:text-slate-400">
+                      <span>
+                        Data Dir ({desktopInfo.isPortable ? 'Portable' : 'Installed'}): {desktopInfo.dataDir}
+                      </span>
+                      {onOpenDiskPath && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenDiskPath(desktopInfo.dataDir)}
+                          className="inline-flex items-center gap-1 text-lime-700 dark:text-lime-400 hover:underline cursor-pointer"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Open</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -984,7 +1092,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Windows Defender &amp; SmartScreen Anti-False-Positive Protections
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Built into <code className="font-mono">rust-eframe/Cargo.toml</code>, <code className="font-mono">build.rs</code>, <code className="font-mono">app.manifest</code>, and <code className="font-mono">installer.nsi</code> so Windows heuristics never classify <code className="font-mono">ngx-inspector.exe</code> as a packer or game-hack injector.
+                    Built into <code className="font-mono">src-tauri/Cargo.toml</code>, <code className="font-mono">build.rs</code>, <code className="font-mono">app.manifest</code>, and <code className="font-mono">installer.nsi</code> so Windows heuristics never classify <code className="font-mono">ngx-inspector.exe</code> as a packer or game-hack injector.
                   </p>
                 </div>
 
@@ -1232,10 +1340,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
               <button
                 type="button"
+                disabled={isScanning}
                 onClick={onRunScanner}
-                className="px-4 py-2.5 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 text-white dark:text-slate-950 cursor-pointer shrink-0 whitespace-nowrap"
+                className="px-4 py-2.5 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 disabled:opacity-60 text-white dark:text-slate-950 cursor-pointer shrink-0 whitespace-nowrap"
               >
-                Scan Enabled Folders Now
+                {isScanning ? 'Scanning Drives...' : 'Scan Enabled Folders Now'}
               </button>
             </div>
 
@@ -1244,9 +1353,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               noValidate
               className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-3"
             >
-              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                Add Custom Scan Directory
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Add Custom Scan Directory
+                </h3>
+                <button
+                  type="button"
+                  onClick={onBrowseScanFolder}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-lime-700 dark:text-lime-400" aria-hidden="true" />
+                  <span>Browse Folder...</span>
+                </button>
+              </div>
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <div className="flex-1">
                   <label htmlFor="custom-scan-path" className="sr-only">
@@ -1300,25 +1419,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="px-5 py-3.5 flex items-center justify-between gap-4"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      {folder.launcher}
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      <span>{folder.launcher}</span>
+                      {typeof folder.existsOnDisk === 'boolean' && (
+                        <span
+                          className={`font-normal ${
+                            folder.existsOnDisk
+                              ? 'text-lime-700 dark:text-lime-400'
+                              : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          · {folder.existsOnDisk ? 'Detected on disk' : 'Not found on this PC'}
+                        </span>
+                      )}
+                      {folder.detectedTitles > 0 && (
+                        <span className="font-normal text-slate-500 dark:text-slate-400 tabular-nums">
+                          · {folder.detectedTitles} title(s)
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
                       {folder.path}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    aria-pressed={folder.enabled}
-                    onClick={() => onToggleScanFolder(folder.id)}
-                    className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-lg border cursor-pointer shrink-0 ${
-                      folder.enabled
-                        ? 'bg-lime-50 dark:bg-lime-950/40 border-lime-600/50 text-lime-800 dark:text-lime-300'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-500'
-                    }`}
-                  >
-                    {folder.enabled ? 'Enabled' : 'Skipped'}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      aria-pressed={folder.enabled}
+                      onClick={() => onToggleScanFolder(folder.id)}
+                      className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-lg border cursor-pointer shrink-0 ${
+                        folder.enabled
+                          ? 'bg-lime-50 dark:bg-lime-950/40 border-lime-600/50 text-lime-800 dark:text-lime-300'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-500'
+                      }`}
+                    >
+                      {folder.enabled ? 'Enabled' : 'Skipped'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveScanFolder(folder.id)}
+                      aria-label={`Remove scan folder ${folder.path}`}
+                      className="p-2 min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-400 hover:text-red-500 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

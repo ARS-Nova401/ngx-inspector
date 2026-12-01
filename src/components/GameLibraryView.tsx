@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
 import {
+  FilePlus2,
+  FolderOpen,
   FolderPlus,
   LayoutGrid,
   List,
+  RefreshCw,
   Search,
   ShieldAlert,
   SlidersHorizontal,
   TableProperties,
+  Trash2,
 } from 'lucide-react';
 import type {
   GameDetailTab,
@@ -29,13 +33,20 @@ interface GameLibraryViewProps {
   activeGpu: RtxGpuSpec;
   dpi: ComputedDpiLayout;
   lastScanAddedCount: number | null;
+  isDesktop: boolean;
+  isScanning: boolean;
+  scanStatusNote: string | null;
   onSetLayout: (layout: LibraryLayoutMode) => void;
   onSetSearch: (q: string) => void;
   onSetLauncher: (launcher: LauncherName | 'All') => void;
   onSetApi: (api: GraphicsApi | 'All') => void;
   onOpenGame: (gameId: string, initialTab?: GameDetailTab) => void;
+  onRemoveGame: (gameId: string) => void;
   onOpenScannerSettings: () => void;
   onScanNow: () => void;
+  onBrowseFolder: () => void;
+  onAddGameExe: () => void;
+  onLoadDemoLibrary?: () => void;
 }
 
 const LAUNCHERS: (LauncherName | 'All')[] = [
@@ -45,6 +56,7 @@ const LAUNCHERS: (LauncherName | 'All')[] = [
   'Xbox',
   'Battle.net',
   'GOG',
+  'Custom',
 ];
 
 const APIS: (GraphicsApi | 'All')[] = ['All', 'DX12', 'DX11', 'Vulkan', 'DX9_10'];
@@ -58,13 +70,20 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
   activeGpu,
   dpi,
   lastScanAddedCount,
+  isDesktop,
+  isScanning,
+  scanStatusNote,
   onSetLayout,
   onSetSearch,
   onSetLauncher,
   onSetApi,
   onOpenGame,
+  onRemoveGame,
   onOpenScannerSettings,
   onScanNow,
+  onBrowseFolder,
+  onAddGameExe,
+  onLoadDemoLibrary,
 }) => {
   const [dlss5ActiveOnly, setDlss5ActiveOnly] = useState(false);
 
@@ -99,7 +118,14 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
             <span>
               DPI {dpi.effectiveScalePercent}% ({dpi.mode === 'auto' ? 'Auto' : 'Manual'})
             </span>
-            {lastScanAddedCount !== null && (
+            {scanStatusNote ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-semibold text-lime-700 dark:text-lime-400">
+                  {scanStatusNote}
+                </span>
+              </>
+            ) : lastScanAddedCount !== null ? (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-semibold text-lime-700 dark:text-lime-400">
@@ -108,12 +134,12 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                     : 'All launcher folders up to date'}
                 </span>
               </>
-            )}
+            ) : null}
           </div>
         </div>
 
-        {/* Layout Switcher: Grid View | List View | Detailed Layout + Custom Directory Button */}
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        {/* Layout Switcher: Grid View | List View | Detailed Layout + Quick Add Actions */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <div
             role="group"
             aria-label="Library display mode"
@@ -123,7 +149,7 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
               type="button"
               onClick={() => onSetLayout('grid')}
               aria-pressed={layout === 'grid'}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 layout === 'grid'
                   ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -136,7 +162,7 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
               type="button"
               onClick={() => onSetLayout('list')}
               aria-pressed={layout === 'list'}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 layout === 'list'
                   ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -149,7 +175,7 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
               type="button"
               onClick={() => onSetLayout('detailed')}
               aria-pressed={layout === 'detailed'}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 layout === 'detailed'
                   ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -162,8 +188,17 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
 
           <button
             type="button"
+            onClick={onAddGameExe}
+            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Add Game .exe</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenScannerSettings}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Scan Directories</span>
@@ -248,8 +283,65 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
         </div>
       </div>
 
-      {/* Empty State */}
-      {filteredGames.length === 0 ? (
+      {/* Empty State: Fresh Clean Library vs Active Filter Empty State */}
+      {games.length === 0 ? (
+        <div className="py-14 px-6 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass text-center space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 mx-auto flex items-center justify-center">
+            <FolderOpen className="w-5 h-5 text-lime-700 dark:text-lime-400" aria-hidden="true" />
+          </div>
+          <div className="space-y-1.5 max-w-lg mx-auto">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+              Your Game Library Is Empty
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              {isDesktop
+                ? 'Scan your installed Steam, Epic Games, Xbox, GOG, and Battle.net libraries on this PC, pick a custom games folder, or add any individual game .exe directly.'
+                : 'ngx-inspector ships with zero pre-seeded games on Windows. Run a directory scan, browse a custom folder, add a game .exe, or load the optional web preview library below.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={isScanning}
+              onClick={onScanNow}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 disabled:opacity-60 text-white dark:text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{isScanning ? 'Scanning Drives...' : 'Scan Installed Games'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onBrowseFolder}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Browse Custom Folder</span>
+            </button>
+            <button
+              type="button"
+              onClick={onAddGameExe}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Add Game .exe</span>
+            </button>
+          </div>
+          {!isDesktop && onLoadDemoLibrary && (
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={onLoadDemoLibrary}
+                className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-lime-700 dark:hover:text-lime-400 underline underline-offset-4 cursor-pointer"
+              >
+                Load Sample Preview Library (Web Preview Only)
+              </button>
+            </div>
+          )}
+        </div>
+      ) : filteredGames.length === 0 ? (
         <div className="py-16 px-6 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass text-center space-y-3">
           <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             No games match your active filter criteria.
@@ -267,14 +359,14 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                 onSetApi('All');
                 setDlss5ActiveOnly(false);
               }}
-              className="px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+              className="px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 cursor-pointer"
             >
               Reset Filters
             </button>
             <button
               type="button"
               onClick={onScanNow}
-              className="px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 text-white dark:text-slate-950"
+              className="px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 text-white dark:text-slate-950 cursor-pointer"
             >
               Run Auto-Scan Now
             </button>
@@ -337,13 +429,24 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                     <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Inspector</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenGame(game.id, 'dlss5')}
-                    className="text-xs font-semibold text-lime-700 dark:text-lime-400 hover:underline min-h-[36px] cursor-pointer"
-                  >
-                    DLSS 5 Studio →
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenGame(game.id, 'dlss5')}
+                      className="text-xs font-semibold text-lime-700 dark:text-lime-400 hover:underline min-h-[36px] cursor-pointer"
+                    >
+                      DLSS 5 Studio →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveGame(game.id)}
+                      aria-label={`Remove ${game.title} from library`}
+                      title={`Remove ${game.title} from library`}
+                      className="p-1.5 min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-red-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
               </article>
             );
@@ -398,6 +501,14 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                     className="px-3 py-1.5 min-h-[38px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 text-white dark:text-slate-950 hover:bg-lime-800 dark:hover:bg-lime-500 cursor-pointer"
                   >
                     DLSS 5 Override
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveGame(game.id)}
+                    aria-label={`Remove ${game.title} from library`}
+                    className="p-2 min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-400 hover:text-red-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -469,6 +580,15 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                     className="px-4 py-2.5 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 text-white dark:text-slate-950 hover:bg-lime-800 dark:hover:bg-lime-500 cursor-pointer"
                   >
                     Configure DLSS 5 Neural
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveGame(game.id)}
+                    aria-label={`Remove ${game.title} from library`}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[36px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-red-500 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Remove</span>
                   </button>
                 </div>
               </article>

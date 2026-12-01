@@ -1,7 +1,9 @@
 import React, { useRef, useState } from 'react';
 import {
   ArrowLeft,
+  CheckCircle2,
   Download,
+  FolderOpen,
   ImagePlus,
   RotateCcw,
   Search,
@@ -37,6 +39,8 @@ interface GameDetailPageProps {
   dlssCatalog: DlssVersionRecord[];
   dependencies: ModDependencyRecord[];
   dpi: ComputedDpiLayout;
+  isDesktop: boolean;
+  dlss5StatusMessage?: string | null;
   onBackToLibrary: () => void;
   onSwitchGame: (gameId: string) => void;
   onSetTab: (tab: GameDetailTab) => void;
@@ -44,6 +48,10 @@ interface GameDetailPageProps {
   onUpdateDriverSetting: (paramId: string, defaultVal: string, value: string) => void;
   onResetDriverSettings: () => void;
   onImportDriverOverrides: (overrides: Record<string, string>) => void;
+  onApplyDriverProfile: (nipXml: string) => Promise<string>;
+  onExportNipNative?: (defaultName: string, nipXml: string) => Promise<string | null>;
+  onImportNipNative?: () => Promise<{ fileName: string; content: string } | null>;
+  onOpenGameFolder?: (installPath: string) => void;
   onUpdateDlss5: (patch: Partial<GameDlss5Settings>) => void;
   onInstallDlss5: () => void;
   onUninstallDlss5: (resetDriverDrs?: boolean) => void;
@@ -78,6 +86,8 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
   dlssCatalog,
   dependencies,
   dpi,
+  isDesktop,
+  dlss5StatusMessage,
   onBackToLibrary,
   onSwitchGame,
   onSetTab,
@@ -85,6 +95,10 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
   onUpdateDriverSetting,
   onResetDriverSettings,
   onImportDriverOverrides,
+  onApplyDriverProfile,
+  onExportNipNative,
+  onImportNipNative,
+  onOpenGameFolder,
   onUpdateDlss5,
   onInstallDlss5,
   onUninstallDlss5,
@@ -99,6 +113,7 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<InspectorCategory | 'All'>('All');
   const [modifiedOnly, setModifiedOnly] = useState(false);
   const [nipStatusMessage, setNipStatusMessage] = useState<string | null>(null);
+  const [applyingDriver, setApplyingDriver] = useState(false);
 
   const [steamIdInput, setSteamIdInput] = useState(game.steamAppId ?? '');
   const [artworkUrlInput, setArtworkUrlInput] = useState(game.customArtworkUrl ?? '');
@@ -118,18 +133,75 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
     return true;
   });
 
-  const handleExportNip = () => {
+  const handleApplyToNvidiaDriver = async () => {
+    setApplyingDriver(true);
+    setNipStatusMessage(null);
+    try {
+      const xml = exportGameToNipXml(game, INSPECTOR_PARAMETERS);
+      const message = await onApplyDriverProfile(xml);
+      setNipStatusMessage(message);
+    } catch (err) {
+      setNipStatusMessage(
+        err instanceof Error ? err.message : 'Failed to apply NVIDIA driver profile.',
+      );
+    } finally {
+      setApplyingDriver(false);
+    }
+  };
+
+  const handleExportNip = async () => {
     const xml = exportGameToNipXml(game, INSPECTOR_PARAMETERS);
+    const defaultFileName = `${game.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.nip`;
+
+    if (isDesktop && onExportNipNative) {
+      try {
+        const savedPath = await onExportNipNative(defaultFileName, xml);
+        if (savedPath) {
+          setNipStatusMessage(`Saved .nip profile to ${savedPath}`);
+        }
+        return;
+      } catch (err) {
+        setNipStatusMessage(
+          err instanceof Error ? err.message : 'Failed to save .nip profile.',
+        );
+        return;
+      }
+    }
+
     const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${game.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.nip`;
+    a.download = defaultFileName;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    setNipStatusMessage(`Exported ${game.title}.nip profile.`);
+    setNipStatusMessage(`Exported ${defaultFileName} profile.`);
+  };
+
+  const handleImportNipClick = async () => {
+    if (isDesktop && onImportNipNative) {
+      try {
+        const imported = await onImportNipNative();
+        if (!imported) return;
+        const result = importNipXmlOverrides(imported.content, INSPECTOR_PARAMETERS);
+        if (result.error) {
+          setNipStatusMessage(result.error);
+        } else {
+          onImportDriverOverrides(result.matchedOverrides);
+          setNipStatusMessage(
+            `Imported ${result.importedCount} driver settings from ${imported.fileName}.`,
+          );
+        }
+      } catch (err) {
+        setNipStatusMessage(
+          err instanceof Error ? err.message : 'Failed to open .nip file.',
+        );
+      }
+      return;
+    }
+    nipFileInputRef.current?.click();
   };
 
   const handleNipFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -245,9 +317,21 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
               <span aria-hidden="true">·</span>
               <span>Updated {game.lastModified}</span>
             </div>
-            <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-1">
-              {game.installPath}
-            </p>
+            <div className="flex flex-wrap items-center gap-2 mt-1">
+              <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate max-w-2xl">
+                {game.installPath}
+              </p>
+              {isDesktop && onOpenGameFolder && (
+                <button
+                  type="button"
+                  onClick={() => onOpenGameFolder(game.installPath)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-lime-700 dark:text-lime-400 hover:underline cursor-pointer shrink-0"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Open Folder</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Dedicated Top-Level Category Switcher separating NVIDIA Inspector from DLSS 5 Neural Rendering */}
@@ -376,7 +460,16 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
                 />
                 <button
                   type="button"
-                  onClick={() => nipFileInputRef.current?.click()}
+                  disabled={applyingDriver}
+                  onClick={handleApplyToNvidiaDriver}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 disabled:opacity-60 text-white dark:text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{applyingDriver ? 'Applying to Driver...' : 'Apply to NVIDIA Driver'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleImportNipClick}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                 >
                   <Upload className="w-3.5 h-3.5" aria-hidden="true" />
@@ -508,7 +601,7 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
                                 )
                               }
                               style={{ minHeight: `${dpi.controlHeightPx}px` }}
-                              className="flex-1 px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800"
+                              className="flex-1 min-w-0 w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800"
                             >
                               {param.options.map((opt) => (
                                 <option key={opt.value} value={opt.value}>
@@ -614,25 +707,33 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
 
       {/* TAB 2: DEDICATED STANDALONE DLSS 5 NEURAL RENDERING STUDIO */}
       {activeTab === 'dlss5' && (
-        <Dlss5StudioTab
-          game={game}
-          activeGpu={activeGpu}
-          gpuPresetOptionalEnabled={gpuPresetOptionalEnabled}
-          dlssCatalog={dlssCatalog}
-          dependencies={dependencies}
-          controlHeightPx={dpi.controlHeightPx}
-          onUpdateDlss5={onUpdateDlss5}
-          onInstallDlss5={onInstallDlss5}
-          onUninstallDlss5={onUninstallDlss5}
-          onUpdateGameDlssVersionsOnly={onUpdateGameDlssVersionsOnly}
-          onApplyGpuOptimal={onApplyGpuOptimalDlss5}
-          onSetGpuPresetOptional={onSetGpuPresetOptional}
-          onInstallAllDependencies={onInstallAllDependencies}
-          onForceDisableDriverAa={() =>
-            onUpdateDriverSetting('aa_mode_selector', 'app_controlled', 'off')
-          }
-          onOpenDlssDownloads={onOpenDlssDownloads}
-        />
+        <div className="space-y-4">
+          {dlss5StatusMessage && (
+            <div className="px-4 py-3 rounded-lg border border-lime-600/40 bg-lime-50/70 dark:bg-lime-950/25 flex items-center gap-2 text-xs text-lime-900 dark:text-lime-200">
+              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{dlss5StatusMessage}</span>
+            </div>
+          )}
+          <Dlss5StudioTab
+            game={game}
+            activeGpu={activeGpu}
+            gpuPresetOptionalEnabled={gpuPresetOptionalEnabled}
+            dlssCatalog={dlssCatalog}
+            dependencies={dependencies}
+            controlHeightPx={dpi.controlHeightPx}
+            onUpdateDlss5={onUpdateDlss5}
+            onInstallDlss5={onInstallDlss5}
+            onUninstallDlss5={onUninstallDlss5}
+            onUpdateGameDlssVersionsOnly={onUpdateGameDlssVersionsOnly}
+            onApplyGpuOptimal={onApplyGpuOptimalDlss5}
+            onSetGpuPresetOptional={onSetGpuPresetOptional}
+            onInstallAllDependencies={onInstallAllDependencies}
+            onForceDisableDriverAa={() =>
+              onUpdateDriverSetting('aa_mode_selector', 'app_controlled', 'off')
+            }
+            onOpenDlssDownloads={onOpenDlssDownloads}
+          />
+        </div>
       )}
 
       {/* TAB 3: STEAM API ARTWORK & PER-TITLE CUSTOMIZATION */}

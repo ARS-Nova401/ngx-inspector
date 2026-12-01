@@ -1,10 +1,10 @@
-; ngx-inspector NSIS Clean Windows Installer Script
-; Produces: ngx-inspector-v0.1.0-win64-setup.exe (User-scope install, zero UAC prompt, clean uninstaller)
+; ngx-inspector v0.2.0 NSIS Clean Windows Installer Script (Tauri v2 Native Rust Desktop App)
+; Produces: ngx-inspector-v0.2.0-win64-setup.exe (User-scope install, zero UAC prompt, custom icon, clean uninstaller)
 
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "0.2.0"
 !endif
 
 !ifndef BIN_PATH
@@ -23,13 +23,20 @@
   !define README_PATH "..\README.md"
 !endif
 
+!ifndef ICON_PATH
+  !define ICON_PATH "icons\icon.ico"
+!endif
+
 Name "ngx-inspector"
 OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\ngx-inspector"
 RequestExecutionLevel user
 Unicode True
 
-VIProductVersion "0.1.0.0"
+!define MUI_ICON "${ICON_PATH}"
+!define MUI_UNICON "${ICON_PATH}"
+
+VIProductVersion "0.2.0.0"
 VIAddVersionKey "ProductName" "ngx-inspector"
 VIAddVersionKey "CompanyName" "ARS-Nova401"
 VIAddVersionKey "FileDescription" "ngx-inspector Clean Windows Installer"
@@ -53,13 +60,15 @@ Section "Install ngx-inspector" SecMain
 
   CreateDirectory "$LOCALAPPDATA\ngx-inspector\cache"
   CreateDirectory "$LOCALAPPDATA\ngx-inspector\profiles"
+  CreateDirectory "$LOCALAPPDATA\ngx-inspector\backups"
   CreateDirectory "$SMPROGRAMS\ngx-inspector"
-  CreateShortCut "$SMPROGRAMS\ngx-inspector\ngx-inspector.lnk" "$INSTDIR\ngx-inspector.exe"
+  CreateShortCut "$SMPROGRAMS\ngx-inspector\ngx-inspector.lnk" "$INSTDIR\ngx-inspector.exe" "" "$INSTDIR\ngx-inspector.exe" 0
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   ; Standard user-scope Uninstall entry so Windows Settings > Installed Apps lists ngx-inspector cleanly
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ngx-inspector" "DisplayName" "ngx-inspector"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ngx-inspector" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ngx-inspector" "DisplayIcon" "$INSTDIR\ngx-inspector.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ngx-inspector" "Publisher" "ARS-Nova401"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ngx-inspector" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ngx-inspector" "NoModify" 1

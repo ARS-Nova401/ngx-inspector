@@ -22,6 +22,19 @@ import {
 } from '../utils/dpiAndNip';
 import { appReducer, createInitialAppState } from './appStore';
 
+test('Fresh installation starts with zero pre-seeded games and supports adding/removing real scanned games', () => {
+  const cleanState = createInitialAppState();
+  assert.equal(cleanState.games.length, 0, 'Fresh install must never pre-populate fake demo games');
+
+  const demoLoaded = appReducer(cleanState, { type: 'LOAD_DEMO_LIBRARY' });
+  assert.ok(demoLoaded.games.length >= 8);
+
+  const firstId = demoLoaded.games[0].id;
+  const afterRemove = appReducer(demoLoaded, { type: 'REMOVE_GAME', gameId: firstId });
+  assert.equal(afterRemove.games.length, demoLoaded.games.length - 1);
+  assert.equal(afterRemove.games.some((g) => g.id === firstId), false);
+});
+
 test('Auto High-DPI scaling detects Windows scaling & screen resolution while allowing manual preset overrides', () => {
   const autoStandard = computeAutoAndEffectiveDpi('auto', {
     screenWidth: 1920,
@@ -119,7 +132,7 @@ test('NVIDIA Smooth Motion and expanded NVIDIA Profile Inspector settings serial
   assert.ok(ngxPreset);
   assert.equal(ngxPreset.category, 'NGX & Driver Overrides');
 
-  let state = createInitialAppState();
+  let state = createInitialAppState({ includeDemoGames: true });
   state = appReducer(state, {
     type: 'UPDATE_GAME_DRIVER_SETTING',
     gameId: 'cyberpunk_2077',
@@ -147,7 +160,7 @@ test('NVIDIA Smooth Motion and expanded NVIDIA Profile Inspector settings serial
 });
 
 test('Multiplayer games strictly block DLSS 5 installation and injection until all 3 anti-cheat confirmation inputs pass', () => {
-  let state = createInitialAppState();
+  let state = createInitialAppState({ includeDemoGames: true });
   const cs2Before = state.games.find((g) => g.id === 'counter_strike_2')!;
   assert.equal(cs2Before.isMultiplayer, true);
   assert.equal(cs2Before.dlss5.enabled, false);
@@ -235,7 +248,7 @@ test('Weekly NVIDIA/DLSS update check & non-destructive DLSS version update repl
   assert.equal(parsedGithub.length, 1);
   assert.equal(parsedGithub[0].version, '310.9.16.0');
 
-  let state = createInitialAppState();
+  let state = createInitialAppState({ includeDemoGames: true });
   // Customize Cyberpunk 2077 settings before updating DLSS versions
   state = appReducer(state, {
     type: 'UPDATE_GAME_DLSS5',
@@ -282,7 +295,7 @@ test('Weekly NVIDIA/DLSS update check & non-destructive DLSS version update repl
 });
 
 test('Installing and uninstalling DLSS 5 Neural Rendering cleanly restores the game to its original state', () => {
-  let state = createInitialAppState();
+  let state = createInitialAppState({ includeDemoGames: true });
   // DOOM Eternal starts uninstalled
   const doomInitial = state.games.find((g) => g.id === 'doom_eternal')!;
   assert.equal(doomInitial.dlss5.installed, false);
@@ -340,12 +353,15 @@ test('Windows .exe deliverables (Portable + NSIS Setup + SHA256SUMS) and self-bu
     path.resolve(process.cwd(), '.github/workflows/release.yml'),
     'utf8',
   );
+  assert.ok(releaseWorkflow.includes('actions/setup-node@v4'));
+  assert.ok(releaseWorkflow.includes('working-directory: src-tauri'));
   assert.ok(releaseWorkflow.includes('choco install nsis -y'));
   assert.ok(releaseWorkflow.includes('GITHUB_PATH'));
   assert.ok(releaseWorkflow.includes('/DLICENSE_PATH=..\\LICENSE'));
+  assert.ok(releaseWorkflow.includes('/DICON_PATH=icons\\icon.ico'));
 
   const installerNsi = fs.readFileSync(
-    path.resolve(process.cwd(), 'rust-eframe/installer.nsi'),
+    path.resolve(process.cwd(), 'src-tauri/installer.nsi'),
     'utf8',
   );
   assert.equal(
@@ -354,5 +370,10 @@ test('Windows .exe deliverables (Portable + NSIS Setup + SHA256SUMS) and self-bu
     'installer.nsi must never use POSIX ../ forward-slash paths on Windows makensis.exe',
   );
   assert.ok(installerNsi.includes('File /nonfatal'));
+  assert.equal(
+    fs.existsSync(path.resolve(process.cwd(), 'src-tauri/icons/icon.ico')),
+    true,
+    'Custom multi-resolution Windows icon.ico must exist for exe and NSIS installer',
+  );
 });
 

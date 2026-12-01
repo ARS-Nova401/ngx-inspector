@@ -1,69 +1,42 @@
 # ngx-inspector
 
-**Current Release:** `v0.1.0` (`Build 2026.12.01` — *Initial Public Release*)
+**Modern Windows 11 Aero frontend for NVIDIA Profile Inspector, per-game driver profiles, automatic PC game scanning, official NVIDIA/DLSS binary management, and DLSS 5 Neural Rendering override stacks — powered by a native Rust (Tauri v2) desktop backend.**
 
-Modern, lightweight Windows Aero frontend for **NVIDIA Profile Inspector**, **NVIDIA Smooth Motion**, official **NGX / DLSS version management**, **DLSS 5 Neural Rendering** staging & clean restoration, and real-time **RTX GPU hardware telemetry** — built with a native `rust-eframe` (`egui` 0.31) desktop architecture.
+---
 
-## Download `.exe` or Build It Yourself
+## Highlights (v0.2.0 — Native Rust Desktop Rewrite)
 
-Choose whichever workflow you prefer:
+- **100% Pixel-Exact Desktop UI + Native Rust Speed**: Uses a lightweight native Rust (`src-tauri/`) backend with OS-native Edge WebView2 (zero bundled Chromium) and native Windows 11 DWM Dark Mode & Mica/Acrylic backdrop styling — ultra-fast startup and low memory usage.
+- **Clean First Launch (Zero Pre-Seeded Fake Games)**: Starts with an empty library on fresh install. Scan your actual Steam (`libraryfolders.vdf` + `appmanifest_*.acf` across all drives), Epic Games (`Manifests/*.item`), Xbox (`MicrosoftGame.config`), GOG, and Battle.net installs, browse any custom folder via native Windows dialog, or add any individual `.exe`.
+- **Smart Game Executable Filtering**: Automatically filters out helper/runtime binaries (`EasyHook*`, `createdump.exe`, `removeusbhelper.exe`, `gamelaunchhelper.exe`, crash reporters, and VR utilities) and selects the primary game binary (e.g., `*-Win64-Shipping.exe`).
+- **Live NVIDIA Profile Inspector Application**: Configure 34+ settings including **NVIDIA Smooth Motion** (`0x10E41F82`), Frame Rate Limiter v3, Reflex Low Latency, Anisotropic Filtering, ReBAR, and NGX DLSS overrides in Basic or Advanced Hex mode, export/import `.nip` XML, and apply directly to the NVIDIA driver via `Orbmu2k/nvidiaProfileInspector` (`-silentImport`).
+- **Real DLSS 5 Neural Rendering Staging & 1-Click Vanilla Restore**: Backs up original game DLLs (`nvngx_dlss*.dll`, `dxgi.dll`, `OptiScaler.ini`) before staging cached upstream libraries and restores the game to its original byte-for-byte state with one click.
+- **Live `nvidia-smi` Hardware Monitor & Toggleable Overlays**: Silent (`CREATE_NO_WINDOW`) GPU polling for real RTX clocks, temperatures, VRAM usage, power draw, and automatic RTX 30/40/50 series detection.
+- **Strict GitHub ToS & Defender Hygiene**: Zero proprietary `.dll` or `.addon64` files are committed to Git. All upstream dependencies (`NVIDIA/DLSS`, `Orbmu2k/nvidiaProfileInspector`, `crosire/reshade`, `optiscaler/OptiScaler`, `jlrouzies-fr/DLSS5-Feeder`, `clshortfuse/renodx`, `umar-afzaal/LumeniteFX`) are downloaded directly from their official GitHub Releases on your PC. Compiled as unpacked MSVC PE64 with `asInvoker` manifest, embedded custom icon, and `SHA256SUMS.txt`.
 
-### Option A — Download Prebuilt Windows x64 Release (`.exe`)
-Download ready-to-run executables from [**GitHub Releases (`ARS-Nova401/ngx-inspector/releases/latest`)**](https://github.com/ARS-Nova401/ngx-inspector/releases/latest):
+---
 
-1. **`ngx-inspector-v0.1.0-win64-portable.exe`** — Zero-registry standalone portable GUI executable. Stores cached upstream DLLs, `.nip` backups, and state strictly inside `./portable_data/`.
-2. **`ngx-inspector-v0.1.0-win64-setup.exe`** — Clean user-scope NSIS Windows installer (`%LOCALAPPDATA%\Programs\ngx-inspector`) with Start Menu shortcut and `Uninstall.exe` (no UAC admin prompt).
-3. **`SHA256SUMS.txt`** — SHA-256 checksums + GitHub SLSA Build Provenance attestation.
+## Download Prebuilt `.exe` or Build From Source
 
-### Option B — Build Both `.exe` Files Yourself From Clean Source
-Audit the full Rust source in `/rust-eframe` and compile your own unpacked Windows x64 `.exe` binaries in one command on Windows 10/11:
+### Option 1: Download Prebuilt Windows x64 `.exe`
+Grab the latest verified release from **[GitHub Releases](https://github.com/ARS-Nova401/ngx-inspector/releases/latest)**:
+- **`ngx-inspector-v0.2.0-win64-portable.exe`** — Single standalone executable; stores all state, backups, and cached DLLs in `./portable_data/` with zero Windows Registry changes.
+- **`ngx-inspector-v0.2.0-win64-setup.exe`** — Clean user-scope Windows installer (`%LOCALAPPDATA%\Programs\ngx-inspector`) with Start Menu shortcut and `Uninstall.exe` (no UAC admin prompt).
+- **`SHA256SUMS.txt`** — Checksums for independent verification.
+
+### Option 2: Build It Yourself on Windows
+Prerequisites: [Node.js LTS](https://nodejs.org/) (`winget install OpenJS.NodeJS.LTS`), [Rust](https://rustup.rs/) (`winget install Rustlang.Rustup`), and optionally [NSIS](https://nsis.sourceforge.io/) (`winget install NSIS.NSIS`).
 
 ```powershell
-# Prerequisite: Rust toolchain (winget install Rustlang.Rustup)
-# Optional for Setup .exe: NSIS (winget install NSIS.NSIS)
-
 git clone https://github.com/ARS-Nova401/ngx-inspector.git
 cd ngx-inspector
 .\build-windows.ps1
 ```
 
-Or double-click **`build-windows.bat`** in File Explorer. Output binaries and `SHA256SUMS.txt` are written to `./dist-release/`.
+Both `ngx-inspector-v0.2.0-win64-portable.exe` and `ngx-inspector-v0.2.0-win64-setup.exe` plus `SHA256SUMS.txt` will be created in `.\dist-release\`.
 
 ---
 
-## Highlights
-
-- **Expanded NVIDIA Profile Inspector + Smooth Motion (`.nip` Compatible)**:
-  - Includes **NVIDIA Smooth Motion** (`0x10E41F82` — Driver AI frame interpolation for DX11 / DX12 / Vulkan) right in Basic & Advanced views.
-  - **34 authentic NVAPI DRS hex parameters** across 6 categories (`Sync & Refresh`, `NGX & Driver Overrides`, `Antialiasing`, `Texture Filtering`, `Performance & Power`, and `Common & Compatibility`), including NGX DLSS-SR Forced Presets (`C` / `E` / `F` / `J` / `K`), DLSS-RR Presets (`D` / `E`), Multi-Frame Generation (`2x` / `3x` / `4x`), NGX On-Screen Indicator (`0x00000400`), RTX HDR, DSR Smoothness, Resizable BAR Options & Size Limit, AA Compatibility Bitmasks, LOD Bias, and HBAO+.
-- **GitHub ToS Compliant — Zero Bundled `.dll` Binaries + Automatic Upstream Fetching**:
-  - Zero proprietary `.dll` or `.addon64` files are committed or redistributed in this repository (enforced via `.gitignore` and CI).
-  - Effortless setup: the built-in **Upstream GitHub Dependency Checker** resolves and fetches required runtimes directly from their official upstream GitHub repositories (`NVIDIA/DLSS`, `crosire/reshade`, `optiscaler/OptiScaler`, `jlrouzies-fr/DLSS5-Feeder`, `clshortfuse/renodx`, and `umar-afzaal/LumeniteFX`) onto the user's local cache.
-  - Strict multiplayer anti-cheat protection: online titles default to safe NVAPI driver profiles and block third-party DLL staging.
-- **Windows Defender & SmartScreen Anti-False-Positive Architecture**:
-  - Pure NVAPI DRS API calls and offline file staging — **zero** `WriteProcessMemory`, `CreateRemoteThread`, or live process memory hooking.
-  - Standard user execution (`requestedExecutionLevel level="asInvoker"` in `rust-eframe/app.manifest`) with no UAC admin prompt.
-  - Authentic `VS_VERSION_INFO` PE metadata embedded at build time via `rust-eframe/build.rs` (`winresource`), unpacked MSVC release builds (`strip = "none"`, no UPX packing, `.pdb` symbols preserved), `SHA256SUMS.txt`, and GitHub SLSA Build Provenance Attestation.
-- **Automated GitHub Releases Pipeline (`.github/workflows/release.yml`)**:
-  - Syncing to `main` or pushing a `v*` tag automatically compiles both Windows x64 `.exe` deliverables, attests SLSA provenance, and publishes them to GitHub Releases.
-
-## Upstream Ecosystem Projects
-
-- [NVIDIA Official DLSS SDK Releases (`NVIDIA/DLSS`)](https://github.com/NVIDIA/DLSS/releases)
-- [ReShade (`crosire/reshade`)](https://github.com/crosire/reshade)
-- [OptiScaler (`optiscaler/OptiScaler`)](https://github.com/optiscaler/OptiScaler)
-- [DLSS5-Feeder (`jlrouzies-fr/DLSS5-Feeder`)](https://github.com/jlrouzies-fr/DLSS5-Feeder)
-- [RenoDX (`clshortfuse/renodx`)](https://github.com/clshortfuse/renodx)
-- [LumeniteFX (`umar-afzaal/LumeniteFX`)](https://github.com/umar-afzaal/LumeniteFX)
-
-## Interactive Web Workspace & Tests
-
-```bash
-npm install
-npx tsx --test src/state/appStore.test.ts
-npm run dev
-```
-
 ## License
 
-Released under the [MIT License](./LICENSE). No proprietary NVIDIA or third-party binaries are distributed in this repository.
+MIT License — see [LICENSE](./LICENSE). Zero third-party proprietary DLLs are redistributed in this repository.

@@ -162,13 +162,40 @@ export type AppAction =
       timestamp: string;
     }
   | { type: 'ADD_SCAN_FOLDER'; path: string; launcher: LauncherName }
+  | { type: 'REMOVE_SCAN_FOLDER'; folderId: string }
+  | { type: 'SET_SCAN_FOLDERS'; folders: ScanFolderEntry[] }
   | { type: 'TOGGLE_SCAN_FOLDER'; folderId: string }
-  | { type: 'RUN_GAME_SCANNER'; timestamp: string };
+  | { type: 'RUN_GAME_SCANNER'; timestamp: string }
+  | {
+      type: 'MERGE_SCANNED_GAMES';
+      scannedGames: GameProfile[];
+      folderCounts: Record<string, number>;
+      timestamp: string;
+    }
+  | { type: 'ADD_SINGLE_GAME'; game: GameProfile }
+  | { type: 'REMOVE_GAME'; gameId: string }
+  | { type: 'LOAD_DEMO_LIBRARY' }
+  | { type: 'HYDRATE_PERSISTED_STATE'; payload: Partial<AppState> }
+  | {
+      type: 'APPLY_DISK_CACHE_INVENTORY';
+      cachedDlssVersions: string[];
+      cachedDependencyIds: string[];
+    }
+  | {
+      type: 'SET_GAME_DLSS5_DISK_STATE';
+      gameId: string;
+      installed: boolean;
+      installedFiles: string[];
+      originalStateBackedUp: boolean;
+      restoredToOriginalAt?: string;
+      timestamp: string;
+    };
 
 export function createInitialAppState(options?: {
   detectedGpuId?: RtxGpuSpec['id'];
   detectedAdapterName?: string;
   skipOnboarding?: boolean;
+  includeDemoGames?: boolean;
 }): AppState {
   return {
     activeNav: 'library',
@@ -204,7 +231,8 @@ export function createInitialAppState(options?: {
     newlyFoundDlssCount: 0,
     lastDlssUpdatedProfilesCount: null,
 
-    games: INITIAL_GAMES,
+    // Clean install: never ship pre-seeded fake games by default on GitHub / desktop releases
+    games: options?.includeDemoGames ? INITIAL_GAMES : [],
     dlssCatalog: INITIAL_DLSS_CATALOG,
     dependencies: INITIAL_DEPENDENCIES,
     scanFolders: INITIAL_SCAN_FOLDERS,
@@ -614,16 +642,35 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
 
     case 'ADD_SCAN_FOLDER': {
+      const normalized = action.path.trim().toLowerCase();
+      if (state.scanFolders.some((f) => f.path.trim().toLowerCase() === normalized)) {
+        return state;
+      }
       const newEntry: ScanFolderEntry = {
         id: `scan_${Date.now()}`,
         launcher: action.launcher,
-        path: action.path,
+        path: action.path.trim(),
         enabled: true,
         detectedTitles: 0,
+        existsOnDisk: true,
       };
       return {
         ...state,
         scanFolders: [...state.scanFolders, newEntry],
+      };
+    }
+
+    case 'REMOVE_SCAN_FOLDER': {
+      return {
+        ...state,
+        scanFolders: state.scanFolders.filter((f) => f.id !== action.folderId),
+      };
+    }
+
+    case 'SET_SCAN_FOLDERS': {
+      return {
+        ...state,
+        scanFolders: action.folders,
       };
     }
 
@@ -632,6 +679,119 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         ...state,
         scanFolders: state.scanFolders.map((f) =>
           f.id === action.folderId ? { ...f, enabled: !f.enabled } : f,
+        ),
+      };
+    }
+
+    case 'MERGE_SCANNED_GAMES': {
+      // Preserve existing user DRS overrides, custom artwork, and DLSS 5 settings for already-known games
+      const existingByPath = new Map(
+        state.games.map((g) => [`${g.installPath.toLowerCase()}::${g.executable.toLowerCase()}`, g]),
+      );
+      const nextGames: GameProfile[] = [...state.games];
+      let addedCount = 0;
+
+      for (const candidate of action.scannedGames) {
+        const key = `${candidate.installPath.toLowerCase()}::${candidate.executable.toLowerCase()}`;
+        if (!existingByPath.has(key)) {
+          nextGames.push({ ...candidate, lastModified: action.timestamp });
+          existingByPath.set(key, candidate);
+          addedCount += 1;
+        }
+      }
+
+      nextGames.sort((a, b) => a.title.localeCompare(b.title));
+
+      return {
+        ...state,
+        games: nextGames,
+        scanFolders: state.scanFolders.map((folder) =>
+          action.folderCounts[folder.id] !== undefined
+            ? { ...folder, detectedTitles: action.folderCounts[folder.id] }
+            : folder,
+        ),
+        lastScanAddedCount: addedCount,
+      };
+    }
+
+    case 'ADD_SINGLE_GAME': {
+      const key = `${action.game.installPath.toLowerCase()}::${action.game.executable.toLowerCase()}`;
+      const exists = state.games.some(
+        (g) => `${g.installPath.toLowerCase()}::${g.executable.toLowerCase()}` === key,
+      );
+      if (exists) {
+        return { ...state, lastScanAddedCount: 0 };
+      }
+      const nextGames = [action.game, ...state.games].sort((a, b) =>
+        a.title.localeCompare(b.title),
+      );
+      return {
+        ...state,
+        games: nextGames,
+        lastScanAddedCount: 1,
+      };
+    }
+
+    case 'REMOVE_GAME': {
+      return {
+        ...state,
+        games: state.games.filter((g) => g.id !== action.gameId),
+        selectedGameId: state.selectedGameId === action.gameId ? null : state.selectedGameId,
+      };
+    }
+
+    case 'LOAD_DEMO_LIBRARY': {
+      const existingIds = new Set(state.games.map((g) => g.id));
+      const toAdd = INITIAL_GAMES.filter((g) => !existingIds.has(g.id));
+      return {
+        ...state,
+        games: [...state.games, ...toAdd],
+        lastScanAddedCount: toAdd.length,
+      };
+    }
+
+    case 'HYDRATE_PERSISTED_STATE': {
+      return {
+        ...state,
+        ...action.payload,
+      };
+    }
+
+    case 'APPLY_DISK_CACHE_INVENTORY': {
+      const dlssSet = new Set(action.cachedDlssVersions.map((s) => s.toLowerCase()));
+      const depSet = new Set(action.cachedDependencyIds.map((s) => s.toLowerCase()));
+      return {
+        ...state,
+        dlssCatalog: state.dlssCatalog.map((item) => {
+          const match =
+            dlssSet.has(item.id.toLowerCase()) ||
+            dlssSet.has(item.version.replace(/\./g, '_').toLowerCase());
+          return match ? { ...item, cachedLocally: true } : item;
+        }),
+        dependencies: state.dependencies.map((dep) =>
+          depSet.has(dep.id.toLowerCase()) ? { ...dep, installed: true } : dep,
+        ),
+      };
+    }
+
+    case 'SET_GAME_DLSS5_DISK_STATE': {
+      return {
+        ...state,
+        games: state.games.map((g) =>
+          g.id === action.gameId
+            ? {
+                ...g,
+                dlss5: {
+                  ...g.dlss5,
+                  installed: action.installed,
+                  enabled: action.installed,
+                  installedFiles: action.installedFiles,
+                  originalStateBackedUp: action.originalStateBackedUp,
+                  restoredToOriginalAt: action.restoredToOriginalAt,
+                },
+                lastModified: action.timestamp,
+              }
+            : g,
         ),
       };
     }

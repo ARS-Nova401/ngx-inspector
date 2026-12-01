@@ -37,7 +37,7 @@ export const RustSourcePanel: React.FC = () => {
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-              Native Rust eframe Source &amp; Prebuilt Windows Binaries
+              Native Rust Desktop Source (Tauri v2) &amp; Prebuilt Windows Binaries
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
               Download the compiled Windows x64 <code className="font-mono">.exe</code> packages directly or compile them yourself on Windows via <code className="font-mono">.\build-windows.ps1</code> (or <code className="font-mono">build-windows.bat</code>).
@@ -107,7 +107,7 @@ export const RustSourcePanel: React.FC = () => {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Rust crate files">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Rust desktop files">
           {RUST_EFRAME_FILES.map((file) => {
             const isSelected = file.id === activeFile.id;
             return (
@@ -123,7 +123,7 @@ export const RustSourcePanel: React.FC = () => {
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
-                {file.path.replace('rust-eframe/', '')}
+                {file.path.replace('src-tauri/', '')}
               </button>
             );
           })}

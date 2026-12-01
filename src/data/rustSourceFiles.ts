@@ -1,13 +1,17 @@
-import cargoToml from '../../rust-eframe/Cargo.toml?raw';
-import buildRs from '../../rust-eframe/build.rs?raw';
-import appManifest from '../../rust-eframe/app.manifest?raw';
-import installerNsi from '../../rust-eframe/installer.nsi?raw';
+import cargoToml from '../../src-tauri/Cargo.toml?raw';
+import buildRs from '../../src-tauri/build.rs?raw';
+import appManifest from '../../src-tauri/app.manifest?raw';
+import installerNsi from '../../src-tauri/installer.nsi?raw';
+import tauriConf from '../../src-tauri/tauri.conf.json?raw';
 import buildPs1 from '../../build-windows.ps1?raw';
 import releaseYml from '../../.github/workflows/release.yml?raw';
-import mainRs from '../../rust-eframe/src/main.rs?raw';
-import stateRs from '../../rust-eframe/src/state.rs?raw';
-import themeRs from '../../rust-eframe/src/theme.rs?raw';
-import layoutRs from '../../rust-eframe/src/layout.rs?raw';
+import libRs from '../../src-tauri/src/lib.rs?raw';
+import scannerRs from '../../src-tauri/src/scanner.rs?raw';
+import inspectorRs from '../../src-tauri/src/inspector.rs?raw';
+import downloadsRs from '../../src-tauri/src/downloads.rs?raw';
+import dlss5Rs from '../../src-tauri/src/dlss5.rs?raw';
+import telemetryRs from '../../src-tauri/src/telemetry.rs?raw';
+import windowRs from '../../src-tauri/src/window.rs?raw';
 
 export interface RustSourceFile {
   id: string;
@@ -18,58 +22,82 @@ export interface RustSourceFile {
 
 export const RUST_EFRAME_FILES: RustSourceFile[] = [
   {
-    id: 'main',
-    path: 'rust-eframe/src/main.rs',
-    summary: 'eframe::App entry point (windows_subsystem = "windows", High-DPI, 1.2s GPU polling).',
-    content: mainRs,
+    id: 'lib_rs',
+    path: 'src-tauri/src/lib.rs',
+    summary: 'Tauri v2 Rust desktop application entry registering all 19 native IPC commands and DWM Mica setup.',
+    content: libRs,
   },
   {
-    id: 'layout',
-    path: 'rust-eframe/src/layout.rs',
-    summary: 'Native egui workspace: Grid/List/Detailed library, Smooth Motion & Hex DRS, DLSS 5 Studio, and live GPU graph.',
-    content: layoutRs,
+    id: 'scanner_rs',
+    path: 'src-tauri/src/scanner.rs',
+    summary: 'Windows Registry & VDF/ACF/Epic/Xbox/GOG/Custom game scanner with strict helper filtering & native rfd dialogs.',
+    content: scannerRs,
   },
   {
-    id: 'state',
-    path: 'rust-eframe/src/state.rs',
-    summary: 'Full DRS catalog, Orbmu2k .nip XML exporter, Windows launcher directory scanner, and nvidia-smi telemetry.',
-    content: stateRs,
+    id: 'inspector_rs',
+    path: 'src-tauri/src/inspector.rs',
+    summary: 'Live NVIDIA driver .nip XML writer & silent importer (auto-fetches Orbmu2k/nvidiaProfileInspector from GitHub).',
+    content: inspectorRs,
   },
   {
-    id: 'theme',
-    path: 'rust-eframe/src/theme.rs',
-    summary: 'Calibrated egui::Visuals for Light mode plus Obsidian, Aero Slate, and Warm Graphite dark variants.',
-    content: themeRs,
+    id: 'downloads_rs',
+    path: 'src-tauri/src/downloads.rs',
+    summary: 'Native Rust GitHub Releases API client & ZIP extractor for NVIDIA/DLSS, ReShade, OptiScaler, RenoDX, DLSS5-Feeder, LumeniteFX.',
+    content: downloadsRs,
   },
   {
-    id: 'build_ps1',
-    path: 'build-windows.ps1',
-    summary: 'One-command local Windows self-build script producing Portable .exe, NSIS Setup .exe, and SHA256SUMS.txt.',
-    content: buildPs1,
+    id: 'dlss5_rs',
+    path: 'src-tauri/src/dlss5.rs',
+    summary: 'Real game-directory DLSS 5 staging with automatic vanilla DLL backups and 1-click byte-for-byte restore.',
+    content: dlss5Rs,
+  },
+  {
+    id: 'telemetry_rs',
+    path: 'src-tauri/src/telemetry.rs',
+    summary: 'Silent CREATE_NO_WINDOW nvidia-smi telemetry reader for live GPU clocks, temperatures, VRAM, power, and series detection.',
+    content: telemetryRs,
+  },
+  {
+    id: 'window_rs',
+    path: 'src-tauri/src/window.rs',
+    summary: 'Windows 11 DWM immersive dark titlebar, Mica/Acrylic backdrop attributes, and WebView2 High-DPI zoom.',
+    content: windowRs,
   },
   {
     id: 'cargo',
-    path: 'rust-eframe/Cargo.toml',
-    summary: 'Crate manifest configuring unpacked release builds, winresource PE metadata, and MIT license.',
+    path: 'src-tauri/Cargo.toml',
+    summary: 'Tauri v2 Rust backend crate manifest with unpacked release profile and Windows Registry / Win32 APIs.',
     content: cargoToml,
   },
   {
+    id: 'tauri_conf',
+    path: 'src-tauri/tauri.conf.json',
+    summary: 'Desktop window configuration embedding the Vite/React frontend bundle and custom multi-res app icon.',
+    content: tauriConf,
+  },
+  {
     id: 'build_rs',
-    path: 'rust-eframe/build.rs',
-    summary: 'Embeds authentic Windows PE VS_VERSION_INFO and asInvoker manifest to prevent Defender false positives.',
+    path: 'src-tauri/build.rs',
+    summary: 'Embeds custom icon.ico, authentic PE VS_VERSION_INFO, and asInvoker manifest for Defender hygiene.',
     content: buildRs,
   },
   {
     id: 'manifest',
-    path: 'rust-eframe/app.manifest',
+    path: 'src-tauri/app.manifest',
     summary: 'User-level (asInvoker) Windows 10/11 application manifest with PerMonitorV2 High-DPI awareness.',
     content: appManifest,
   },
   {
     id: 'installer',
-    path: 'rust-eframe/installer.nsi',
-    summary: 'Clean user-scope NSIS Windows Installer script producing ngx-inspector-setup.exe + Uninstall.exe.',
+    path: 'src-tauri/installer.nsi',
+    summary: 'Clean user-scope NSIS Windows Installer script with custom icon and Uninstall.exe.',
     content: installerNsi,
+  },
+  {
+    id: 'build_ps1',
+    path: 'build-windows.ps1',
+    summary: 'One-command local Windows builder compiling the Vite UI + Rust Tauri Portable .exe + NSIS Setup .exe + SHA256SUMS.txt.',
+    content: buildPs1,
   },
   {
     id: 'release_ci',
