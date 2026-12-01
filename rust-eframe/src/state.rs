@@ -1,4 +1,4 @@
-use crate::{drs, gpu, layout, nip, online, platform, scan, stage, theme};
+use crate::{drs, gpu, layout, nip, online, platform, scan, stage, theme, update};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -27,6 +27,7 @@ pub enum Section {
     Library,
     Overlays,
     Source,
+    Updates,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum View {
@@ -53,6 +54,7 @@ pub struct Preferences {
     pub weekly: bool,
     pub scan_at_launch: bool,
     pub onboarded: bool,
+    pub check_app_updates: bool,
 }
 
 impl Default for Preferences {
@@ -72,6 +74,7 @@ impl Default for Preferences {
             weekly: true,
             scan_at_launch: true,
             onboarded: false,
+            check_app_updates: true,
         }
     }
 }
@@ -82,12 +85,15 @@ struct Stored {
     prefs: Preferences,
     games: Vec<scan::Game>,
     scan_folders: Vec<PathBuf>,
+    auto_folders: Vec<scan::ScanRoot>,
 }
 
 pub enum Event {
     Games(Vec<scan::Game>, Option<PathBuf>),
     ScanProgress(Vec<scan::Game>),
-    ScanFinished(usize),
+    ScanFinished(usize, Vec<scan::ScanRoot>),
+    Update(update::Status),
+    InstallProgress(String, String),
     Art(String, Result<egui::ColorImage, String>),
     CustomArt(String, PathBuf, egui::ColorImage),
     Stage(String, stage::Status),
@@ -113,15 +119,34 @@ pub type JobResult = Result<Event, String>;
 
 #[derive(Default)]
 pub struct Confirmation {
-    pub offline: bool,
-    pub risk_ack: bool,
+    pub terms: bool,
+    pub closed: bool,
     pub phrase: String,
 }
 
 impl Confirmation {
-    pub fn ready(&self) -> bool {
-        self.offline && self.risk_ack && self.phrase.trim() == "OFFLINE"
+    pub fn ready(&self, online: bool) -> bool {
+        self.terms && self.closed && self.phrase.trim() == Self::required(online)
     }
+
+    pub fn required(online: bool) -> &'static str {
+        if online {
+            "ALLOW ONLINE OVERRIDE"
+        } else {
+            "ALLOW FILE CHANGES"
+        }
+    }
+}
+
+pub enum FileOperation {
+    Neural {
+        automatic: bool,
+    },
+    Sdk {
+        destination: PathBuf,
+        tag: String,
+        kind: online::Component,
+    },
 }
 
 pub struct App {
@@ -130,6 +155,7 @@ pub struct App {
     pub installed: bool,
     pub games: Vec<scan::Game>,
     pub folders: Vec<PathBuf>,
+    pub auto_folders: Vec<scan::ScanRoot>,
     pub page: Page,
     pub section: Section,
     pub game_page: GamePage,
@@ -150,14 +176,21 @@ pub struct App {
     pub installations: BTreeMap<String, crate::inspect::Installation>,
     pub directory_dialog: bool,
     pub directory_path: String,
+    pub directory_error: Option<String>,
     pub monitor_mode: usize,
     pub monitor_paused: bool,
     pub download_filter: Option<online::Component>,
     pub statuses: BTreeMap<String, bool>,
     pub driver_overrides: BTreeMap<String, bool>,
     pub method: stage::Method,
+    pub method_automatic: bool,
     pub payload: Option<stage::Payload>,
     pub confirm: Confirmation,
+    pub pending_operation: Option<FileOperation>,
+    pub install_progress: Option<(String, String)>,
+    pub app_update: Option<Result<update::Status, String>>,
+    pub transition_at: Instant,
+    pub logo: egui::TextureHandle,
     pub releases: online::Releases,
     pub tag: String,
     pub component: online::Component,
@@ -228,6 +261,9 @@ impl App {
             .first()
             .map_or_else(String::new, |entry| entry.tag.clone());
         let (sender, receiver) = mpsc::channel();
+        let logo =
+            decode_art(include_bytes!("../assets/mark.png")).expect("Embedded app logo is valid");
+        let logo = ctx.load_texture("ngx-inspector-mark", logo, egui::TextureOptions::LINEAR);
         let save_enabled = notice.is_none();
         let mut app = Self {
             prefs: stored.prefs,
@@ -235,6 +271,7 @@ impl App {
             installed,
             games: stored.games,
             folders: stored.scan_folders,
+            auto_folders: stored.auto_folders,
             page: Page::Library,
             section: Section::Downloads,
             game_page: GamePage::Inspector,
@@ -255,14 +292,21 @@ impl App {
             installations: BTreeMap::new(),
             directory_dialog: false,
             directory_path: String::new(),
+            directory_error: None,
             monitor_mode: 0,
             monitor_paused: false,
             download_filter: None,
             statuses: BTreeMap::new(),
             driver_overrides: BTreeMap::new(),
             method: stage::Method::default(),
+            method_automatic: true,
             payload: None,
             confirm: Confirmation::default(),
+            pending_operation: None,
+            install_progress: None,
+            app_update: None,
+            transition_at: Instant::now(),
+            logo,
             releases,
             tag,
             component: online::Component::Sr,
@@ -294,6 +338,9 @@ impl App {
         if !app.prefs.onboarded {
             app.onboarding = 1;
         }
+        if app.prefs.check_app_updates {
+            app.check_updates();
+        }
         if app.prefs.onboarded && app.prefs.scan_at_launch {
             app.scan_auto();
         }
@@ -302,6 +349,10 @@ impl App {
 
     pub fn palette(&self) -> theme::Palette {
         theme::Palette::new(self.prefs.light, self.prefs.dark_variant, self.prefs.accent)
+    }
+
+    pub fn uses_aero(&self) -> bool {
+        self.prefs.aero && (self.prefs.light || self.prefs.dark_variant == 0)
     }
 
     pub fn busy(&self, job: &'static str) -> bool {
@@ -364,9 +415,88 @@ impl App {
         inspection.map_or(scan::Api::Unknown, |info| info.api)
     }
 
-    pub fn online_blocked(&self) -> bool {
-        self.game()
-            .is_some_and(|game| game.risk == scan::Risk::Online)
+    pub fn check_updates(&mut self) {
+        self.job("app_update", || Ok(Event::Update(update::check()?)));
+    }
+
+    pub fn request_file_operation(&mut self, operation: FileOperation) {
+        let Some(game) = self.game() else { return };
+        if game.risk == scan::Risk::SinglePlayer && game.anti_cheat().is_none() {
+            self.run_file_operation(operation, stage::Authorization::Standard);
+        } else {
+            self.confirm = Confirmation::default();
+            self.pending_operation = Some(operation);
+        }
+    }
+
+    pub fn approve_file_operation(&mut self) {
+        if let Some(operation) = self.pending_operation.take() {
+            self.run_file_operation(operation, stage::Authorization::RiskAcknowledged);
+        }
+        self.confirm = Confirmation::default();
+    }
+
+    fn run_file_operation(&mut self, operation: FileOperation, approval: stage::Authorization) {
+        let Some((mut game, exe)) = self.game().cloned().zip(self.exe.clone()) else {
+            return;
+        };
+        game.api = self.effective_api(&game);
+        let id = game.id();
+        let data = self.data.clone();
+        match operation {
+            FileOperation::Neural { automatic } => {
+                if self.busy("install") {
+                    return;
+                }
+                let sender = self.sender.clone();
+                let ctx = self.context.clone();
+                let rtx50 = self.rtx50();
+                let method = self.method;
+                let local = (!automatic).then(|| self.payload.take()).flatten();
+                self.install_progress = Some((id.clone(), "Preparing DLSS 5".into()));
+                self.job("install", move || {
+                    let progress = |label: &str| {
+                        let _ = sender.send((
+                            "install",
+                            Ok(Event::InstallProgress(id.clone(), label.into())),
+                        ));
+                        ctx.request_repaint();
+                    };
+                    let status = if automatic {
+                        stage::validate(&game, &exe, approval)?;
+                        let payload =
+                            crate::payload::download(&data, &game, &exe, method, progress)?;
+                        stage::install(&data, &game, &exe, method, payload, rtx50, approval)?
+                    } else {
+                        stage::install(
+                            &data,
+                            &game,
+                            &exe,
+                            method,
+                            local.ok_or("Choose a local package first.")?,
+                            rtx50,
+                            approval,
+                        )?
+                    };
+                    Ok(Event::Stage(id, status))
+                });
+            }
+            FileOperation::Sdk {
+                destination,
+                tag,
+                kind,
+            } => {
+                self.job("swap", move || {
+                    if online::cached(&data, &tag, kind).is_none() {
+                        online::download(&data, &tag, kind)?;
+                    }
+                    Ok(Event::Stage(
+                        id,
+                        stage::swap(&data, &game, &exe, &destination, &tag, kind, approval)?,
+                    ))
+                });
+            }
+        }
     }
 
     pub fn navigate(&mut self, page: Page) {
@@ -376,12 +506,15 @@ impl App {
         self.changes.clear();
         self.payload = None;
         self.confirm = Confirmation::default();
+        self.pending_operation = None;
+        self.transition_at = Instant::now();
     }
 
     pub fn open(&mut self, id: String, tab: GamePage) {
         self.page = Page::Library;
         self.selected = Some(id.clone());
         self.game_page = tab;
+        self.transition_at = Instant::now();
         let Some(game) = self.game() else {
             return;
         };
@@ -401,11 +534,13 @@ impl App {
 
     pub fn select_exe(&mut self, exe: PathBuf) {
         self.exe = Some(exe);
+        self.method_automatic = true;
         self.driver = None;
         self.stage_status = None;
         self.changes.clear();
         self.payload = None;
         self.confirm = Confirmation::default();
+        self.pending_operation = None;
         self.driver_confirm = false;
         self.load_driver();
         self.inspect_files();
@@ -481,7 +616,7 @@ impl App {
         };
         self.job("installation", move || {
             let result = crate::inspect::game(&game, &exe);
-            let risk = if game.risk == scan::Risk::Online {
+            let risk = if game.risk == scan::Risk::Online && game.anti_cheat().is_some() {
                 None
             } else {
                 scan::local_risk(&game.root)
@@ -504,24 +639,31 @@ impl App {
                 let _ = sender.send(("scan", Ok(Event::ScanProgress(games))));
                 context.request_repaint();
             };
-            let games = scan::auto(&mut emit);
+            let (games, roots) = scan::auto(&mut emit);
             emit(games);
             for path in folders {
                 emit(scan::manual_dir(path));
             }
-            Ok(Event::ScanFinished(count))
+            Ok(Event::ScanFinished(count, roots))
         });
     }
 
     pub fn scan_dir(&mut self) {
+        self.directory_error = None;
         self.directory_dialog = true;
     }
 
     pub fn browse_dir(&mut self) {
-        self.job("scan", || {
+        let custom = self.folders.clone();
+        let automatic = self.auto_folders.clone();
+        self.directory_error = None;
+        self.job("scan", move || {
             let Some(folder) = platform::pick(platform::Picker::Folder)? else {
                 return Ok(Event::Cancelled);
             };
+            if scan::already_scanned(&folder, &custom, &automatic) {
+                return Err("That folder is already in your scan list.".into());
+            }
             Ok(Event::Games(scan::manual_dir(folder.clone()), Some(folder)))
         });
     }
@@ -529,14 +671,18 @@ impl App {
     pub fn scan_typed_path(&mut self) {
         let path = PathBuf::from(self.directory_path.trim().trim_matches('"'));
         if !path.is_absolute() || !path.is_dir() {
-            self.message("Enter an existing absolute folder path.", true);
+            self.directory_error = Some("Enter an existing absolute folder path.".into());
             return;
         }
-        if self.job("scan", move || {
+        let custom = self.folders.clone();
+        let automatic = self.auto_folders.clone();
+        self.directory_error = None;
+        self.job("scan", move || {
+            if scan::already_scanned(&path, &custom, &automatic) {
+                return Err("That folder is already in your scan list.".into());
+            }
             Ok(Event::Games(scan::manual_dir(path.clone()), Some(path)))
-        }) {
-            self.directory_dialog = false;
-        }
+        });
     }
 
     pub fn add_exe(&mut self) {
@@ -621,8 +767,14 @@ impl App {
 
     fn drain(&mut self) {
         while let Ok((job, message)) = self.receiver.try_recv() {
-            if !matches!(&message, Ok(Event::ScanProgress(_))) {
+            if !matches!(
+                &message,
+                Ok(Event::ScanProgress(_) | Event::InstallProgress(_, _))
+            ) {
                 self.busy.remove(job);
+                if job == "install" {
+                    self.install_progress = None;
+                }
             }
             match message {
                 Ok(Event::Cancelled) => {}
@@ -631,19 +783,29 @@ impl App {
                     scan::merge(&mut self.games, games);
                     self.dirty = true;
                 }
-                Ok(Event::ScanFinished(count)) => self.message(
-                    format!(
-                        "Scan found {count} installation entries. {} in the library.",
-                        self.games.len()
-                    ),
-                    false,
-                ),
+                Ok(Event::ScanFinished(count, roots)) => {
+                    self.auto_folders = roots;
+                    self.dirty = true;
+                    self.message(
+                        format!(
+                            "Scan found {count} installation entries. {} in the library.",
+                            self.games.len()
+                        ),
+                        false,
+                    );
+                }
+                Ok(Event::Update(update)) => self.app_update = Some(Ok(update)),
+                Ok(Event::InstallProgress(id, progress)) => {
+                    self.install_progress = Some((id, progress))
+                }
                 Ok(Event::Games(games, folder)) => {
                     let count = games.len();
                     if let Some(folder) = folder {
                         self.directory_dialog = false;
                         if !self.folders.contains(&folder) {
                             self.folders.push(folder);
+                            self.directory_path.clear();
+                            self.directory_error = None;
                         }
                     }
                     scan::merge(&mut self.games, games);
@@ -726,7 +888,7 @@ impl App {
                         if let Some(method) =
                             self.game().and_then(|game| result.recommend(game.api))
                         {
-                            if self.payload.is_none() {
+                            if self.method_automatic && self.payload.is_none() {
                                 self.method = method;
                             }
                         }
@@ -797,6 +959,8 @@ impl App {
                         self.gpus.clear();
                     }
                     "risk" => {}
+                    "app_update" => self.app_update = Some(Err(error)),
+                    "scan" if self.directory_dialog => self.directory_error = Some(error),
                     "releases" if self.page != Page::Settings => {}
                     "restore" | "swap" | "install" => {
                         self.message(error, true);
@@ -809,7 +973,7 @@ impl App {
     }
 
     fn save(&mut self) {
-        let stored = serde_json::json!({ "prefs": self.prefs, "games": self.games, "scan_folders": self.folders });
+        let stored = serde_json::json!({ "prefs": self.prefs, "games": self.games, "scan_folders": self.folders, "auto_folders": self.auto_folders });
         if let Err(error) = platform::atomic_write(
             &self.data.join("library-v2.json"),
             stored.to_string().as_bytes(),
@@ -823,7 +987,7 @@ impl App {
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         let p = self.palette().background;
-        if self.backdrop_available && self.prefs.aero {
+        if self.backdrop_available && self.uses_aero() {
             [0.0, 0.0, 0.0, 0.0]
         } else {
             egui::Rgba::from(p).to_array()
@@ -835,7 +999,7 @@ impl eframe::App for App {
         let changed = self.last_prefs.as_ref() != Some(&self.prefs);
         if changed {
             theme::apply(ctx, self.palette(), self.prefs.light);
-            self.backdrop_available = theme::native(frame, self.prefs.light, self.prefs.aero);
+            self.backdrop_available = theme::native(frame, self.prefs.light, self.uses_aero());
             self.last_prefs = Some(self.prefs.clone());
             self.dirty = true;
         }
@@ -960,5 +1124,6 @@ fn migrate(data: &Path) -> Stored {
         prefs,
         games,
         scan_folders,
+        auto_folders: Vec::new(),
     }
 }

@@ -1,5 +1,8 @@
 use crate::{platform, scan::Risk};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static DOWNLOAD_ID: AtomicU64 = AtomicU64::new(0);
 use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -306,15 +309,17 @@ pub enum Dependency {
     RenoDx,
     NeuralModel,
     Dxvk,
+    DgVoodoo,
 }
 
 impl Dependency {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Feeder,
         Self::OptiScaler,
         Self::RenoDx,
         Self::NeuralModel,
         Self::Dxvk,
+        Self::DgVoodoo,
     ];
 
     pub fn label(self) -> &'static str {
@@ -324,6 +329,7 @@ impl Dependency {
             Self::RenoDx => "RenoDX neural add-on",
             Self::NeuralModel => "Neural model archive",
             Self::Dxvk => "DXVK",
+            Self::DgVoodoo => "dgVoodoo2",
         }
     }
 
@@ -333,6 +339,7 @@ impl Dependency {
             Self::OptiScaler => "jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass",
             Self::RenoDx | Self::NeuralModel => "RankFTW/rhi-repo",
             Self::Dxvk => "doitsujin/dxvk",
+            Self::DgVoodoo => "dege-diosg/dgVoodoo2",
         }
     }
 
@@ -345,11 +352,15 @@ impl Dependency {
             Self::Dxvk => {
                 name.starts_with("dxvk-") && name.ends_with(".tar.gz") && !name.contains("native")
             }
+            Self::DgVoodoo => name
+                .strip_prefix("dgVoodoo")
+                .and_then(|name| name.strip_suffix(".zip"))
+                .is_some_and(|name| name.bytes().all(|c| c.is_ascii_digit() || c == b'_')),
         }
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Asset {
     pub name: String,
     pub size: u64,
@@ -413,14 +424,31 @@ impl Asset {
         data.join("cache/dependencies").join(&self.name)
     }
 
+    fn matches_file(&self, path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == self.size)
+            && self.checksum().is_some_and(|expected| {
+                platform::powershell(
+                    "$ErrorActionPreference='Stop'; (Get-FileHash -LiteralPath $env:NGX_PATH_0 -Algorithm SHA256).Hash",
+                    &[path],
+                ).is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim().eq_ignore_ascii_case(expected))
+            })
+    }
+
     pub fn download(&self, data: &Path) -> Result<PathBuf, String> {
-        let expected = self
-            .checksum()
+        self.checksum()
             .ok_or("The upstream SHA-256 digest is missing.")?;
         let target = self.cache_path(data);
         let parent = target.parent().ok_or("Invalid dependency cache.")?;
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        let temporary = parent.join(format!(".{}-{}.tmp", self.name, std::process::id()));
+        if self.matches_file(&target) {
+            return Ok(target);
+        }
+        let temporary = parent.join(format!(
+            ".{}-{}-{}.tmp",
+            self.name,
+            std::process::id(),
+            DOWNLOAD_ID.fetch_add(1, Ordering::Relaxed)
+        ));
         let result = (|| {
             let output = curl(&self.browser_download_url, self.size)?
                 .arg("--output")
@@ -437,14 +465,7 @@ impl Asset {
             {
                 return Err("Archive size differs from the upstream release record.".into());
             }
-            let hash = platform::powershell(
-                "$ErrorActionPreference='Stop'; (Get-FileHash -LiteralPath $env:NGX_PATH_0 -Algorithm SHA256).Hash",
-                &[&temporary]
-            )?;
-            if !String::from_utf8_lossy(&hash.stdout)
-                .trim()
-                .eq_ignore_ascii_case(expected)
-            {
+            if !self.matches_file(&temporary) {
                 return Err("Archive SHA-256 differs from the upstream release record.".into());
             }
             platform::replace(&temporary, &target).map_err(|error| error.to_string())?;

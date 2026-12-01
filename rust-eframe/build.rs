@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=app.manifest");
+    println!("cargo:rerun-if-changed=assets/ngx-inspector.ico");
 
     // Check target OS (not host OS) so PE manifest & VS_VERSION_INFO embed on both
     // native Windows MSVC builds and Linux -> Windows x64 cross-compilations.
@@ -12,6 +13,7 @@ fn main() {
             res.set_windres_path("x86_64-w64-mingw32-windres");
         }
         res.set_manifest_file("app.manifest");
+        res.set_icon("assets/ngx-inspector.ico");
         res.set("ProductName", "ngx-inspector");
         res.set(
             "FileDescription",

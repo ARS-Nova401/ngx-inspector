@@ -16,18 +16,19 @@ Portable mode keeps application state, artwork, DLLs and recovery journals in `p
 
 ## What the app does
 
-- Reads Steam and Epic installation manifests, checks Xbox, Battle.net, GOG, EA and Ubisoft folders, and accepts an executable or directory manually. Choose the correct executable on each game's page. Three library layouts support search, filters, cached Steam artwork and custom artwork.
+- Reads Steam and Epic installation manifests, checks Xbox, Battle.net, GOG, EA and Ubisoft folders, and accepts an executable or directory manually. Choose the correct executable on each game's page. The library has three views, cached Steam artwork and custom artwork. Scan Directories and Settings show the paths checked by launcher discovery and by manual scans, and skip duplicate roots.
 - Reads and saves NVIDIA Driver Settings with NVAPI. Review changes, including imports from NVIDIA Profile Inspector `.nip` files, before applying. Advanced mode exposes additional driver settings and raw DWORD entries. The driver can bind several executables to one profile.
 - Reads NVIDIA `nvidia-smi` telemetry for the selected GPU. The history, metrics and overlay use actual samples. Auto DPI follows native Windows scaling.
 - Checks stable NVIDIA SDK releases manually or weekly while running. The app caches Windows x64 DLLs from the official repository and validates their NVIDIA signatures. Replacing a game component leaves the original in the recovery journal and only changes the selected DLL.
 - Inspects the selected executable and game directory for installed DLSS components, file versions and third-party stacks. The studio recommends a graphics route based on the selected renderer and architecture. Local .nip imports remain available in Profile Inspector.
-- Shows DLSS 5 driver controls and manages unpacked community packages for RenoDX/ReShade, OptiScaler, DLSS5-Feeder and a DXVK/Feeder path with an RTX 50 Series GPU. Settings can download supported upstream archives and verify their published SHA-256 digests. Assemble a package that matches the game and chosen method using the upstream instructions linked in the Studio.
+- DLSS 5 Studio can fetch and assemble the upstream ReShade, RenoDX, NVIDIA and DLSS5-Feeder components for supported local graphics routes on RTX 50 Series. The DirectX 9 route adds dgVoodoo2. Other routes, including Vulkan, DXVK and standalone OptiScaler, still accept a prepared local package. GitHub archives are validated against the published SHA-256 digest and ReShade setup is validated against its publisher certificate. The app extracts the required files without running downloaded installers.
+- Settings checks app releases from the native Windows channel. It verifies that a native release tag points to a commit on the rewrite branch before offering its download page. The Windows installer can start the app at the finish page. First launch opens the setup walkthrough.
 
 ## Compatibility and recovery
 
 NVIDIA profile settings and app-managed game files are different mechanisms. Driver override readback and staged files show configuration status. The game and driver determine whether an effect runs. Use in-game settings for render resolution.
 
-The app blocks managed file changes for identified multiplayer and anti-cheat titles and requires explicit offline authorization for other titles. Available metadata covers only part of the library, so classify any ambiguous installation before modifying it. Close the game before replacing or restoring files.
+The app shows any identified anti-cheat or publisher protection program. Multiplayer and unverified titles require two acknowledgements and a typed confirmation for each game-file operation. Close the game before replacing or restoring files. The app leaves the game's launch options and anti-cheat configuration alone.
 
 Game files are only modified after validation and the recovery plan is recorded. Restore uses recorded hashes and stops if a file was changed outside the app. It reports the journal location for recovery. Existing community mods are left for the user to reconcile before installation.
 

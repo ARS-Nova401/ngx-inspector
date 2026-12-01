@@ -11,7 +11,7 @@ use std::{
     path::{Component as PathComponent, Path, PathBuf},
 };
 
-const MAX_DLL: u64 = 110_000_000;
+const MAX_DLL: u64 = 450_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Method {
@@ -43,9 +43,9 @@ impl Method {
 
     pub fn detail(self) -> &'static str {
         match self {
-            Self::RenoDx => "DirectX 12 games with native DLSS. Prepare a ReShade proxy and the RenoDX neural add-on.",
+            Self::RenoDx => "Uses the game's own DLSS integration with ReShade and the RenoDX neural add-on.",
             Self::OptiScaler => "Use the upstream DLSS-NR build and proxy configured for the game. API support varies by build.",
-            Self::Feeder => "For games without native DLSS. Prepare ReShade, Feeder, a neural consumer and motion-vector shaders.",
+            Self::Feeder => "Adds neural rendering to games without native DLSS using ReShade and the Feeder's built-in motion vectors.",
             Self::DgVoodoo => "DirectX 9 through dgVoodoo2 and D3D11 ReShade. A 32-bit game also needs the x64 Feeder host.",
             Self::Dxvk => "For legacy DirectX titles. Prepare DXVK with the correct architecture and a compatible Vulkan ReShade/Feeder setup.",
         }
@@ -463,10 +463,13 @@ fn matches_record(record: &Record, value: Option<&str>) -> bool {
         || value == record.original_hash.as_deref()
 }
 
-fn validate(game: &Game, exe: &Path, confirmed: bool) -> Result<(), String> {
-    if !confirmed {
-        return Err("Complete both offline confirmations before changing game files.".into());
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Authorization {
+    Standard,
+    RiskAcknowledged,
+}
+
+pub fn validate(game: &Game, exe: &Path, approval: Authorization) -> Result<(), String> {
     let root = game
         .root
         .canonicalize()
@@ -475,12 +478,13 @@ fn validate(game: &Game, exe: &Path, confirmed: bool) -> Result<(), String> {
     if !actual.starts_with(&root) || !game.executables.iter().any(|candidate| candidate == exe) {
         return Err("Choose an executable registered for this game.".into());
     }
-    if game.safety() == Risk::Online
-        || game
-            .steam_id
-            .is_some_and(|id| online::steam_risk(id).is_ok_and(|(risk, _)| risk == Risk::Online))
+    if approval == Authorization::Standard
+        && (game.safety() != Risk::SinglePlayer
+            || game.steam_id.is_some_and(|id| {
+                online::steam_risk(id).is_ok_and(|(risk, _)| risk == Risk::Online)
+            }))
     {
-        return Err("Game file overrides are blocked for multiplayer or anti-cheat titles.".into());
+        return Err("Online or unverified protection was detected. Review this game's warning before changing its files.".into());
     }
     if platform::processes_running(&game.executables)? {
         return Err("Close the game before changing its files.".into());
@@ -508,9 +512,9 @@ pub fn swap(
     destination: &Path,
     tag: &str,
     component: Component,
-    confirmed: bool,
+    approval: Authorization,
 ) -> Result<Status, String> {
-    validate(game, exe, confirmed)?;
+    validate(game, exe, approval)?;
     let source = online::cached(data, tag, component)
         .ok_or("Download this release to the local cache first.")?;
     online::verify_nvidia(&source)?;
@@ -670,8 +674,8 @@ pub fn prepare(source: &Path, exe: &Path, method: Method) -> Result<Payload, Str
             let content =
                 platform::read_bounded(&path, MAX_DLL).map_err(|error| error.to_string())?;
             total += content.len();
-            if total > 350_000_000 {
-                return Err("Package exceeds the 350 MB staging limit.".into());
+            if total > 600_000_000 {
+                return Err("Package exceeds the 600 MB staging limit.".into());
             }
             names.push(key);
             files.insert(relative, content);
@@ -708,19 +712,25 @@ pub fn prepare(source: &Path, exe: &Path, method: Method) -> Result<Payload, Str
     .any(has)
         && names.iter().any(|name| name.ends_with("/dlss5_feed.fx"));
     let model = has("nvngx_dlssnr.dll") || has("host64/nvngx_dlssnr.dll");
+    let architecture = platform::pe_machine(exe)?;
+    let helper = has("host64/dlss5-feed-host64.exe")
+        && has("host64/dxgi.dll")
+        && has("host64/nvngx_dlss.dll")
+        && has("host64/nvngx_dlssnr.dll")
+        && (has("host64/renodx-dlss5.addon64")
+            || (has("host64/winmm.dll") && has("host64/optiscaler.ini")));
     let ready = match method {
         Method::RenoDx => proxy && reno && model,
         Method::OptiScaler => opti && model,
-        Method::Feeder => proxy && feeder && ((model && (opti || reno)) || chicken),
+        Method::Feeder => {
+            proxy
+                && feeder
+                && ((model && (opti || reno))
+                    || chicken
+                    || ((architecture == 0x14c || has("dlss5-feed-helper.addon64")) && helper))
+        }
         Method::DgVoodoo => {
-            let architecture = platform::pe_machine(exe)?;
             let bridge = has("d3d9.dll") && has("dxgi.dll") && has("dgvoodoo.conf");
-            let helper = has("host64/dlss5-feed-host64.exe")
-                && has("host64/dxgi.dll")
-                && has("host64/nvngx_dlss.dll")
-                && has("host64/nvngx_dlssnr.dll")
-                && (has("host64/renodx-dlss5.addon64")
-                    || (has("host64/winmm.dll") && has("host64/optiscaler.ini")));
             for name in [
                 "d3d9.dll",
                 "dxgi.dll",
@@ -771,9 +781,9 @@ pub fn install(
     method: Method,
     payload: Payload,
     rtx50: bool,
-    confirmed: bool,
+    approval: Authorization,
 ) -> Result<Status, String> {
-    validate(game, exe, confirmed)?;
+    validate(game, exe, approval)?;
     if !rtx50 {
         return Err(
             "A detected RTX 50 Series GPU is required for this neural rendering path.".into(),

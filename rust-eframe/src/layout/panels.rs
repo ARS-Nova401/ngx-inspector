@@ -22,6 +22,11 @@ pub(super) fn settings(ui: &mut Ui, app: &mut App, p: Palette) {
             "Game Scanner",
             "Launchers and custom paths",
         ),
+        (
+            Section::Updates,
+            "App Updates",
+            "Native Windows release channel",
+        ),
         (Section::Source, "eframe Source", "Native Rust crate files"),
     ];
     let width = ui.available_width();
@@ -100,43 +105,40 @@ fn settings_content(ui: &mut Ui, app: &mut App, p: Palette) {
         Section::Downloads => downloads(ui, app, p),
         Section::Library => {
             panel(p).show(ui, |ui| {
-                ui.label(RichText::new("Library").size(21.0).strong());
+                ui.set_min_width((ui.available_width() - 34.0).max(200.0));
+                ui.label(RichText::new("Game Scanner").size(23.0).strong());
                 ui.checkbox(
                     &mut app.prefs.scan_at_launch,
                     "Scan installed games when the app opens",
                 );
-                ui.checkbox(&mut app.prefs.advanced, "Advanced inspector by default");
-                if ui
-                    .add_enabled(!app.busy("scan"), egui::Button::new("Add scan directory…"))
-                    .clicked()
-                {
-                    app.scan_dir();
-                }
-                let mut remove = None;
-                for (index, folder) in app.folders.iter().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(folder.display().to_string());
-                        if ui.small_button("Remove from scanning").clicked() {
-                            remove = Some(index);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(!app.busy("scan"), egui::Button::new("Add scan directory…"))
+                        .clicked()
+                    {
+                        app.scan_dir();
+                    }
+                    ui.add_enabled_ui(!app.busy("scan"), |ui| {
+                        if action(ui, "Scan Games", p).clicked() {
+                            app.scan_auto();
                         }
                     });
-                }
-                if let Some(index) = remove {
-                    app.folders.remove(index);
-                    app.dirty = true;
-                }
+                });
+                ui.separator();
+                scan_roots(ui, app, p, true);
             });
-            panel(p).show(ui, |ui| gpu_prefs(ui, app, p));
         }
         Section::Overlays => {
             panel(p).show(ui, |ui| {
                 ui.label(RichText::new("In-app overlays").size(21.0).strong());
                 ui.checkbox(&mut app.prefs.gpu_overlay, "Show live NVIDIA GPU metrics");
                 ui.checkbox(&mut app.prefs.dlss_overlay, "Show verified DLSS override status");
+                ui.checkbox(&mut app.prefs.advanced, "Advanced inspector by default");
                 muted(ui, "Override status reflects driver readback and managed game files. Check the game to confirm rendering.", p);
             });
         }
         Section::Source => source(ui, app, p),
+        Section::Updates => updates(ui, app, p),
     }
     ui.add_space(8.0);
     muted(
@@ -152,9 +154,57 @@ fn settings_content(ui: &mut Ui, app: &mut App, p: Palette) {
         ),
         p,
     );
-    if ui.button("Replay onboarding").clicked() {
-        app.onboarding = 1;
-    }
+}
+
+fn updates(ui: &mut Ui, app: &mut App, p: Palette) {
+    use crate::update::{self, Status};
+    let width = ui.available_width();
+    panel(p).show(ui, |ui| {
+        ui.set_min_width((width - 34.0).max(220.0));
+        ui.label(RichText::new("App Updates").size(23.0).strong());
+        muted(
+            ui,
+            format!("Installed v{}  ·  {}", update::VERSION, update::BRANCH),
+            p,
+        );
+        ui.checkbox(
+            &mut app.prefs.check_app_updates,
+            "Check for app updates on startup",
+        );
+        ui.separator();
+        if app.busy("app_update") {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                muted(ui, "Checking the native Windows release channel…", p);
+            });
+        } else {
+            match &app.app_update {
+                Some(Ok(Status::Available { version, url })) => {
+                    ui.label(
+                        RichText::new(format!("v{version} is available"))
+                            .color(p.accent_text())
+                            .strong(),
+                    );
+                    ui.hyperlink_to("Open release and downloads", url);
+                }
+                Some(Ok(Status::Current)) => {
+                    muted(ui, "You are up to date on the native channel.", p)
+                }
+                Some(Ok(Status::Missing)) => muted(
+                    ui,
+                    "No releases have been published on this channel yet.",
+                    p,
+                ),
+                Some(Err(error)) => {
+                    ui.colored_label(p.warning, format!("Update check failed. {error}"));
+                }
+                None => {}
+            }
+            if action(ui, "Check for Updates", p).clicked() {
+                app.check_updates();
+            }
+        }
+    });
 }
 
 fn appearance(ui: &mut Ui, app: &mut App, p: Palette) {
@@ -172,8 +222,10 @@ fn appearance(ui: &mut Ui, app: &mut App, p: Palette) {
             }
         });
     }
-    ui.checkbox(&mut app.prefs.aero, "Windows Aero backdrop");
-    if app.prefs.aero && !app.backdrop_available {
+    ui.add_enabled_ui(app.prefs.light || app.prefs.dark_variant == 0, |ui| {
+        ui.checkbox(&mut app.prefs.aero, "Windows Aero backdrop");
+    });
+    if app.uses_aero() && !app.backdrop_available {
         muted(
             ui,
             "This version of Windows is using the solid backdrop.",
@@ -841,7 +893,7 @@ pub(super) fn onboarding(ctx: &egui::Context, app: &mut App, p: Palette) {
             1 => {
                 let features = [
                     ("Per-Executable Driver Profiles", "Scan installed games and edit their NVIDIA settings. Import or export local .nip files."),
-                    ("DLSS 5 Studio", "Inspect installed DLLs and community stacks. Choose a method based on the graphics API."),
+                    ("DLSS 5 Studio", "Detect existing installs and download the components for your game's renderer."),
                     ("NVIDIA DLSS Downloads", "Check for new Super Resolution, Frame Generation and Ray Reconstruction releases."),
                     ("Live GPU Monitor", "View GPU clock speeds, temperature, memory and DLSS configuration."),
                 ];

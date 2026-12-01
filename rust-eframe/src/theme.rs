@@ -35,20 +35,33 @@ impl Palette {
         }
         let (bg, nav, surface, field) = match dark_variant {
             1 => (c(15, 17, 20), c(22, 24, 29), c(24, 27, 32), c(30, 33, 40)),
-            2 => (c(6, 8, 11), c(11, 14, 18), c(15, 18, 23), c(21, 24, 31)),
-            _ => (c(15, 21, 31), c(17, 26, 39), c(17, 24, 36), c(17, 25, 43)),
+            2 => (Color32::BLACK, c(5, 6, 7), c(8, 10, 12), c(15, 18, 20)),
+            _ => (c(15, 21, 31), c(17, 24, 36), c(18, 26, 38), c(16, 24, 42)),
         };
         Self {
             background: bg,
             nav,
             surface,
             field,
-            stroke: c(34, 48, 68),
+            stroke: if dark_variant == 2 {
+                c(34, 40, 45)
+            } else {
+                c(36, 49, 68)
+            },
             text: c(236, 243, 250),
             muted: c(148, 167, 191),
             accent,
             warning: c(255, 185, 69),
         }
+    }
+
+    pub fn mix(base: Color32, upper: Color32, amount: f32) -> Color32 {
+        let lerp = |a: u8, b: u8| egui::lerp(f32::from(a)..=f32::from(b), amount).round() as u8;
+        Color32::from_rgb(
+            lerp(base.r(), upper.r()),
+            lerp(base.g(), upper.g()),
+            lerp(base.b(), upper.b()),
+        )
     }
 
     pub fn accent_text(self) -> Color32 {
@@ -90,9 +103,9 @@ pub fn fonts(ctx: &egui::Context) {
 
 pub fn apply(ctx: &egui::Context, palette: Palette, light: bool) {
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = Vec2::new(9.0, 9.0);
-    style.spacing.button_padding = Vec2::new(12.0, 7.0);
-    style.spacing.interact_size.y = 31.0;
+    style.spacing.item_spacing = Vec2::new(10.0, 10.0);
+    style.spacing.button_padding = Vec2::new(13.0, 8.0);
+    style.spacing.interact_size.y = 35.0;
     style
         .text_styles
         .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
@@ -117,6 +130,7 @@ pub fn apply(ctx: &egui::Context, palette: Palette, light: bool) {
     v.panel_fill = palette.background;
     v.window_fill = palette.surface;
     v.window_stroke = Stroke::new(1.0_f32, palette.stroke);
+    v.window_corner_radius = CornerRadius::same(16);
     v.extreme_bg_color = palette.field;
     v.selection.bg_fill = palette.accent.gamma_multiply(0.35);
     v.selection.stroke = Stroke::new(1.0_f32, palette.accent_text());
@@ -158,9 +172,11 @@ pub fn native(frame: &eframe::Frame, light: bool, backdrop: bool) -> bool {
     let hwnd = handle.hwnd.get();
     let dark = u32::from(!light);
     let kind = if backdrop { 2 } else { 1 };
+    let rounded = 2_u32;
     let margins = [if backdrop { -1 } else { 0 }; 4];
     unsafe {
         DwmSetWindowAttribute(hwnd, 20, &dark, 4);
+        DwmSetWindowAttribute(hwnd, 33, &rounded, 4);
         let result = DwmSetWindowAttribute(hwnd, 38, &kind, 4);
         if result >= 0 {
             DwmExtendFrameIntoClientArea(hwnd, &margins);

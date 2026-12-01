@@ -1,8 +1,6 @@
 name: Build & Publish Windows Release (Portable + Installer)
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
@@ -26,13 +24,14 @@ jobs:
         shell: pwsh
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          NATIVE_RELEASE_BRANCH: codex/native-windows-rewrite
         run: |
+          if ($env:GITHUB_REF_TYPE -ne "branch" -or $env:GITHUB_REF_NAME -ne $env:NATIVE_RELEASE_BRANCH) { throw "Run this workflow from the native Windows rewrite branch" }
           $cargo = Get-Content rust-eframe/Cargo.toml -Raw
           if ($cargo -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') { throw 'Cargo package version is missing' }
           $version = $Matches[1]
           if ($env:REQUESTED_VERSION -and $env:REQUESTED_VERSION -ne $version) { throw 'Requested version differs from Cargo.toml' }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Git tag differs from Cargo.toml' }
-          "tag=v$version" >> $env:GITHUB_OUTPUT
+          "tag=native-v$version" >> $env:GITHUB_OUTPUT
       - name: Test native application
         working-directory: rust-eframe
         run: cargo test --locked --release --target x86_64-pc-windows-msvc
@@ -55,7 +54,8 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: ngx-inspector ${{ steps.meta.outputs.tag }}
+          name: ngx-inspector Windows Native ${{ steps.meta.outputs.tag }}
+          make_latest: false
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |

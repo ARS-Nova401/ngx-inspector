@@ -109,8 +109,14 @@ impl Game {
     pub fn id(&self) -> String {
         path_key(&self.root)
     }
+    pub fn anti_cheat(&self) -> Option<&'static str> {
+        named_anti_cheat(&self.risk_source).or_else(|| title_anti_cheat(&self.title, self.steam_id))
+    }
     pub fn safety(&self) -> Risk {
-        if self.risk == Risk::Online || local_risk(&self.root).is_some() {
+        if self.risk == Risk::Online
+            || title_anti_cheat(&self.title, self.steam_id).is_some()
+            || local_risk(&self.root).is_some()
+        {
             Risk::Online
         } else {
             self.risk
@@ -119,9 +125,30 @@ impl Game {
 }
 
 pub fn path_key(path: &Path) -> String {
-    path.to_string_lossy()
-        .trim_start_matches(r"\\?\")
-        .to_lowercase()
+    let path = path.to_string_lossy().replace('/', "\\");
+    let path = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        path.trim_start_matches(r"\\?\").to_owned()
+    };
+    path.trim_end_matches('\\').to_lowercase()
+}
+
+pub fn directory_key(path: &Path) -> String {
+    path.canonicalize()
+        .map_or_else(|_| path_key(path), |p| path_key(&p))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ScanRoot {
+    pub path: PathBuf,
+    pub launcher: Launcher,
+}
+
+pub fn already_scanned(path: &Path, custom: &[PathBuf], launcher: &[ScanRoot]) -> bool {
+    let key = directory_key(path);
+    custom.iter().any(|root| directory_key(root) == key)
+        || launcher.iter().any(|root| directory_key(&root.path) == key)
 }
 
 fn exists_dir(path: &Path) -> bool {
@@ -302,27 +329,68 @@ fn make_game(
     })
 }
 
-fn known_online(title: &str, id: Option<u32>) -> Option<String> {
+fn title_anti_cheat(title: &str, id: Option<u32>) -> Option<&'static str> {
     let title = title.to_ascii_lowercase();
-    let marked = matches!(
-        id,
-        Some(730 | 440 | 570 | 1172470 | 1245620 | 1085660 | 1938090 | 2488620 | 236390)
-    ) || [
-        "fortnite",
-        "valorant",
-        "counter-strike",
-        "overwatch",
-        "destiny 2",
-        "call of duty",
-        "league of legends",
-        "elden ring",
-        "war thunder",
-        "apex legends",
-        "diablo iv",
+    match id {
+        Some(730 | 440 | 570 | 10 | 240) => return Some("Valve Anti-Cheat (VAC)"),
+        Some(1172470 | 1245620) => return Some("Easy Anti-Cheat"),
+        Some(1085660) => return Some("BattlEye"),
+        Some(1938090) => return Some("RICOCHET Anti-Cheat"),
+        Some(2357570) => return Some("Blizzard Defense Matrix"),
+        _ => {}
+    }
+    [
+        ("counter-strike", "Valve Anti-Cheat (VAC)"),
+        ("fortnite", "Easy Anti-Cheat / BattlEye"),
+        ("valorant", "Riot Vanguard"),
+        ("league of legends", "Riot Vanguard"),
+        ("overwatch", "Blizzard Defense Matrix"),
+        ("destiny 2", "BattlEye"),
+        ("call of duty", "RICOCHET Anti-Cheat"),
+        ("elden ring", "Easy Anti-Cheat"),
+        ("apex legends", "Easy Anti-Cheat"),
     ]
-    .iter()
-    .any(|word| title.contains(word));
-    marked.then(|| "Known multiplayer title".into())
+    .into_iter()
+    .find_map(|(name, protection)| title.contains(name).then_some(protection))
+}
+
+fn known_online(title: &str, id: Option<u32>) -> Option<String> {
+    if let Some(protection) = title_anti_cheat(title, id) {
+        return Some(format!("Title match: {protection}"));
+    }
+    let title = title.to_ascii_lowercase();
+    (matches!(id, Some(2488620 | 236390))
+        || ["war thunder", "diablo iv"]
+            .iter()
+            .any(|word| title.contains(word)))
+    .then(|| "Known multiplayer title".into())
+}
+
+fn named_anti_cheat(evidence: &str) -> Option<&'static str> {
+    let evidence = evidence.to_ascii_lowercase();
+    [
+        ("easy anti-cheat / battleye", "Easy Anti-Cheat / BattlEye"),
+        ("easyanticheat", "Easy Anti-Cheat"),
+        ("easy anti-cheat", "Easy Anti-Cheat"),
+        ("battleye", "BattlEye"),
+        ("beservice", "BattlEye"),
+        ("bedaisy", "BattlEye"),
+        ("vgk.sys", "Riot Vanguard"),
+        ("vgc.exe", "Riot Vanguard"),
+        ("riot vanguard", "Riot Vanguard"),
+        ("valve anti-cheat", "Valve Anti-Cheat (VAC)"),
+        ("faceit", "FACEIT Anti-Cheat"),
+        ("eaanticheat", "EA Javelin Anticheat"),
+        ("eaaanticheat", "EA Javelin Anticheat"),
+        ("ea javelin", "EA Javelin Anticheat"),
+        ("xigncode", "XIGNCODE3"),
+        ("gameguard", "nProtect GameGuard"),
+        ("equ8", "EQU8"),
+        ("ricochet", "RICOCHET Anti-Cheat"),
+        ("defense matrix", "Blizzard Defense Matrix"),
+    ]
+    .into_iter()
+    .find_map(|(marker, protection)| evidence.contains(marker).then_some(protection))
 }
 
 pub fn local_risk(root: &Path) -> Option<String> {
@@ -356,8 +424,9 @@ fn risk_markers(root: &Path, max_depth: usize, max_entries: usize) -> Option<Str
             }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if MARKERS.iter().any(|marker| name.contains(marker)) {
+                let label = named_anti_cheat(&name).unwrap_or("Unidentified anti-cheat");
                 return Some(format!(
-                    "Anti-cheat marker: {}",
+                    "Local marker: {label} ({})",
                     entry.file_name().to_string_lossy()
                 ));
             }
@@ -512,7 +581,7 @@ fn read_vdf(path: &Path) -> Option<Vdf> {
     ))
 }
 
-fn steam(roots: &[PathBuf], mut found: impl FnMut(Game)) {
+fn steam(roots: &[PathBuf], mut found: impl FnMut(Game)) -> Vec<ScanRoot> {
     let mut libraries = BTreeMap::new();
     for root in roots {
         libraries.insert(path_key(root), root.clone());
@@ -534,8 +603,16 @@ fn steam(roots: &[PathBuf], mut found: impl FnMut(Game)) {
             }
         }
     }
+    let mut scanned = Vec::new();
     for library in libraries.into_values() {
         let apps = library.join("steamapps");
+        let path = apps.join("common");
+        if exists_dir(&path) {
+            scanned.push(ScanRoot {
+                path,
+                launcher: Launcher::Steam,
+            });
+        }
         for entry in entries(&apps) {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if !name.starts_with("appmanifest_") || !name.ends_with(".acf") {
@@ -573,6 +650,7 @@ fn steam(roots: &[PathBuf], mut found: impl FnMut(Game)) {
             }
         }
     }
+    scanned
 }
 
 fn epic(games: &mut Vec<Game>) {
@@ -621,7 +699,7 @@ fn epic(games: &mut Vec<Game>) {
     }
 }
 
-pub fn auto(mut report: impl FnMut(Vec<Game>)) -> Vec<Game> {
+pub fn auto(mut report: impl FnMut(Vec<Game>)) -> (Vec<Game>, Vec<ScanRoot>) {
     let mut games = Vec::new();
     let settings = platform::powershell(r#"
         [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -655,22 +733,28 @@ pub fn auto(mut report: impl FnMut(Vec<Game>)) -> Vec<Game> {
     }
     let mut batch = Vec::new();
     let mut first = true;
-    steam(&steam_roots, |game| {
+    let mut roots = steam(&steam_roots, |game| {
         batch.push(game);
         if first || batch.len() >= 8 {
             report(std::mem::take(&mut batch));
             first = false;
         }
     });
-    epic(&mut batch);
+    let mut discovered = Vec::new();
+    epic(&mut discovered);
+    roots.extend(discovered.iter().map(|g| ScanRoot {
+        path: g.root.clone(),
+        launcher: g.launcher,
+    }));
+    batch.extend(discovered);
     if !batch.is_empty() {
         report(batch);
     }
 
     for drive in drives {
         let disk = Path::new(drive);
-        scan_children(&mut games, &disk.join("XboxGames"), Launcher::Xbox, true);
         for (folder, launcher) in [
+            ("XboxGames", Launcher::Xbox),
             ("GOG Games", Launcher::Gog),
             ("Games/GOG Games", Launcher::Gog),
             ("Battle.net Games", Launcher::BattleNet),
@@ -685,7 +769,11 @@ pub fn auto(mut report: impl FnMut(Vec<Game>)) -> Vec<Game> {
             ("Program Files/Epic Games", Launcher::Epic),
             ("Epic Games", Launcher::Epic),
         ] {
-            scan_children(&mut games, &disk.join(folder), launcher, false);
+            let path = disk.join(folder);
+            if exists_dir(&path) {
+                scan_children(&mut games, &path, launcher, launcher == Launcher::Xbox);
+                roots.push(ScanRoot { path, launcher });
+            }
         }
         for title in [
             "Diablo IV",
@@ -704,6 +792,10 @@ pub fn auto(mut report: impl FnMut(Vec<Game>)) -> Vec<Game> {
                 if let Some(game) =
                     make_game(location, title.into(), Launcher::BattleNet, None, exe)
                 {
+                    roots.push(ScanRoot {
+                        path: game.root.clone(),
+                        launcher: game.launcher,
+                    });
                     games.push(game);
                 }
             }
@@ -716,10 +808,17 @@ pub fn auto(mut report: impl FnMut(Vec<Game>)) -> Vec<Game> {
         let root = PathBuf::from(root);
         let exe = executables(&root, title);
         if let Some(game) = make_game(root, title.into(), Launcher::Gog, None, exe) {
+            roots.push(ScanRoot {
+                path: game.root.clone(),
+                launcher: game.launcher,
+            });
             games.push(game);
         }
     }
-    games
+    let mut seen = std::collections::BTreeSet::new();
+    roots.retain(|entry| seen.insert(directory_key(&entry.path)));
+    roots.sort_by_cached_key(|entry| path_key(&entry.path));
+    (games, roots)
 }
 
 pub fn merge(games: &mut Vec<Game>, found: Vec<Game>) {
@@ -732,6 +831,7 @@ pub fn merge(games: &mut Vec<Game>, found: Vec<Game>) {
         let id = game.id();
         if let Some(&i) = index.get(&id) {
             let old = &mut games[i];
+            let has_named_protection = game.anti_cheat().is_some();
             if game.steam_id.is_some()
                 || old.launcher == Launcher::Manual
                 || game.launcher == Launcher::Epic
@@ -740,7 +840,9 @@ pub fn merge(games: &mut Vec<Game>, found: Vec<Game>) {
                 old.launcher = game.launcher;
                 old.steam_id = game.steam_id.or(old.steam_id);
             }
-            if game.risk == Risk::Online {
+            if game.risk == Risk::Online
+                && (old.risk != Risk::Online || has_named_protection || old.anti_cheat().is_none())
+            {
                 old.risk = Risk::Online;
                 old.risk_source = game.risk_source;
             }
