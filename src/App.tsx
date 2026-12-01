@@ -26,6 +26,7 @@ import type {
 } from './types/domain';
 import {
   type DesktopInfo,
+  type Dlss5InstallProgressEvent,
   desktopApplyNipProfile,
   desktopApplyWindowAppearance,
   desktopDownloadDlssVersion,
@@ -34,8 +35,11 @@ import {
   desktopGetDefaultScanFolders,
   desktopGetInfo,
   desktopImportNipFile,
+  desktopInspectGameDlss5,
   desktopInstallDlss5ToGame,
+  desktopLaunchGame,
   desktopListCachedItems,
+  desktopListenDlss5Progress,
   desktopLoadPersistedState,
   desktopOpenExternalUrl,
   desktopOpenPathInExplorer,
@@ -219,13 +223,35 @@ export default function App() {
   const [desktopInfo, setDesktopInfo] = useState<DesktopInfo | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [scanStatusNote, setScanStatusNote] = useState<string | null>(null);
+  const [launchStatusNote, setLaunchStatusNote] = useState<string | null>(null);
   const [dlss5StatusMessage, setDlss5StatusMessage] = useState<string | null>(null);
+  const [isInstallingDlss5, setIsInstallingDlss5] = useState(false);
+  const [dlss5InstallProgress, setDlss5InstallProgress] =
+    useState<Dlss5InstallProgressEvent | null>(null);
   const [busyDlssId, setBusyDlssId] = useState<string | null>(null);
   const [busyDepId, setBusyDepId] = useState<string | null>(null);
 
   const weeklyCheckRanRef = useRef(false);
   const diskHydratedRef = useRef(!isDesktop);
   const hardwareSyncedRef = useRef(false);
+
+  // Listen to live 6-step DLSS 5 installation progress events from the Rust Tauri backend
+  useEffect(() => {
+    if (!isDesktop) return;
+    let unlisten: (() => void) | null = null;
+    desktopListenDlss5Progress((evt) => {
+      setDlss5InstallProgress(evt);
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {
+        // Ignore listener setup errors
+      });
+    return () => {
+      unlisten?.();
+    };
+  }, [isDesktop]);
 
   // Desktop Bootstrap: load real disk state, Windows launcher folders, and cached DLLs
   useEffect(() => {
@@ -499,6 +525,52 @@ export default function App() {
     ? state.games.find((g) => g.id === state.selectedGameId) ?? null
     : null;
 
+  const verifyGameDiskState = useCallback(
+    async (game: GameProfile, showToast = false) => {
+      if (!isDesktop) return;
+      try {
+        const inspection = await desktopInspectGameDlss5(
+          game.id,
+          game.installPath,
+          game.executable,
+        );
+        if (!inspection) return;
+        dispatch({
+          type: 'SET_GAME_DLSS5_DISK_STATE',
+          gameId: game.id,
+          installed: inspection.installed && (!game.isMultiplayer || game.dlss5.multiplayerOverrideUnlocked),
+          installedFiles: inspection.presentFiles,
+          originalStateBackedUp: inspection.originalStateBackedUp,
+          exeArchitecture: inspection.exeArchitecture,
+          installStatus: inspection.installStatus,
+          detectedStackLabel: inspection.detectedStackLabel,
+          missingFiles: inspection.missingFiles,
+          inGameHotkeys: inspection.inGameHotkeys,
+          timestamp: formatNow(),
+        });
+        if (showToast) {
+          setDlss5StatusMessage(inspection.summary);
+        }
+      } catch (err) {
+        if (showToast) {
+          setDlss5StatusMessage(
+            err instanceof Error ? err.message : 'Could not inspect game folder on disk.',
+          );
+        }
+      }
+    },
+    [isDesktop],
+  );
+
+  // Automatically inspect the selected game's folder on disk when opened on Windows desktop
+  // so pre-existing DLSS 5 installations or incomplete partial files are detected immediately!
+  const selectedGameId = selectedGame?.id ?? null;
+  useEffect(() => {
+    if (!isDesktop || !selectedGame) return;
+    void verifyGameDiskState(selectedGame, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDesktop, selectedGameId]);
+
   // Real Disk Scanner (Tauri Rust) with clean browser fallback
   const runDiskScan = useCallback(
     async (foldersOverride?: ScanFolderEntry[]) => {
@@ -625,18 +697,47 @@ export default function App() {
           gameId: game.id,
           timestamp: formatNow(),
         });
+        setDlss5StatusMessage(
+          `Verified 6-step DLSS 5 Neural Rendering workflow for ${game.title}. Run the Windows desktop .exe to stage real proxy & neural DLLs on disk.`,
+        );
         return;
       }
 
+      setIsInstallingDlss5(true);
+      setDlss5InstallProgress({
+        gameId: game.id,
+        stepIndex: 1,
+        totalSteps: 6,
+        stepTitle: 'Inspecting Game Executable & Folder',
+        detail: 'Preparing 6-step DLSS 5 deployment...',
+        status: 'running',
+      });
+
       try {
         const res = await desktopInstallDlss5ToGame(game);
+        const cacheInventory = await desktopListCachedItems().catch(() => null);
+        if (cacheInventory) {
+          dispatch({
+            type: 'APPLY_DISK_CACHE_INVENTORY',
+            cachedDlssVersions: cacheInventory.cachedDlssVersions,
+            cachedDependencyIds: cacheInventory.cachedDependencyIds,
+          });
+        }
+
         if (res && res.success) {
+          const insp = res.inspection;
           dispatch({
             type: 'SET_GAME_DLSS5_DISK_STATE',
             gameId: game.id,
             installed: true,
-            installedFiles: res.installedFiles,
-            originalStateBackedUp: true,
+            installedFiles: insp?.presentFiles?.length ? insp.presentFiles : res.installedFiles,
+            originalStateBackedUp:
+              insp?.originalStateBackedUp ?? res.backedUpFiles.length > 0,
+            exeArchitecture: insp?.exeArchitecture,
+            installStatus: insp?.installStatus ?? 'verified',
+            detectedStackLabel: insp?.detectedStackLabel,
+            missingFiles: insp?.missingFiles ?? [],
+            inGameHotkeys: insp?.inGameHotkeys,
             timestamp: formatNow(),
           });
           setDlss5StatusMessage(res.message);
@@ -644,6 +745,36 @@ export default function App() {
       } catch (err) {
         setDlss5StatusMessage(
           err instanceof Error ? err.message : 'Failed to install DLSS 5 files to game folder.',
+        );
+      } finally {
+        setIsInstallingDlss5(false);
+        setDlss5InstallProgress(null);
+      }
+    },
+    [isDesktop],
+  );
+
+  const handleLaunchGame = useCallback(
+    async (game: GameProfile, preferDirectExe = false) => {
+      if (!isDesktop) {
+        const targetDesc =
+          !preferDirectExe && game.launcher === 'Steam' && game.steamAppId
+            ? `steam://rungameid/${game.steamAppId}`
+            : `${game.installPath}\\${game.executable}`;
+        setLaunchStatusNote(
+          `Web preview launch ready for ${game.title} (${targetDesc}) — use the Windows desktop .exe to launch installed games directly.`,
+        );
+        return;
+      }
+
+      try {
+        const res = await desktopLaunchGame(game, preferDirectExe);
+        if (res) {
+          setLaunchStatusNote(res.message);
+        }
+      } catch (err) {
+        setLaunchStatusNote(
+          err instanceof Error ? err.message : `Failed to launch ${game.title}.`,
         );
       }
     },
@@ -845,6 +976,7 @@ export default function App() {
             isDesktop={isDesktop}
             isScanning={isScanning}
             scanStatusNote={scanStatusNote}
+            launchStatusNote={launchStatusNote}
             onSetLayout={(layout) => dispatch({ type: 'SET_LIBRARY_LAYOUT', layout })}
             onSetSearch={(query) => dispatch({ type: 'SET_LIBRARY_SEARCH', query })}
             onSetLauncher={(launcher) =>
@@ -853,8 +985,10 @@ export default function App() {
             onSetApi={(api) => dispatch({ type: 'SET_LIBRARY_API', api })}
             onOpenGame={(gameId, initialTab) => {
               setDlss5StatusMessage(null);
+              setLaunchStatusNote(null);
               dispatch({ type: 'OPEN_GAME_PAGE', gameId, initialTab });
             }}
+            onLaunchGame={(game) => void handleLaunchGame(game, false)}
             onRemoveGame={(gameId) => dispatch({ type: 'REMOVE_GAME', gameId })}
             onOpenScannerSettings={() =>
               dispatch({ type: 'SET_SETTINGS_CATEGORY', category: 'scanner' })
@@ -880,12 +1014,25 @@ export default function App() {
             dependencies={state.dependencies}
             dpi={dpi}
             isDesktop={isDesktop}
+            isInstallingDlss5={isInstallingDlss5}
+            dlss5InstallProgress={dlss5InstallProgress}
             dlss5StatusMessage={dlss5StatusMessage}
-            onBackToLibrary={() => dispatch({ type: 'CLOSE_GAME_PAGE' })}
+            launchStatusNote={launchStatusNote}
+            onBackToLibrary={() => {
+              setLaunchStatusNote(null);
+              dispatch({ type: 'CLOSE_GAME_PAGE' });
+            }}
             onSwitchGame={(gameId) => {
               setDlss5StatusMessage(null);
+              setLaunchStatusNote(null);
               dispatch({ type: 'OPEN_GAME_PAGE', gameId });
             }}
+            onLaunchGame={(preferDirectExe) =>
+              void handleLaunchGame(selectedGame, Boolean(preferDirectExe))
+            }
+            onVerifyDlss5Disk={
+              isDesktop ? () => void verifyGameDiskState(selectedGame, true) : undefined
+            }
             onSetTab={(tab) => dispatch({ type: 'SET_GAME_TAB', tab })}
             onSetViewComplexity={(complexity) =>
               dispatch({ type: 'SET_VIEW_COMPLEXITY', complexity })

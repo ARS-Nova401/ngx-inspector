@@ -5,6 +5,7 @@ import {
   Download,
   FolderOpen,
   ImagePlus,
+  Play,
   RotateCcw,
   Search,
   Upload,
@@ -21,6 +22,7 @@ import type {
   TitleThemeAccent,
   ViewComplexity,
 } from '../types/domain';
+import type { Dlss5InstallProgressEvent } from '../utils/desktopBridge';
 import {
   type ComputedDpiLayout,
   exportGameToNipXml,
@@ -40,9 +42,14 @@ interface GameDetailPageProps {
   dependencies: ModDependencyRecord[];
   dpi: ComputedDpiLayout;
   isDesktop: boolean;
+  isInstallingDlss5?: boolean;
+  dlss5InstallProgress?: Dlss5InstallProgressEvent | null;
   dlss5StatusMessage?: string | null;
+  launchStatusNote?: string | null;
   onBackToLibrary: () => void;
   onSwitchGame: (gameId: string) => void;
+  onLaunchGame: (preferDirectExe?: boolean) => void;
+  onVerifyDlss5Disk?: () => void;
   onSetTab: (tab: GameDetailTab) => void;
   onSetViewComplexity: (mode: ViewComplexity) => void;
   onUpdateDriverSetting: (paramId: string, defaultVal: string, value: string) => void;
@@ -87,9 +94,14 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
   dependencies,
   dpi,
   isDesktop,
+  isInstallingDlss5 = false,
+  dlss5InstallProgress = null,
   dlss5StatusMessage,
+  launchStatusNote,
   onBackToLibrary,
   onSwitchGame,
+  onLaunchGame,
+  onVerifyDlss5Disk,
   onSetTab,
   onSetViewComplexity,
   onUpdateDriverSetting,
@@ -296,43 +308,77 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
         </div>
 
         <div className="lg:col-span-9 space-y-3 min-w-0">
-          <div>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100">
-              {game.title}
-            </h1>
-            <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              <span className="font-mono">{game.executable}</span>
-              <span aria-hidden="true">·</span>
-              <span>{game.launcher}</span>
-              <span aria-hidden="true">·</span>
-              <span>{game.api === 'DX9_10' ? 'Legacy DX9 / DX10' : game.api}</span>
-              <span aria-hidden="true">·</span>
-              <span>{game.hasNativeDlss ? 'Native DLSS Support' : 'No Native DLSS'}</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                {game.isMultiplayer
-                  ? `Online (${game.antiCheatName ?? 'Anti-Cheat'})`
-                  : 'Singleplayer / Offline Safe'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>Updated {game.lastModified}</span>
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100">
+                {game.title}
+              </h1>
+              <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                <span className="font-mono">{game.executable}</span>
+                {game.exeArchitecture && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{game.exeArchitecture === 'x86' ? '32-bit x86' : '64-bit x64'}</span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span>{game.launcher}</span>
+                <span aria-hidden="true">·</span>
+                <span>{game.api === 'DX9_10' ? 'Legacy DX9 / DX10' : game.api}</span>
+                <span aria-hidden="true">·</span>
+                <span>{game.hasNativeDlss ? 'Native DLSS Support' : 'No Native DLSS'}</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {game.isMultiplayer
+                    ? `Online (${game.antiCheatName ?? 'Anti-Cheat'})`
+                    : 'Singleplayer / Offline Safe'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>Updated {game.lastModified}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 mt-1">
+                <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate max-w-2xl">
+                  {game.installPath}
+                </p>
+                {isDesktop && onOpenGameFolder && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenGameFolder(game.installPath)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-lime-700 dark:text-lime-400 hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Open Folder</span>
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 mt-1">
-              <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate max-w-2xl">
-                {game.installPath}
-              </p>
-              {isDesktop && onOpenGameFolder && (
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onLaunchGame(false)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 text-white dark:text-slate-950 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Launch Game</span>
+              </button>
+              {isDesktop && game.launcher === 'Steam' && game.steamAppId && (
                 <button
                   type="button"
-                  onClick={() => onOpenGameFolder(game.installPath)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-lime-700 dark:text-lime-400 hover:underline cursor-pointer shrink-0"
+                  onClick={() => onLaunchGame(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Open Folder</span>
+                  <span>Run .exe</span>
                 </button>
               )}
             </div>
           </div>
+
+          {launchStatusNote && (
+            <p className="text-xs font-medium text-lime-700 dark:text-lime-400">
+              {launchStatusNote}
+            </p>
+          )}
 
           {/* Dedicated Top-Level Category Switcher separating NVIDIA Inspector from DLSS 5 Neural Rendering */}
           <div
@@ -370,7 +416,9 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
                 ? '· Installed & Active'
                 : game.dlss5.installed
                   ? '· Installed (Paused)'
-                  : ''}
+                  : game.dlss5.installStatus === 'incomplete'
+                    ? '· Repair Needed'
+                    : ''}
             </button>
 
             <button
@@ -721,9 +769,14 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
             dlssCatalog={dlssCatalog}
             dependencies={dependencies}
             controlHeightPx={dpi.controlHeightPx}
+            isDesktop={isDesktop}
+            isInstalling={isInstallingDlss5}
+            installProgress={dlss5InstallProgress}
             onUpdateDlss5={onUpdateDlss5}
             onInstallDlss5={onInstallDlss5}
             onUninstallDlss5={onUninstallDlss5}
+            onVerifyDiskStatus={onVerifyDlss5Disk}
+            onLaunchGame={onLaunchGame}
             onUpdateGameDlssVersionsOnly={onUpdateGameDlssVersionsOnly}
             onApplyGpuOptimal={onApplyGpuOptimalDlss5}
             onSetGpuPresetOptional={onSetGpuPresetOptional}

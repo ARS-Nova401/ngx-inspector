@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopInfo {
@@ -43,8 +47,12 @@ pub struct GameDlss5Payload {
     pub multiplayer_override_unlocked: bool,
     pub installed_files: Vec<String>,
     pub original_state_backed_up: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored_to_original_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_stack_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +64,8 @@ pub struct ScannedGameProfile {
     pub launcher: String,
     pub install_path: String,
     pub api: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_architecture: Option<String>,
     pub has_native_dlss: bool,
     pub is_multiplayer: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,10 +150,48 @@ pub struct NipFileImportResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Dlss5DiskInspection {
+    /// "verified" | "external_detected" | "incomplete" | "not_installed"
+    pub install_status: String,
+    pub installed: bool,
+    /// "x64" | "x86"
+    pub exe_architecture: String,
+    /// "DX12" | "DX11" | "Vulkan" | "DX9_10"
+    pub detected_api: String,
+    pub proxy_dll_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer_dll_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_stack_label: Option<String>,
+    pub present_files: Vec<String>,
+    pub missing_files: Vec<String>,
+    pub original_state_backed_up: bool,
+    pub in_game_hotkeys: Vec<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dlss5InstallProgressEvent {
+    pub game_id: String,
+    pub step_index: usize,
+    pub total_steps: usize,
+    pub step_title: String,
+    pub detail: String,
+    /// "running" | "done" | "error"
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InstallDlss5Request {
     pub game_id: String,
     pub game_title: String,
     pub install_path: String,
+    #[serde(default)]
+    pub executable: String,
+    #[serde(default)]
+    pub api: String,
     pub override_stack: String,
     pub selected_dlss_sr_version: String,
     pub selected_dlss_neural_version: String,
@@ -151,6 +199,8 @@ pub struct InstallDlss5Request {
     pub neural_model_scale: u32,
     pub nexus222_fg_mode: String,
     pub nexus222_perf_profile: String,
+    #[serde(default = "default_true")]
+    pub auto_download_missing: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,6 +210,30 @@ pub struct Dlss5OperationResult {
     pub installed_files: Vec<String>,
     pub backed_up_files: Vec<String>,
     pub backup_dir: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<Dlss5DiskInspection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchGameRequest {
+    pub title: String,
+    pub install_path: String,
+    pub executable: String,
+    pub launcher: String,
+    #[serde(default)]
+    pub steam_app_id: Option<String>,
+    #[serde(default)]
+    pub prefer_direct_exe: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchGameResult {
+    pub success: bool,
+    pub method: String,
+    pub target: String,
     pub message: String,
 }
 

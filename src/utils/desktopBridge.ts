@@ -1,7 +1,10 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AeroEffectLevel,
+  Dlss5InstallStatus,
   Dlss5StackId,
+  ExeArchitecture,
   GameProfile,
   GraphicsApi,
   LauncherName,
@@ -70,11 +73,43 @@ export interface NipFileImportResult {
   content: string;
 }
 
+export interface Dlss5DiskInspection {
+  installStatus: Dlss5InstallStatus;
+  installed: boolean;
+  exeArchitecture: ExeArchitecture;
+  detectedApi: GraphicsApi;
+  proxyDllName: string;
+  consumerDllName?: string;
+  detectedStackLabel?: string;
+  presentFiles: string[];
+  missingFiles: string[];
+  originalStateBackedUp: boolean;
+  inGameHotkeys: string[];
+  summary: string;
+}
+
+export interface Dlss5InstallProgressEvent {
+  gameId: string;
+  stepIndex: number;
+  totalSteps: number;
+  stepTitle: string;
+  detail: string;
+  status: 'running' | 'done' | 'error';
+}
+
 export interface Dlss5OperationResult {
   success: boolean;
   installedFiles: string[];
   backedUpFiles: string[];
   backupDir: string;
+  message: string;
+  inspection?: Dlss5DiskInspection;
+}
+
+export interface LaunchGameResult {
+  success: boolean;
+  method: string;
+  target: string;
   message: string;
 }
 
@@ -91,6 +126,7 @@ interface RawScannedGame {
   launcher: string;
   installPath: string;
   api: string;
+  exeArchitecture?: string;
   hasNativeDlss: boolean;
   isMultiplayer: boolean;
   antiCheatName?: string;
@@ -116,6 +152,8 @@ interface RawScannedGame {
     installedFiles: string[];
     originalStateBackedUp: boolean;
     restoredToOriginalAt?: string;
+    installStatus?: string;
+    detectedStackLabel?: string;
   };
 }
 
@@ -162,6 +200,18 @@ function normalizeApi(raw: string): GraphicsApi {
   return 'DX11';
 }
 
+function normalizeInstallStatus(raw?: string): Dlss5InstallStatus | undefined {
+  if (
+    raw === 'verified' ||
+    raw === 'external_detected' ||
+    raw === 'incomplete' ||
+    raw === 'not_installed'
+  ) {
+    return raw;
+  }
+  return undefined;
+}
+
 function normalizeScannedGame(raw: RawScannedGame): GameProfile {
   return {
     id: raw.id,
@@ -174,6 +224,7 @@ function normalizeScannedGame(raw: RawScannedGame): GameProfile {
     artworkPalette: pickDeterministicPalette(raw.title + raw.executable),
     titleAccent: 'default',
     api: normalizeApi(raw.api),
+    exeArchitecture: raw.exeArchitecture === 'x86' ? 'x86' : 'x64',
     hasNativeDlss: raw.hasNativeDlss,
     isMultiplayer: raw.isMultiplayer,
     antiCheatName: raw.antiCheatName,
@@ -205,6 +256,8 @@ function normalizeScannedGame(raw: RawScannedGame): GameProfile {
         : [],
       originalStateBackedUp: Boolean(raw.dlss5.originalStateBackedUp),
       restoredToOriginalAt: raw.dlss5.restoredToOriginalAt,
+      installStatus: normalizeInstallStatus(raw.dlss5.installStatus),
+      detectedStackLabel: raw.dlss5.detectedStackLabel,
     },
     lastModified: raw.lastModified,
   };
@@ -356,6 +409,8 @@ export async function desktopInstallDlss5ToGame(
       gameId: game.id,
       gameTitle: game.title,
       installPath: game.installPath,
+      executable: game.executable,
+      api: game.api,
       overrideStack: game.dlss5.overrideStack,
       selectedDlssSrVersion: game.dlss5.selectedDlssSrVersion,
       selectedDlssNeuralVersion: game.dlss5.selectedDlssNeuralVersion,
@@ -363,7 +418,66 @@ export async function desktopInstallDlss5ToGame(
       neuralModelScale: game.dlss5.neuralModelScale,
       nexus222FgMode: game.dlss5.nexus222FgMode,
       nexus222PerfProfile: game.dlss5.nexus222PerfProfile,
+      autoDownloadMissing: true,
     },
+  });
+}
+
+export async function desktopInspectGameDlss5(
+  gameId: string,
+  installPath: string,
+  executable: string,
+): Promise<Dlss5DiskInspection | null> {
+  if (!isDesktopRuntime()) return null;
+  const raw = await invoke<{
+    installStatus: string;
+    installed: boolean;
+    exeArchitecture: string;
+    detectedApi: string;
+    proxyDllName: string;
+    consumerDllName?: string;
+    detectedStackLabel?: string;
+    presentFiles: string[];
+    missingFiles: string[];
+    originalStateBackedUp: boolean;
+    inGameHotkeys: string[];
+    summary: string;
+  }>('inspect_game_dlss5_status', {
+    gameId,
+    installPath,
+    executable,
+  });
+  return {
+    ...raw,
+    installStatus: normalizeInstallStatus(raw.installStatus) ?? 'not_installed',
+    exeArchitecture: raw.exeArchitecture === 'x86' ? 'x86' : 'x64',
+    detectedApi: normalizeApi(raw.detectedApi),
+  };
+}
+
+export async function desktopLaunchGame(
+  game: GameProfile,
+  preferDirectExe = false,
+): Promise<LaunchGameResult | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<LaunchGameResult>('launch_game', {
+    req: {
+      title: game.title,
+      installPath: game.installPath,
+      executable: game.executable,
+      launcher: game.launcher,
+      steamAppId: game.steamAppId ?? null,
+      preferDirectExe,
+    },
+  });
+}
+
+export async function desktopListenDlss5Progress(
+  handler: (evt: Dlss5InstallProgressEvent) => void,
+): Promise<UnlistenFn | null> {
+  if (!isDesktopRuntime()) return null;
+  return listen<Dlss5InstallProgressEvent>('dlss5-install-progress', (event) => {
+    handler(event.payload);
   });
 }
 

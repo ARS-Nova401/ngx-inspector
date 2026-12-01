@@ -8,12 +8,13 @@ mod telemetry;
 mod window;
 
 use models::{
-    ApplyNipResult, CachedDiskInventory, DesktopInfo, Dlss5OperationResult, DownloadAssetResult,
-    GithubDlssReleaseItem, InstallDlss5Request, LiveGpuTelemetry, NipFileImportResult,
-    ScanFolderInput, ScanGamesResult, ScannedGameProfile,
+    ApplyNipResult, CachedDiskInventory, DesktopInfo, Dlss5DiskInspection, Dlss5OperationResult,
+    DownloadAssetResult, GithubDlssReleaseItem, InstallDlss5Request, LaunchGameRequest,
+    LaunchGameResult, LiveGpuTelemetry, NipFileImportResult, ScanFolderInput, ScanGamesResult,
+    ScannedGameProfile,
 };
 use storage::AppPaths;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 async fn run_blocking<T, F>(work: F) -> Result<T, String>
 where
@@ -142,12 +143,35 @@ async fn import_nip_file() -> Result<Option<NipFileImportResult>, String> {
 }
 
 #[tauri::command]
-async fn install_dlss5_to_game(req: InstallDlss5Request) -> Result<Dlss5OperationResult, String> {
+async fn install_dlss5_to_game(
+    app: tauri::AppHandle,
+    req: InstallDlss5Request,
+) -> Result<Dlss5OperationResult, String> {
     run_blocking(move || {
         let paths = AppPaths::resolve();
-        dlss5::install_dlss5_to_game_dir(&paths, &req)
+        dlss5::install_dlss5_to_game_dir_with_progress(&paths, &req, move |evt| {
+            let _ = app.emit("dlss5-install-progress", evt);
+        })
     })
     .await?
+}
+
+#[tauri::command]
+async fn inspect_game_dlss5_status(
+    game_id: String,
+    install_path: String,
+    executable: String,
+) -> Result<Dlss5DiskInspection, String> {
+    run_blocking(move || {
+        let paths = AppPaths::resolve();
+        dlss5::inspect_game_dlss5_on_disk(&paths, &game_id, &install_path, &executable)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn launch_game(req: LaunchGameRequest) -> Result<LaunchGameResult, String> {
+    run_blocking(move || storage::launch_installed_game(&req)).await?
 }
 
 #[tauri::command]
@@ -203,6 +227,8 @@ pub fn run() {
             export_nip_file,
             import_nip_file,
             install_dlss5_to_game,
+            inspect_game_dlss5_status,
+            launch_game,
             uninstall_dlss5_from_game,
             apply_window_appearance,
         ])

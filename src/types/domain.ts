@@ -113,6 +113,14 @@ export type Nexus222FgMode =
   | 'blackwell_mfg_3x'
   | 'blackwell_mfg_4x';
 
+export type ExeArchitecture = 'x64' | 'x86';
+
+export type Dlss5InstallStatus =
+  | 'verified'
+  | 'external_detected'
+  | 'incomplete'
+  | 'not_installed';
+
 export interface GameDlss5Settings {
   enabled: boolean;
   installed: boolean;
@@ -129,6 +137,10 @@ export interface GameDlss5Settings {
   installedFiles: string[];
   originalStateBackedUp: boolean;
   restoredToOriginalAt?: string;
+  installStatus?: Dlss5InstallStatus;
+  detectedStackLabel?: string;
+  missingFiles?: string[];
+  inGameHotkeys?: string[];
 }
 
 export type InspectorCategory =
@@ -172,6 +184,7 @@ export interface GameProfile {
   artworkPalette: [string, string, string];
   titleAccent: TitleThemeAccent;
   api: GraphicsApi;
+  exeArchitecture?: ExeArchitecture;
   hasNativeDlss: boolean;
   isMultiplayer: boolean;
   antiCheatName?: string;

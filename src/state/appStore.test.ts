@@ -415,3 +415,117 @@ test('Windows .exe deliverables, PE manifest Common-Controls v6, npm peer compat
   );
 });
 
+test('APPLY_DISK_CACHE_INVENTORY accurately marks missing dependencies false, and real disk DLSS 5 verification is preserved across setting edits and re-scans', () => {
+  let state = createInitialAppState();
+  // Fresh Windows PC with empty cache: all dependencies and DLSS versions must flip to false
+  state = appReducer(state, {
+    type: 'APPLY_DISK_CACHE_INVENTORY',
+    cachedDlssVersions: [],
+    cachedDependencyIds: [],
+  });
+  assert.equal(
+    state.dependencies.every((d) => d.installed === false),
+    true,
+    'Empty disk cache must mark all dependencies not installed rather than retaining synthetic true flags',
+  );
+  assert.equal(
+    state.dlssCatalog.every((v) => v.cachedLocally === false),
+    true,
+    'Empty disk cache must mark all DLSS versions uncached',
+  );
+
+  // Add a 32-bit DX11 game (like BioShock 2 Remastered) with an incomplete v0.4.0 install first
+  const bioshockIncomplete = {
+    id: 'game_bioshock_2_remastered_bioshock2hd_exe',
+    title: 'BioShock 2 Remastered',
+    executable: 'Bioshock2HD.exe',
+    installPath: 'F:\\SteamLibrary\\steamapps\\common\\BioShock 2 Remastered\\Build\\Final',
+    launcher: 'Steam' as const,
+    steamAppId: '409720',
+    artworkPalette: ['#132238', '#1e3a5f', '#65a30d'] as [string, string, string],
+    titleAccent: 'default' as const,
+    api: 'DX11' as const,
+    exeArchitecture: 'x86' as const,
+    hasNativeDlss: false,
+    isMultiplayer: false,
+    genre: 'Steam Title',
+    driverOverrides: {},
+    dlss5: {
+      enabled: false,
+      installed: false,
+      selectedDlssSrVersion: '310.9.1.0',
+      selectedDlssFgVersion: '0.110.222',
+      selectedDlssNeuralVersion: '5.1.0.2',
+      overrideStack: 'optiscaler_dx12_bridge' as const,
+      upscalerMode: 'DLSS Quality' as const,
+      neuralModelScale: 85 as const,
+      nexus222FgMode: 'off' as const,
+      nexus222PerfProfile: 'Balanced Pacing' as const,
+      disableInGameMsaaConfirmed: false,
+      multiplayerOverrideUnlocked: false,
+      installedFiles: ['.ngx-inspector-manifest.json'],
+      originalStateBackedUp: false,
+      installStatus: 'incomplete' as const,
+      missingFiles: ['dxgi.dll (x86 ReShade proxy)', 'dlss5-feed.addon32', 'host64/nvngx_dlssnr.dll'],
+    },
+    lastModified: '2026-12-01 23:00',
+  };
+
+  state = appReducer(state, { type: 'ADD_SINGLE_GAME', game: bioshockIncomplete });
+  assert.equal(state.games[0].dlss5.installed, false);
+  assert.equal(state.games[0].dlss5.installStatus, 'incomplete');
+
+  // Simulate successful 6-step desktop installation with real 32-bit + host64 verified files
+  const realVerifiedFiles = [
+    'dxgi.dll (ReShade 32-bit Hook)',
+    'dlss5-feed.addon32',
+    'reshade-shaders/Shaders/DLSS5_Feed.fx',
+    'host64/dlss5-feed-host64.exe',
+    'host64/nvngx_dlssnr.dll (v5.1.0.2)',
+    'ReShadePreset.ini',
+  ];
+  state = appReducer(state, {
+    type: 'SET_GAME_DLSS5_DISK_STATE',
+    gameId: bioshockIncomplete.id,
+    installed: true,
+    installedFiles: realVerifiedFiles,
+    originalStateBackedUp: true,
+    exeArchitecture: 'x86',
+    installStatus: 'verified',
+    detectedStackLabel: '32-bit DLSS5-Feeder + 64-bit Neural Host',
+    missingFiles: [],
+    inGameHotkeys: ['Alt + C — Open DLSS 5 Feeder Live Menu'],
+    timestamp: '2026-12-01 23:02',
+  });
+
+  // Changing neural scale must NOT overwrite realVerifiedFiles with synthetic 64-bit manifest strings
+  state = appReducer(state, {
+    type: 'UPDATE_GAME_DLSS5',
+    gameId: bioshockIncomplete.id,
+    patch: { neuralModelScale: 75 },
+    timestamp: '2026-12-01 23:03',
+  });
+  assert.deepEqual(state.games[0].dlss5.installedFiles, realVerifiedFiles);
+
+  // Re-scanning when an external DLSS 5 install appears on disk updates existing game entries
+  const rescannedExternal = {
+    ...bioshockIncomplete,
+    dlss5: {
+      ...bioshockIncomplete.dlss5,
+      enabled: true,
+      installed: true,
+      installedFiles: ['dxgi.dll', 'dlss5-feed.addon32', 'host64/nvngx_dlssnr.dll'],
+      installStatus: 'external_detected' as const,
+      detectedStackLabel: 'External 32-bit DLSS5-Feeder + 64-bit Host',
+    },
+  };
+  state = appReducer(state, {
+    type: 'MERGE_SCANNED_GAMES',
+    scannedGames: [rescannedExternal],
+    folderCounts: {},
+    timestamp: '2026-12-01 23:05',
+  });
+  assert.equal(state.games[0].dlss5.installStatus, 'external_detected');
+  assert.equal(state.games[0].dlss5.neuralModelScale, 75, 'User custom scale preserved across scan');
+});
+

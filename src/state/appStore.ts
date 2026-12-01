@@ -11,9 +11,11 @@ import type {
   AeroEffectLevel,
   DarkThemeVariant,
   DependencyId,
+  Dlss5InstallStatus,
   DlssVersionRecord,
   DpiMode,
   DistributionMode,
+  ExeArchitecture,
   GameDetailTab,
   GameDlss5Settings,
   GameProfile,
@@ -188,6 +190,11 @@ export type AppAction =
       installedFiles: string[];
       originalStateBackedUp: boolean;
       restoredToOriginalAt?: string;
+      exeArchitecture?: ExeArchitecture;
+      installStatus?: Dlss5InstallStatus;
+      detectedStackLabel?: string;
+      missingFiles?: string[];
+      inGameHotkeys?: string[];
       timestamp: string;
     };
 
@@ -393,7 +400,10 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             nextDlss5.enabled = false;
             nextDlss5.installed = false;
           }
-          if (nextDlss5.installed) {
+          const hasRealDiskVerification =
+            nextDlss5.installStatus === 'verified' ||
+            nextDlss5.installStatus === 'external_detected';
+          if (nextDlss5.installed && !hasRealDiskVerification && !action.patch.installedFiles) {
             nextDlss5.installedFiles = buildInstalledFilesManifest(
               nextDlss5.overrideStack,
               nextDlss5.selectedDlssSrVersion,
@@ -439,6 +449,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
               installedFiles: files,
               originalStateBackedUp: g.hasNativeDlss,
               restoredToOriginalAt: undefined,
+              installStatus: 'verified',
+              missingFiles: [],
+              inGameHotkeys: [
+                'Alt + C — Open DLSS 5 Live Tuning Menu',
+                'Home — Open ReShade Overlay & Depth Buffer View',
+                'Insert — Open OptiScaler Upscaler & Neural Menu',
+              ],
             },
             lastModified: action.timestamp,
           };
@@ -454,7 +471,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           return {
             ...g,
             driverOverrides: action.resetDriverDrs ? {} : g.driverOverrides,
-            dlss5: uninstallAndRestoreOriginalDlss5(g.dlss5, action.timestamp),
+            dlss5: {
+              ...uninstallAndRestoreOriginalDlss5(g.dlss5, action.timestamp),
+              installStatus: 'not_installed',
+              detectedStackLabel: undefined,
+              missingFiles: [],
+              inGameHotkeys: [],
+            },
             lastModified: action.timestamp,
           };
         }),
@@ -684,18 +707,43 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
 
     case 'MERGE_SCANNED_GAMES': {
-      // Preserve existing user DRS overrides, custom artwork, and DLSS 5 settings for already-known games
-      const existingByPath = new Map(
-        state.games.map((g) => [`${g.installPath.toLowerCase()}::${g.executable.toLowerCase()}`, g]),
+      // Preserve existing user DRS overrides, custom artwork, and DLSS 5 preferences for already-known games,
+      // while refreshing real on-disk PE architecture and DLSS 5 verification state!
+      const scannedByKey = new Map(
+        action.scannedGames.map((g) => [
+          `${g.installPath.toLowerCase()}::${g.executable.toLowerCase()}`,
+          g,
+        ]),
       );
-      const nextGames: GameProfile[] = [...state.games];
-      let addedCount = 0;
+      const seenKeys = new Set<string>();
+      const nextGames: GameProfile[] = state.games.map((existing) => {
+        const key = `${existing.installPath.toLowerCase()}::${existing.executable.toLowerCase()}`;
+        seenKeys.add(key);
+        const fresh = scannedByKey.get(key);
+        if (!fresh) return existing;
+        const nextInstalled = fresh.dlss5.installed;
+        return {
+          ...existing,
+          exeArchitecture: fresh.exeArchitecture ?? existing.exeArchitecture,
+          steamAppId: existing.steamAppId ?? fresh.steamAppId,
+          dlss5: {
+            ...existing.dlss5,
+            installed: nextInstalled,
+            enabled: nextInstalled ? existing.dlss5.enabled || true : false,
+            installedFiles: fresh.dlss5.installedFiles,
+            originalStateBackedUp: fresh.dlss5.originalStateBackedUp,
+            installStatus: fresh.dlss5.installStatus,
+            detectedStackLabel: fresh.dlss5.detectedStackLabel,
+          },
+        };
+      });
 
+      let addedCount = 0;
       for (const candidate of action.scannedGames) {
         const key = `${candidate.installPath.toLowerCase()}::${candidate.executable.toLowerCase()}`;
-        if (!existingByPath.has(key)) {
+        if (!seenKeys.has(key)) {
           nextGames.push({ ...candidate, lastModified: action.timestamp });
-          existingByPath.set(key, candidate);
+          seenKeys.add(key);
           addedCount += 1;
         }
       }
@@ -766,11 +814,12 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           const match =
             dlssSet.has(item.id.toLowerCase()) ||
             dlssSet.has(item.version.replace(/\./g, '_').toLowerCase());
-          return match ? { ...item, cachedLocally: true } : item;
+          return { ...item, cachedLocally: match };
         }),
-        dependencies: state.dependencies.map((dep) =>
-          depSet.has(dep.id.toLowerCase()) ? { ...dep, installed: true } : dep,
-        ),
+        dependencies: state.dependencies.map((dep) => ({
+          ...dep,
+          installed: depSet.has(dep.id.toLowerCase()),
+        })),
       };
     }
 
@@ -781,6 +830,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           g.id === action.gameId
             ? {
                 ...g,
+                exeArchitecture: action.exeArchitecture ?? g.exeArchitecture,
                 dlss5: {
                   ...g.dlss5,
                   installed: action.installed,
@@ -788,6 +838,12 @@ export function appReducer(state: AppState, action: AppAction): AppState {
                   installedFiles: action.installedFiles,
                   originalStateBackedUp: action.originalStateBackedUp,
                   restoredToOriginalAt: action.restoredToOriginalAt,
+                  installStatus:
+                    action.installStatus ??
+                    (action.installed ? 'verified' : 'not_installed'),
+                  detectedStackLabel: action.detectedStackLabel,
+                  missingFiles: action.missingFiles ?? [],
+                  inGameHotkeys: action.inGameHotkeys ?? g.dlss5.inGameHotkeys,
                 },
                 lastModified: action.timestamp,
               }

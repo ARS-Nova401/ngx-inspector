@@ -1,4 +1,4 @@
-use crate::models::{CachedDiskInventory, DesktopInfo};
+use crate::models::{CachedDiskInventory, DesktopInfo, LaunchGameRequest, LaunchGameResult};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,8 +38,6 @@ impl AppPaths {
         let sibling_portable_dir = exe_dir.join("portable_data");
         let sibling_portable_flag = exe_dir.join("portable.flag");
 
-        // Portable mode triggers automatically if running the portable binary name,
-        // if portable.flag or portable_data/ sits beside the exe, or outside %LOCALAPPDATA%\Programs.
         let in_installed_programs = exe_dir
             .to_string_lossy()
             .to_lowercase()
@@ -109,12 +107,14 @@ impl AppPaths {
         }
     }
 
+    /// Strict disk cache verification: an item is only reported cached if its actual
+    /// usable Windows .dll / .addon64 / .fx runtime exists on disk.
     pub fn inventory_cached_items(&self) -> CachedDiskInventory {
         let mut cached_dlss_versions = Vec::new();
         if let Ok(entries) = fs::read_dir(&self.dlss_cache_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_dir() && dir_has_files(&path) {
+                if path.is_dir() && dir_has_any_extension(&path, &[".dll"], 3) {
                     if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
                         cached_dlss_versions.push(name.to_string());
                     }
@@ -126,10 +126,14 @@ impl AppPaths {
         if let Ok(entries) = fs::read_dir(&self.deps_cache_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_dir() && dir_has_files(&path) {
-                    if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-                        cached_dependency_ids.push(name.to_string());
-                    }
+                if !path.is_dir() {
+                    continue;
+                }
+                let Some(dep_id) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if is_dependency_dir_ready(dep_id, &path) {
+                    cached_dependency_ids.push(dep_id.to_string());
                 }
             }
         }
@@ -139,6 +143,28 @@ impl AppPaths {
             cached_dependency_ids,
             has_nvidia_inspector: self.nvidia_inspector_exe_path().is_some(),
         }
+    }
+}
+
+pub fn is_dependency_dir_ready(dep_id: &str, dir: &Path) -> bool {
+    match dep_id {
+        "nvidia_dlss_sdk" => find_file_named_recursive(dir, "nvngx_dlss.dll", 3).is_some(),
+        "reshade_addon" => find_file_named_recursive(dir, "reshade64.dll", 3).is_some(),
+        "optiscaler" => {
+            find_file_named_recursive(dir, "optiscaler.dll", 3).is_some()
+                || find_file_named_recursive(dir, "nvngx.dll", 3).is_some()
+        }
+        "dlss5_feeder" => {
+            find_file_named_recursive(dir, "dlss5-feed.addon64", 3).is_some()
+                || find_file_named_recursive(dir, "dlss5-feeder.addon64", 3).is_some()
+        }
+        "renodx" => {
+            find_file_named_recursive(dir, "renodx-dlss5.addon64", 3).is_some()
+                || find_file_named_recursive(dir, "renodx.addon64", 3).is_some()
+        }
+        "lumenite_fx" => dir_has_any_extension(dir, &[".fx"], 4),
+        "dgvoodoo2" => find_file_named_recursive(dir, "d3d9.dll", 4).is_some(),
+        _ => dir_has_any_extension(dir, &[".dll", ".addon64", ".fx", ".exe"], 3),
     }
 }
 
@@ -206,7 +232,71 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
     }
 }
 
-pub fn find_file_named_recursive(dir: &Path, target_lower: &str, max_depth: usize) -> Option<PathBuf> {
+/// Launches an installed game directly from ngx-inspector.
+pub fn launch_installed_game(req: &LaunchGameRequest) -> Result<LaunchGameResult, String> {
+    let game_dir = PathBuf::from(req.install_path.trim());
+    let exe_name = req.executable.trim();
+    let exe_path = game_dir.join(exe_name);
+
+    let valid_steam_id = req
+        .steam_app_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()));
+
+    if !req.prefer_direct_exe
+        && req.launcher.eq_ignore_ascii_case("Steam")
+        && valid_steam_id.is_some()
+    {
+        let app_id = valid_steam_id.unwrap();
+        let steam_uri = format!("steam://rungameid/{app_id}");
+
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("explorer.exe");
+            cmd.arg(&steam_uri).creation_flags(CREATE_NO_WINDOW);
+            cmd.spawn()
+                .map_err(|e| format!("Failed launching {} via Steam: {e}", req.title))?;
+        }
+
+        #[cfg(not(windows))]
+        {
+            let _ = Command::new("xdg-open").arg(&steam_uri).spawn();
+        }
+
+        return Ok(LaunchGameResult {
+            success: true,
+            method: "steam_protocol".to_string(),
+            target: steam_uri.clone(),
+            message: format!("Launching {} via Steam ({steam_uri})...", req.title),
+        });
+    }
+
+    if exe_name.is_empty() || !exe_path.exists() || !exe_path.is_file() {
+        return Err(format!(
+            "Game executable not found on disk: {}",
+            exe_path.display()
+        ));
+    }
+
+    let mut cmd = Command::new(&exe_path);
+    cmd.current_dir(&game_dir);
+    cmd.spawn()
+        .map_err(|e| format!("Failed launching {}: {e}", exe_path.display()))?;
+
+    Ok(LaunchGameResult {
+        success: true,
+        method: "direct_executable".to_string(),
+        target: exe_path.to_string_lossy().to_string(),
+        message: format!("Launched {} ({}).", req.title, exe_name),
+    })
+}
+
+pub fn find_file_named_recursive(
+    dir: &Path,
+    target_lower: &str,
+    max_depth: usize,
+) -> Option<PathBuf> {
     if !dir.exists() || !dir.is_dir() {
         return None;
     }
@@ -228,16 +318,20 @@ pub fn find_file_named_recursive(dir: &Path, target_lower: &str, max_depth: usiz
     None
 }
 
-fn dir_has_files(dir: &Path) -> bool {
+pub fn dir_has_any_extension(dir: &Path, exts: &[&str], max_depth: usize) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
     for entry in entries.flatten() {
         let p = entry.path();
         if p.is_file() {
-            return true;
-        }
-        if p.is_dir() && dir_has_files(&p) {
+            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                let lower = name.to_lowercase();
+                if exts.iter().any(|ext| lower.ends_with(ext)) {
+                    return true;
+                }
+            }
+        } else if p.is_dir() && max_depth > 0 && dir_has_any_extension(&p, exts, max_depth - 1) {
             return true;
         }
     }

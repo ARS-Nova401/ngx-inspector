@@ -7,7 +7,7 @@
 #>
 
 $ErrorActionPreference = "Stop"
-$Version = "0.4.0"
+$Version = "0.5.0"
 
 Write-Host "=== ngx-inspector v$Version — Native Rust Desktop Builder (Tauri v2) ===" -ForegroundColor Green
 

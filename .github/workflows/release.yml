@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version label (e.g. 0.4.0)"
+        description: "Release version label (e.g. 0.5.0)"
         required: false
-        default: "0.4.0"
+        default: "0.5.0"
 
 permissions:
   contents: write
@@ -23,15 +23,15 @@ jobs:
       - name: Checkout clean source (Zero bundled DLLs)
         uses: actions/checkout@v4
 
-      - name: Verify GitHub ToS Binary Hygiene (Fail if any .dll or .addon64 exists in repo)
+      - name: Verify GitHub ToS Binary Hygiene (Fail if any .dll, .addon64, or .addon32 exists in repo)
         shell: pwsh
         run: |
-          $forbidden = Get-ChildItem -Recurse -Include *.dll,*.addon64 -Force | Where-Object { $_.FullName -notmatch 'node_modules|target' }
+          $forbidden = Get-ChildItem -Recurse -Include *.dll,*.addon64,*.addon32 -Force | Where-Object { $_.FullName -notmatch 'node_modules|target' }
           if ($forbidden) {
             Write-Error "Forbidden binary files detected in repository: $($forbidden.FullName -join ', ')"
             exit 1
           }
-          Write-Host "Verified: 0 proprietary .dll or .addon64 binaries in repository."
+          Write-Host "Verified: 0 proprietary .dll, .addon64, or .addon32 binaries in repository."
 
       - name: Setup Node.js 22 (Build Embedded Desktop UI)
         uses: actions/setup-node@v4
@@ -90,7 +90,7 @@ jobs:
             if ($cargo -match 'version\s*=\s*"([^"]+)"') {
               $ver = $Matches[1]
             } else {
-              $ver = "0.4.0"
+              $ver = "0.5.0"
             }
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append

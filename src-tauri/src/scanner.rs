@@ -881,10 +881,47 @@ pub fn build_profile_from_exe(
         slugify(&format!("{}_{}", title, exe_name))
     );
 
-    let has_native_dlss = has_file_recursive(&inspect_root, "nvngx_dlss.dll", 4)
-        || has_file_recursive(&exe_dir, "nvngx_dlss.dll", 1);
+    let install_path_norm = normalize_path_str(&exe_dir);
+    let pe = crate::dlss5::inspect_pe_executable(exe_path);
+    let disk_inspection = crate::dlss5::inspect_game_dlss5_on_disk(
+        &crate::storage::AppPaths::resolve(),
+        &id,
+        &install_path_norm,
+        &exe_name,
+    );
 
-    let api = detect_graphics_api(&inspect_root, &exe_dir, has_native_dlss);
+    let manifest_path = exe_dir.join(crate::dlss5::MANIFEST_FILE);
+    let vanilla_had_dlss_backup = fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|val| {
+            val.get("backedUpFiles")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter().any(|x| {
+                        x.as_str()
+                            .map(|s| s.eq_ignore_ascii_case("nvngx_dlss.dll"))
+                            .unwrap_or(false)
+                    })
+                })
+        })
+        .unwrap_or(false);
+
+    let has_dlss_mod_marker = manifest_path.exists() || exe_dir.join("nvngx_dlssnr.dll").exists();
+    let has_native_dlss = if has_dlss_mod_marker {
+        vanilla_had_dlss_backup
+    } else {
+        has_file_recursive(&inspect_root, "nvngx_dlss.dll", 4)
+            || has_file_recursive(&exe_dir, "nvngx_dlss.dll", 1)
+    };
+
+    let api = if pe.is_valid_pe && !pe.imported_dlls.is_empty() {
+        crate::dlss5::infer_api_from_pe_and_dir(&pe, &exe_dir)
+            .unwrap_or_else(|| detect_graphics_api(&inspect_root, &exe_dir, has_native_dlss))
+    } else {
+        detect_graphics_api(&inspect_root, &exe_dir, has_native_dlss)
+    };
+
     let (is_multiplayer, anti_cheat_name) =
         detect_multiplayer_and_anticheat(&inspect_root, steam_app_id.as_deref());
 
@@ -896,39 +933,16 @@ pub fn build_profile_from_exe(
         _ => "dxvk_dlss5_feeder",
     };
 
-    // Detect if ngx-inspector already installed DLSS 5 into this folder earlier
-    let manifest_path = exe_dir.join(".ngx-inspector-manifest.json");
-    let (already_installed, staged_files, backed_up) = if let Ok(raw) = fs::read_to_string(&manifest_path) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-            let files: Vec<String> = val
-                .get("stagedFiles")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let has_backup = val
-                .get("backedUpFiles")
-                .and_then(|v| v.as_array())
-                .map(|a| !a.is_empty())
-                .unwrap_or(false);
-            (!files.is_empty(), files, has_backup)
-        } else {
-            (false, Vec::new(), false)
-        }
-    } else {
-        (false, Vec::new(), false)
-    };
+    let is_active_dlss5 = disk_inspection.installed && !is_multiplayer;
 
     Some(ScannedGameProfile {
         id,
         title,
         executable: exe_name,
         launcher: launcher.to_string(),
-        install_path: normalize_path_str(&exe_dir),
+        install_path: install_path_norm,
         api,
+        exe_architecture: Some(pe.architecture),
         has_native_dlss,
         is_multiplayer,
         anti_cheat_name,
@@ -939,8 +953,8 @@ pub fn build_profile_from_exe(
         last_modified: timestamp.to_string(),
         driver_overrides: HashMap::new(),
         dlss5: GameDlss5Payload {
-            enabled: already_installed && !is_multiplayer,
-            installed: already_installed && !is_multiplayer,
+            enabled: is_active_dlss5,
+            installed: is_active_dlss5,
             selected_dlss_sr_version: "310.9.1.0".to_string(),
             selected_dlss_fg_version: "0.110.222".to_string(),
             selected_dlss_neural_version: "5.1.0.2".to_string(),
@@ -951,9 +965,11 @@ pub fn build_profile_from_exe(
             nexus222_perf_profile: "Balanced Pacing".to_string(),
             disable_in_game_msaa_confirmed: false,
             multiplayer_override_unlocked: false,
-            installed_files: staged_files,
-            original_state_backed_up: backed_up,
+            installed_files: disk_inspection.present_files,
+            original_state_backed_up: disk_inspection.original_state_backed_up,
             restored_to_original_at: None,
+            install_status: Some(disk_inspection.install_status),
+            detected_stack_label: disk_inspection.detected_stack_label,
         },
     })
 }
