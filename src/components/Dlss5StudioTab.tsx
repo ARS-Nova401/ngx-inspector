@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,13 +8,11 @@ import {
   FolderSearch,
   HardDriveDownload,
   Keyboard,
-  Lock,
   Play,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
   Sparkles,
-  Unlock,
 } from 'lucide-react';
 import type { Dlss5InstallProgressEvent } from '../utils/desktopBridge';
 import type {
@@ -34,9 +32,6 @@ import {
   evaluateGpuForDlss5,
   getApiStackGuidance,
   getMissingStackDependencies,
-  isMultiplayerInjectionLocked,
-  MULTIPLAYER_CONFIRMATION_PHRASE,
-  verifyMultiplayerUnlockGate,
 } from '../utils/dlss5Engine';
 
 interface Dlss5StudioTabProps {
@@ -63,36 +58,13 @@ interface Dlss5StudioTabProps {
 }
 
 const REFERENCE_MATRIX_ROWS = [
-  {
-    key: 'dx12_native',
-    typeLabel: 'DirectX 12 + Native DLSS',
-    stackLabel: 'RenoDX (via ReShade Add-on) or OptiScaler',
-    notes: 'Easiest & most stable. Hooks directly into existing DLSS motion vectors and depth buffers.',
-  },
-  {
-    key: 'dx12_no_dlss',
-    typeLabel: 'DirectX 12 (No DLSS)',
-    stackLabel: 'DLSS5-Feeder + LumeniteFX / ReShade',
-    notes: 'Emulates DLSS calls and pulls depth/motion vectors through ReShade shaders so Neural Rendering can run.',
-  },
-  {
-    key: 'dx11',
-    typeLabel: 'DirectX 11 (With or Without DLSS)',
-    stackLabel: 'OptiScaler (DX12 Bridge) or dlss5-dx11-bridge',
-    notes: 'Translates DX11 calls to DX12 on the fly. Turn off in-game MSAA/SSAA so ReShade can read the depth buffer.',
-  },
-  {
-    key: 'vulkan',
-    typeLabel: 'Vulkan',
-    stackLabel: 'OptiScaler (DX12 Bridge) or DLSS5-Feeder',
-    notes: 'Hit-or-miss. Requires bridging Vulkan to DX12 or feeding optical flow via ReShade; works in some titles and emulators (like RPCS3) but crashes in others.',
-  },
-  {
-    key: 'dx9_10',
-    typeLabel: 'Legacy DirectX 9 / 10',
-    stackLabel: 'GITC + Lumenite TRAA or DXVK + DLSS5-Feeder',
-    notes: 'Requires wrapping older DX calls first (e.g., via DXVK) or using community wrappers like GITC that hook ReShade motion vectors without native DLSS.',
-  },
+  { key: 'dx12_native', typeLabel: 'DX12 with native DLSS (x64)', stackLabel: 'RenoDX DLSS5 or OptiScaler NR', notes: 'Requires a local native DLSS runtime. OptiScaler needs a free DLL name imported by the executable.' },
+  { key: 'dx12_no_dlss', typeLabel: 'DX12 without native DLSS', stackLabel: 'ReShade + Feeder 2.0', notes: 'Provider 5 supplies motion vectors. x86 needs the paired x64 host.' },
+  { key: 'dx11', typeLabel: 'DX11 (x86 / x64)', stackLabel: 'ReShade + Feeder 2.0', notes: 'x86 uses host64. x64 needs an imported consumer proxy. Verify the feed in the game.' },
+  { key: 'dx9_10', typeLabel: 'DX9 / DX10 (x86 / x64)', stackLabel: 'ReShade + Feeder 2.0', notes: 'DX9 requires the architecture-matched dgVoodoo 2.87.6 wrapper. DX10 uses DXGI directly and requires shader validation.' },
+  { key: 'opengl', typeLabel: 'OpenGL', stackLabel: 'x86 Feeder + host64', notes: 'x86 uses opengl32.dll. x64 has no automated path here.' },
+  { key: 'vulkan', typeLabel: 'Vulkan / DXVK', stackLabel: 'Manual', notes: 'Requires Vulkan layer integration. Existing DXVK or other proxy DLLs block automatic deployment.' },
+  { key: 'unknown', typeLabel: 'Ambiguous or unknown', stackLabel: 'Unavailable', notes: 'Select the actual executable. DXGI and DLSS alone do not identify a renderer.' },
 ];
 
 const NEURAL_SCALES: NeuralModelScale[] = [50, 67, 75, 85, 100];
@@ -167,19 +139,16 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
   onForceDisableDriverAa,
   onOpenDlssDownloads,
 }) => {
-  const [showUnlockDialog, setShowUnlockDialog] = useState(false);
-  const [checkDllDetection, setCheckDllDetection] = useState(false);
-  const [checkAccountBan, setCheckAccountBan] = useState(false);
-  const [confirmPhrase, setConfirmPhrase] = useState('');
-
-  const locked = isMultiplayerInjectionLocked(
-    game.isMultiplayer,
-    game.dlss5.multiplayerOverrideUnlocked,
-  );
-
+  const locked = game.isMultiplayer;
   const guidance = getApiStackGuidance(game.api, game.hasNativeDlss);
   const activeStackSpec =
     DLSS5_MOD_STACKS[game.dlss5.overrideStack] ?? DLSS5_MOD_STACKS.dlss5_feeder_lumenite;
+  const supportsStack = (stack: typeof activeStackSpec) =>
+    stack.supportedApis.includes(game.api) &&
+    (!(stack.id === 'renodx' || stack.id === 'optiscaler_native') ||
+      (game.hasNativeDlss && game.exeArchitecture === 'x64')) &&
+    (game.api !== 'OpenGL' || game.exeArchitecture === 'x86');
+  const canDeploy = isDesktop && !game.isMultiplayer && supportsStack(activeStackSpec);
   const installedFiles = Array.isArray(game.dlss5.installedFiles)
     ? game.dlss5.installedFiles
     : [];
@@ -250,155 +219,16 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
         ? 'dx12_no_dlss'
         : game.api === 'DX11'
           ? 'dx11'
-          : game.api === 'Vulkan'
+          : (game.api === 'Vulkan' || game.api === 'DXVK')
             ? 'vulkan'
-            : 'dx9_10';
-
-  const canConfirmUnlock = verifyMultiplayerUnlockGate({
-    understandDllDetection: checkDllDetection,
-    understandAccountBanRisk: checkAccountBan,
-    confirmationText: confirmPhrase,
-  });
-
-  const handleCompleteMultiplayerUnlock = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canConfirmUnlock) return;
-    onUpdateDlss5({ multiplayerOverrideUnlocked: true });
-    setShowUnlockDialog(false);
-    setCheckDllDetection(false);
-    setCheckAccountBan(false);
-    setConfirmPhrase('');
-  };
+            : game.api === 'DX9_10' ? 'dx9_10' : game.api === 'OpenGL' ? 'opengl' : 'unknown';
 
   return (
     <div className="space-y-6">
-      {/* 1. MULTIPLAYER ANTI-CHEAT SAFETY BLOCK */}
-      {game.isMultiplayer && (
-        <section
-          aria-label="Multiplayer Anti-Cheat Protection"
-          className={`p-5 rounded-xl border ${
-            locked
-              ? 'border-red-500/45 bg-red-50/70 dark:bg-red-950/25'
-              : 'border-amber-500/45 bg-amber-50/70 dark:bg-amber-950/20'
-          }`}
-        >
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="space-y-1.5 max-w-3xl">
-              <div className="flex items-center gap-2 text-sm font-bold text-red-800 dark:text-red-300">
-                <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {locked
-                    ? `DLL Injection Blocked — Online Anti-Cheat Detected (${game.antiCheatName ?? 'Active Anti-Cheat'})`
-                    : `Anti-Cheat Lock Overridden for ${game.title} — Proceed Strictly Offline`}
-                </span>
-              </div>
-              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                Injecting <code className="font-mono">dxgi.dll</code>, ReShade depth add-ons, or
-                modified DLSS 5 neural libraries into multiplayer games violates Terms of Service
-                and triggers automated bans in {game.antiCheatName ?? 'anti-cheat software'}.
-              </p>
-            </div>
-
-            <div className="shrink-0">
-              {locked ? (
-                <button
-                  type="button"
-                  onClick={() => setShowUnlockDialog(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-red-600/50 bg-white dark:bg-slate-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer whitespace-nowrap"
-                >
-                  <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Multi-Step Safety Override...</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUninstallDlss5(false);
-                    onUpdateDlss5({ multiplayerOverrideUnlocked: false, enabled: false });
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 cursor-pointer whitespace-nowrap"
-                >
-                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Uninstall &amp; Re-Lock Anti-Cheat</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {showUnlockDialog && locked && (
-            <form
-              onSubmit={handleCompleteMultiplayerUnlock}
-              className="mt-4 pt-4 border-t border-red-500/30 space-y-3"
-            >
-              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                Complete all 3 confirmation steps to unlock DLL &amp; DLSS 5 overrides for{' '}
-                {game.title}:
-              </p>
-
-              <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={checkDllDetection}
-                  onChange={(e) => setCheckDllDetection(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-400"
-                />
-                <span>
-                  1. I understand that injecting <code className="font-mono">dxgi.dll</code>,
-                  OptiScaler, RenoDX, or custom DLSS DLLs modifies the game process and breaks
-                  online Terms of Service.
-                </span>
-              </label>
-
-              <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={checkAccountBan}
-                  onChange={(e) => setCheckAccountBan(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-400"
-                />
-                <span>
-                  2. I accept full responsibility for potential permanent account bans from{' '}
-                  {game.antiCheatName ?? 'anti-cheat systems'} and will only launch with anti-cheat
-                  disabled / offline.
-                </span>
-              </label>
-
-              <div className="space-y-1 max-w-md">
-                <label
-                  htmlFor="mp-confirm-phrase"
-                  className="block text-xs font-medium text-slate-800 dark:text-slate-200"
-                >
-                  3. Type <code className="font-mono font-bold">{MULTIPLAYER_CONFIRMATION_PHRASE}</code>{' '}
-                  to confirm:
-                </label>
-                <input
-                  id="mp-confirm-phrase"
-                  type="text"
-                  value={confirmPhrase}
-                  onChange={(e) => setConfirmPhrase(e.target.value)}
-                  placeholder={MULTIPLAYER_CONFIRMATION_PHRASE}
-                  className="w-full px-3 py-2 min-h-[40px] text-xs font-mono rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700"
-                />
-              </div>
-
-              <div className="flex items-center gap-2.5 pt-1">
-                <button
-                  type="submit"
-                  disabled={!canConfirmUnlock}
-                  className="px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  Confirm &amp; Unlock Injection
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowUnlockDialog(false)}
-                  className="px-4 py-2 min-h-[40px] text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
-                >
-                  Keep Protected
-                </button>
-              </div>
-            </form>
-          )}
+      {locked && (
+        <section aria-label="Multiplayer protection" className="flex items-center gap-2 rounded-xl border border-red-500/45 p-5">
+          <ShieldAlert className="w-4 h-4" aria-hidden="true" />
+          <span>Automatic installation blocked for {game.antiCheatName ?? 'protected multiplayer game'}.</span>
         </section>
       )}
 
@@ -413,7 +243,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
               {isExternalInstall
                 ? `Pre-Existing DLSS 5 Installation Detected (${game.dlss5.detectedStackLabel ?? activeStackSpec.shortName})`
                 : game.dlss5.installed
-                  ? `DLSS 5 Neural Rendering Verified & Active (${game.dlss5.detectedStackLabel ?? activeStackSpec.shortName})`
+                  ? `Files installed · Neural rendering unconfirmed (${game.dlss5.detectedStackLabel ?? activeStackSpec.shortName})`
                   : isIncompleteInstall
                     ? 'Incomplete DLSS 5 Files Detected — Repair Needed'
                     : 'Original Vanilla Game State — DLSS 5 Not Installed'}
@@ -486,7 +316,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
             {!game.dlss5.installed ? (
               <button
                 type="button"
-                disabled={locked || isInstalling || (!isDesktop && missingDeps.length > 0)}
+                disabled={locked || isInstalling || !canDeploy}
                 onClick={onInstallDlss5}
                 className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 text-white dark:text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap shrink-0"
               >
@@ -517,7 +347,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                 {isExternalInstall && (
                   <button
                     type="button"
-                    disabled={locked || isInstalling}
+                    disabled={locked || isInstalling || !canDeploy}
                     onClick={onInstallDlss5}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
                   >
@@ -842,7 +672,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
               >
                 {neuralRuntimes.map((v) => (
                   <option key={v.id} value={v.version}>
-                    v{v.version} — {v.architectureLabel} ({v.cachedLocally ? 'Cached' : 'Auto-Downloads'})
+                    {v.version === '5.1.0.2' ? 'NR 310.9.16 (legacy catalog selection)' : 'v' + v.version} — {v.architectureLabel} ({v.cachedLocally ? 'Cached' : 'Auto-Downloads'})
                   </option>
                 ))}
               </select>
@@ -868,15 +698,15 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                 {Object.values(DLSS5_MOD_STACKS).map((stack) => {
                   const isRecommended = guidance.recommendedStacks.includes(stack.id);
                   return (
-                    <option key={stack.id} value={stack.id}>
+                    <option key={stack.id} value={stack.id} disabled={!supportsStack(stack)}>
                       {isRecommended ? '★ Recommended: ' : ''}
-                      {stack.name} [{stack.stability}]
+                      {stack.name} [{supportsStack(stack) ? stack.stability : 'automatic path unavailable'}]
                     </option>
                   );
                 })}
               </select>
               <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                {activeStackSpec.howItWorks} {activeStackSpec.caveats}
+                {supportsStack(activeStackSpec) ? activeStackSpec.howItWorks : 'Automatic installation unavailable for this combination.'} {guidance.howItWorksAndCaveats}
               </p>
             </div>
 

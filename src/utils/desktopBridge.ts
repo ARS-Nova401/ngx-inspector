@@ -246,10 +246,10 @@ function normalizeLauncher(raw: string): LauncherName {
 }
 
 function normalizeApi(raw: string): GraphicsApi {
-  if (raw === 'DX12' || raw === 'DX11' || raw === 'Vulkan' || raw === 'DX9_10') {
+  if (raw === 'DX12' || raw === 'DX11' || raw === 'Vulkan' || raw === 'DXVK' || raw === 'DX9_10' || raw === 'OpenGL') {
     return raw;
   }
-  return 'DX11';
+  return 'Unknown';
 }
 
 function normalizeInstallStatus(raw?: string): Dlss5InstallStatus | undefined {
@@ -463,6 +463,8 @@ export async function desktopInstallDlss5ToGame(
       installPath: game.installPath,
       executable: game.executable,
       api: game.api,
+      isMultiplayer: game.isMultiplayer,
+      steamAppId: game.steamAppId,
       overrideStack: game.dlss5.overrideStack,
       selectedDlssSrVersion: game.dlss5.selectedDlssSrVersion,
       selectedDlssNeuralVersion: game.dlss5.selectedDlssNeuralVersion,

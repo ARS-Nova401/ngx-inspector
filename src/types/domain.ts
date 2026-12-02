@@ -1,4 +1,4 @@
-export type GraphicsApi = 'DX12' | 'DX11' | 'Vulkan' | 'DX9_10';
+export type GraphicsApi = 'DX12' | 'DX11' | 'Vulkan' | 'DXVK' | 'DX9_10' | 'OpenGL' | 'Unknown';
 
 export type LauncherName =
   | 'Steam'

@@ -192,6 +192,22 @@ pub fn download_dlss_to_cache(
     })
 }
 
+pub(crate) fn installer_runtime(paths: &AppPaths, neural: bool, download: bool) -> Result<PathBuf, String> {
+    let (folder, name, digest, url) = if neural {
+        ("nr-310.9.16", "nvngx_dlssnr.dll", crate::dlss5::NR, "https://github.com/RankFTW/rhi-repo/releases/download/dlssnr-310.9.16-nvidia/nvngx_dlssnr_310.9.16-nvidia.zip")
+    } else {
+        ("sr-310.9.1", "nvngx_dlss.dll", crate::dlss5::SR, "https://github.com/RankFTW/rhi-repo/releases/download/dlss-310.9.1/nvngx_dlss_310.9.1.zip")
+    };
+    let dir = paths.dlss_cache_dir.join(folder);
+    let file = dir.join(name);
+    if crate::dlss5::verify_pinned(&file, digest).is_err() && download {
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        download_and_extract_url(url, &dir, None, None)?;
+    }
+    crate::dlss5::verify_pinned(&file, digest)?;
+    Ok(file)
+}
+
 pub fn download_dlssnr_runtime(
     paths: &AppPaths,
     version_id: &str,
@@ -294,49 +310,17 @@ fn sync_reshade_addon_and_headers(paths: &AppPaths) -> Result<DownloadAssetResul
     fs::create_dir_all(&dep_dir)
         .map_err(|e| format!("Failed creating reshade_addon cache: {e}"))?;
 
-    let latest_tag = resolve_latest_tag_from_tags_api("crosire/reshade")
-        .unwrap_or_else(|| "v6.8.0".to_string());
-    let ver_clean = latest_tag.trim_start_matches(['v', 'V']).to_string();
-
-    let candidate_urls = [
-        format!("https://reshade.me/downloads/ReShade_Setup_{ver_clean}_Addon.exe"),
-        "https://reshade.me/downloads/ReShade_Setup_6.8.0_Addon.exe".to_string(),
-    ];
-
-    let mut extracted = Vec::new();
-    let mut used_tag = format!("v{ver_clean}");
-    let mut last_err = String::new();
-
-    for (idx, url) in candidate_urls.iter().enumerate() {
-        match download_and_extract_reshade_dlls(url, &dep_dir) {
-            Ok(files) if !files.is_empty() => {
-                if idx == 1 {
-                    used_tag = "v6.8.0".to_string();
-                }
-                extracted.extend(files);
-                break;
-            }
-            Ok(_) => {
-                last_err = format!("No ReShade DLLs found inside {url}");
-            }
-            Err(e) => {
-                last_err = e;
-            }
-        }
-    }
-
-    if !dep_dir.join("ReShade64.dll").exists() {
-        return Err(format!(
-            "Failed downloading ReShade Add-on runtime: {last_err}"
-        ));
-    }
+    let used_tag = "v6.8.0".to_string();
+    let mut extracted = download_and_extract_reshade_dlls(
+        "https://reshade.me/downloads/ReShade_Setup_6.8.0_Addon.exe", &dep_dir
+    )?;
 
     // Also fetch core ReShade shader framework headers so DLSS5_Feed.fx and LumeniteFX compile cleanly
     let shaders_dir = dep_dir.join("Shaders");
     let _ = fs::create_dir_all(&shaders_dir);
     for header in ["ReShade.fxh", "ReShadeUI.fxh", "DrawText.fxh"] {
         let header_url =
-            format!("https://raw.githubusercontent.com/crosire/reshade-shaders/slim/Shaders/{header}");
+            format!("https://raw.githubusercontent.com/crosire/reshade-shaders/fd0022170615ce0d8162d219bff07232fa6dd84f/Shaders/{header}");
         let dst = shaders_dir.join(header);
         if download_file_checked(&header_url, &dst, false).is_ok() {
             extracted.push(format!("Shaders/{header}"));
@@ -401,13 +385,8 @@ fn sync_optiscaler_nr(paths: &AppPaths) -> Result<DownloadAssetResult, String> {
         .map_err(|e| format!("Failed creating optiscaler cache: {e}"))?;
 
     // Fetch the DLSS 5 Neural Rendering OptiScaler build (standard .zip with [DlssNr] support)
-    let (tag, zip_url) = resolve_github_zip_release("jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass")
-        .unwrap_or_else(|| {
-            (
-                "v0.8.93".to_string(),
-                "https://github.com/jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass/releases/download/v0.8.93/OptiScaler-NR-v0.8.93.zip".to_string(),
-            )
-        });
+    let tag = "v0.8.93".to_string();
+    let zip_url = "https://github.com/jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass/releases/download/v0.8.93/OptiScaler-NR-v0.8.93.zip";
 
     let files = download_and_extract_url(&zip_url, &dep_dir, None, None)?;
     Ok(DownloadAssetResult {
@@ -428,13 +407,10 @@ fn sync_dlss5_feeder(paths: &AppPaths) -> Result<DownloadAssetResult, String> {
     fs::create_dir_all(&dep_dir)
         .map_err(|e| format!("Failed creating dlss5_feeder cache: {e}"))?;
 
-    let (tag, zip_url) = resolve_github_zip_release("jlrouzies-fr/DLSS5-Feeder")
-        .unwrap_or_else(|| {
-            (
+    let (tag, zip_url) = (
                 "v2.0.0".to_string(),
                 "https://github.com/jlrouzies-fr/DLSS5-Feeder/releases/download/v2.0.0/DLSS5-Feeder-2.0.0.zip".to_string(),
-            )
-        });
+    );
 
     let files = download_and_extract_url(&zip_url, &dep_dir, None, None)?;
     Ok(DownloadAssetResult {
@@ -455,13 +431,8 @@ fn sync_renodx_dlss5(paths: &AppPaths) -> Result<DownloadAssetResult, String> {
     fs::create_dir_all(&dep_dir)
         .map_err(|e| format!("Failed creating renodx cache: {e}"))?;
 
-    let (tag, zip_url) = resolve_rhi_repo_asset("renodx-dlss5")
-        .unwrap_or_else(|| {
-            (
-                "renodx-dlss5-10.8.0".to_string(),
-                "https://github.com/RankFTW/rhi-repo/releases/download/renodx-dlss5-10.8.0/renodx-dlss5_10.8.0.zip".to_string(),
-            )
-        });
+    let tag = "renodx-dlss5-10.8.0".to_string();
+    let zip_url = "https://github.com/RankFTW/rhi-repo/releases/download/renodx-dlss5-10.8.0/renodx-dlss5_10.8.0.zip";
 
     let files = download_and_extract_url(&zip_url, &dep_dir, None, None)?;
     Ok(DownloadAssetResult {
@@ -482,11 +453,11 @@ fn sync_lumenite_fx(paths: &AppPaths) -> Result<DownloadAssetResult, String> {
     fs::create_dir_all(&dep_dir)
         .map_err(|e| format!("Failed creating lumenite_fx cache: {e}"))?;
 
-    let zip_url = "https://codeload.github.com/umar-afzaal/LumeniteFX/zip/refs/heads/mainline";
+    let zip_url = "https://codeload.github.com/umar-afzaal/LumeniteFX/zip/a6d42fc9851b55fcb134ab8bb1199122fafbda13";
     let files = download_and_extract_url(zip_url, &dep_dir, None, Some(true))?;
     Ok(DownloadAssetResult {
         success: true,
-        tag: "mainline".to_string(),
+        tag: "a6d42fc9851b55fcb134ab8bb1199122fafbda13".to_string(),
         cached_path: dep_dir.to_string_lossy().to_string(),
         file_count: files.len(),
         files,
@@ -502,8 +473,8 @@ fn sync_dgvoodoo2(paths: &AppPaths) -> Result<DownloadAssetResult, String> {
     fs::create_dir_all(&dep_dir)
         .map_err(|e| format!("Failed creating dgvoodoo2 cache: {e}"))?;
 
-    let (tag, zip_url) = resolve_github_zip_release("dege-diosg/dgVoodoo2")
-        .ok_or_else(|| "Could not resolve latest dgVoodoo2 release from GitHub.".to_string())?;
+    let tag = "2.87.6".to_string();
+    let zip_url = "https://github.com/dege-diosg/dgVoodoo2/releases/download/2.87.6/dgVoodoo2_87_6.zip";
 
     let files = download_and_extract_url(&zip_url, &dep_dir, None, None)?;
     Ok(DownloadAssetResult {
@@ -605,51 +576,6 @@ fn resolve_latest_github_tag(repo: &str) -> Result<String, String> {
         }
     }
     Err("No tags found".to_string())
-}
-
-fn resolve_latest_tag_from_tags_api(repo: &str) -> Option<String> {
-    let url = format!("https://api.github.com/repos/{repo}/tags?per_page=1");
-    let resp = ureq::get(&url)
-        .set("User-Agent", USER_AGENT)
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .ok()?;
-    let list: Vec<serde_json::Value> = resp.into_json().ok()?;
-    list.first()?
-        .get("name")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-}
-
-fn resolve_github_zip_release(repo: &str) -> Option<(String, String)> {
-    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
-    let resp = ureq::get(&url)
-        .set("User-Agent", USER_AGENT)
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .ok()?;
-    let list: Vec<serde_json::Value> = resp.into_json().ok()?;
-    for rel in list {
-        let tag = rel.get("tag_name").and_then(|v| v.as_str())?.to_string();
-        if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
-            for asset in assets {
-                let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let dl = asset
-                    .get("browser_download_url")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let lower = name.to_lowercase();
-                if lower.ends_with(".zip")
-                    && !lower.contains("linux")
-                    && !lower.contains("dbg")
-                    && !dl.is_empty()
-                {
-                    return Some((tag, dl.to_string()));
-                }
-            }
-        }
-    }
-    None
 }
 
 fn resolve_rhi_repo_asset(tag_prefix: &str) -> Option<(String, String)> {

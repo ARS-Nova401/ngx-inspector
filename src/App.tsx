@@ -777,15 +777,10 @@ export default function App() {
   const handleInstallDlss5 = useCallback(
     async (game: GameProfile) => {
       setDlss5StatusMessage(null);
-      if (!isDesktop) {
-        dispatch({
-          type: 'INSTALL_GAME_DLSS5',
-          gameId: game.id,
-          timestamp: formatNow(),
-        });
-        setDlss5StatusMessage(
-          `Verified 6-step DLSS 5 Neural Rendering workflow for ${game.title}. Run the Windows desktop .exe to stage real proxy & neural DLLs on disk.`,
-        );
+      if (!isDesktop || game.isMultiplayer) {
+        setDlss5StatusMessage(game.isMultiplayer
+          ? 'Automatic installation blocked for this multiplayer game.'
+          : 'Open the Windows desktop app to install files.');
         return;
       }
 
@@ -830,7 +825,7 @@ export default function App() {
         }
       } catch (err) {
         setDlss5StatusMessage(
-          err instanceof Error ? err.message : 'Failed to install DLSS 5 files to game folder.',
+          typeof err === 'string' ? err : err instanceof Error ? err.message : 'Failed to install DLSS 5 files to game folder.',
         );
       } finally {
         setIsInstallingDlss5(false);

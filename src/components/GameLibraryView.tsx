@@ -70,7 +70,7 @@ const LAUNCHERS: (LauncherName | 'All')[] = [
   'Custom',
 ];
 
-const APIS: (GraphicsApi | 'All')[] = ['All', 'DX12', 'DX11', 'Vulkan', 'DX9_10'];
+const APIS: (GraphicsApi | 'All')[] = ['All', 'DX12', 'DX11', 'Vulkan', 'DXVK', 'DX9_10', 'OpenGL', 'Unknown'];
 
 function extractDriveLabel(installPath: string): string | null {
   const trimmed = installPath.trim();
@@ -368,7 +368,7 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
             >
-              DLSS 5 Active Only
+              DLSS 5 installed only
             </button>
           </div>
         </div>
@@ -546,7 +546,7 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                           </span>
                         ) : game.dlss5.enabled && game.dlss5.installed ? (
                           <span className="text-lime-700 dark:text-lime-400 font-medium">
-                            DLSS 5 Neural Active · {stackName}
+                            DLSS 5 files installed · {stackName}
                           </span>
                         ) : (
                           <span>Original State · DLSS v{game.dlss5.selectedDlssSrVersion}</span>

@@ -3,11 +3,13 @@ use crate::models::{
     Dlss5DiskInspection, Dlss5InstallProgressEvent, Dlss5OperationResult, InstallDlss5Request,
 };
 use crate::scanner::slugify;
-use crate::storage::{find_file_named_recursive, is_dependency_dir_ready, AppPaths};
+use crate::storage::AppPaths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub const MANIFEST_FILE: &str = ".ngx-inspector-manifest.json";
 
@@ -56,7 +58,8 @@ pub fn inspect_pe_executable(exe_path: &Path) -> PeInspection {
         };
     }
 
-    let pe_offset = u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
+    let pe_offset =
+        u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
     if pe_offset + 24 > bytes.len() || &bytes[pe_offset..pe_offset + 4] != b"PE\0\0" {
         return PeInspection {
             architecture: fallback_arch,
@@ -72,8 +75,8 @@ pub fn inspect_pe_executable(exe_path: &Path) -> PeInspection {
 
     let architecture = match machine {
         0x014C => "x86".to_string(),
-        0x8664 | 0xAA64 => "x64".to_string(),
-        _ => fallback_arch,
+        0x8664 => "x64".to_string(),
+        _ => "unsupported".to_string(),
     };
 
     let opt_offset = pe_offset + 24;
@@ -120,10 +123,26 @@ pub fn inspect_pe_executable(exe_path: &Path) -> PeInspection {
         if sh + 40 > bytes.len() {
             break;
         }
-        let virt_size = u32::from_le_bytes([bytes[sh + 8], bytes[sh + 9], bytes[sh + 10], bytes[sh + 11]]);
-        let virt_addr = u32::from_le_bytes([bytes[sh + 12], bytes[sh + 13], bytes[sh + 14], bytes[sh + 15]]);
-        let raw_size = u32::from_le_bytes([bytes[sh + 16], bytes[sh + 17], bytes[sh + 18], bytes[sh + 19]]);
-        let raw_ptr = u32::from_le_bytes([bytes[sh + 20], bytes[sh + 21], bytes[sh + 22], bytes[sh + 23]]);
+        let virt_size =
+            u32::from_le_bytes([bytes[sh + 8], bytes[sh + 9], bytes[sh + 10], bytes[sh + 11]]);
+        let virt_addr = u32::from_le_bytes([
+            bytes[sh + 12],
+            bytes[sh + 13],
+            bytes[sh + 14],
+            bytes[sh + 15],
+        ]);
+        let raw_size = u32::from_le_bytes([
+            bytes[sh + 16],
+            bytes[sh + 17],
+            bytes[sh + 18],
+            bytes[sh + 19],
+        ]);
+        let raw_ptr = u32::from_le_bytes([
+            bytes[sh + 20],
+            bytes[sh + 21],
+            bytes[sh + 22],
+            bytes[sh + 23],
+        ]);
         sections.push((virt_addr, virt_size.max(raw_size), raw_ptr, raw_size));
     }
 
@@ -193,7 +212,11 @@ pub fn inspect_pe_executable(exe_path: &Path) -> PeInspection {
 
 fn infer_arch_from_folder(dir: &Path) -> String {
     let dir_lower = dir.to_string_lossy().to_lowercase();
-    if dir_lower.contains("win32") || dir_lower.contains("x86") && !dir_lower.contains("x86_64") && !dir_lower.contains("(x86)") {
+    if dir_lower.contains("win32")
+        || dir_lower.contains("x86")
+            && !dir_lower.contains("x86_64")
+            && !dir_lower.contains("(x86)")
+    {
         return "x86".to_string();
     }
     if dir.join("bink2w32.dll").exists()
@@ -206,20 +229,36 @@ fn infer_arch_from_folder(dir: &Path) -> String {
 }
 
 pub fn infer_api_from_pe_and_dir(pe: &PeInspection, game_dir: &Path) -> Option<String> {
-    let has_imp = |needle: &str| pe.imported_dlls.iter().any(|d| d == needle);
-    if has_imp("d3d12.dll") || game_dir.join("d3d12core.dll").exists() || game_dir.join("nvngx_dlss.dll").exists() {
-        return Some("DX12".to_string());
+    // A DXVK configuration plus a local D3D wrapper is evidence of a translated route.
+    if game_dir.join("dxvk.conf").is_file()
+        && ["d3d9.dll", "d3d11.dll", "dxgi.dll"].iter().any(|dll| {
+            pe.imported_dlls.iter().any(|import| import == dll) && game_dir.join(dll).is_file()
+        })
+    {
+        return Some("DXVK".into());
     }
-    if has_imp("vulkan-1.dll") || game_dir.join("vulkan-1.dll").exists() {
-        return Some("Vulkan".to_string());
+    let candidates = [
+        ("DX12", &["d3d12.dll"][..]),
+        ("DX11", &["d3d11.dll"][..]),
+        ("DX9_10", &["d3d9.dll", "d3d10.dll", "d3d10_1.dll"][..]),
+        ("Vulkan", &["vulkan-1.dll"][..]),
+        ("OpenGL", &["opengl32.dll"][..]),
+    ];
+    if pe.imported_dlls.iter().any(|d| d == "d3d9.dll")
+        && pe
+            .imported_dlls
+            .iter()
+            .any(|d| matches!(d.as_str(), "d3d10.dll" | "d3d10_1.dll"))
+    {
+        return None;
     }
-    if has_imp("d3d11.dll") || has_imp("dxgi.dll") {
-        return Some("DX11".to_string());
-    }
-    if has_imp("d3d9.dll") || has_imp("d3dx9_43.dll") || game_dir.join("d3d9.dll").exists() {
-        return Some("DX9_10".to_string());
-    }
-    None
+    let mut matches = candidates.iter().filter(|(_, names)| {
+        pe.imported_dlls
+            .iter()
+            .any(|dll| names.contains(&dll.as_str()))
+    });
+    let api = matches.next()?.0;
+    matches.next().is_none().then(|| api.to_owned())
 }
 
 /// Inspects a game directory on disk to detect whether DLSS 5 Neural Rendering is:
@@ -241,7 +280,8 @@ pub fn inspect_game_dlss5_on_disk(
     };
 
     let pe = inspect_pe_executable(&exe_path);
-    let detected_api = infer_api_from_pe_and_dir(&pe, &game_dir).unwrap_or_else(|| "DX11".to_string());
+    let detected_api =
+        infer_api_from_pe_and_dir(&pe, &game_dir).unwrap_or_else(|| "Unknown".to_string());
 
     let proxy_dll_name = if pe.imported_dlls.iter().any(|d| d == "opengl32.dll") {
         "opengl32.dll".to_string()
@@ -322,10 +362,16 @@ pub fn inspect_game_dlss5_on_disk(
             })
             .unwrap_or(false);
 
-    let secondary_consumer = ["winmm.dll", "version.dll", "dbghelp.dll", "winhttp.dll", "wininet.dll"]
-        .into_iter()
-        .find(|cand| game_dir.join(cand).is_file())
-        .map(String::from);
+    let secondary_consumer = [
+        "winmm.dll",
+        "version.dll",
+        "dbghelp.dll",
+        "winhttp.dll",
+        "wininet.dll",
+    ]
+    .into_iter()
+    .find(|cand| game_dir.join(cand).is_file())
+    .map(String::from);
 
     let mut present_files = Vec::new();
     for candidate in [
@@ -374,6 +420,7 @@ pub fn inspect_game_dlss5_on_disk(
         && has_host64_exe
         && has_host64_dxgi
         && has_host64_dlssnr
+        && has_host64_dlss
         && has_host64_consumer;
 
     let complete_64bit_renodx = pe.architecture == "x64"
@@ -389,7 +436,8 @@ pub fn inspect_game_dlss5_on_disk(
         && has_feeder64
         && has_feed_fx
         && has_dlssnr_root
-        && (secondary_consumer.is_some() || has_renodx64 || has_opti_nr_ini);
+        && has_dlss_root
+        && (secondary_consumer.is_some() || has_renodx64);
 
     let complete_64bit_optiscaler = pe.architecture == "x64"
         && has_proxy
@@ -403,7 +451,29 @@ pub fn inspect_game_dlss5_on_disk(
         || complete_64bit_feeder
         || complete_64bit_optiscaler;
 
-    if is_complete {
+    let mut missing = Vec::new();
+    if has_manifest {
+        match fs::read(&manifest_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<StagedManifest>(&bytes).ok())
+        {
+            Some(manifest) => {
+                for rel in manifest.staged_relative_paths {
+                    let relative = Path::new(&rel);
+                    if !relative
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                        || !game_dir.join(relative).is_file()
+                    {
+                        missing.push(rel);
+                    }
+                }
+            }
+            None => missing.push("valid restoration manifest".into()),
+        }
+    }
+
+    if is_complete && missing.is_empty() {
         let (stack_label, consumer_label, hotkeys) = if complete_32bit_host64 {
             (
                 "32-bit ReShade + DLSS5-Feeder + 64-bit Neural Host (host64)".to_string(),
@@ -416,7 +486,9 @@ pub fn inspect_game_dlss5_on_disk(
         } else if complete_64bit_feeder {
             (
                 "64-bit ReShade + DLSS5-Feeder + OptiScaler Neural Consumer".to_string(),
-                secondary_consumer.clone().or_else(|| Some("renodx-dlss5.addon64".to_string())),
+                secondary_consumer
+                    .clone()
+                    .or_else(|| Some("renodx-dlss5.addon64".to_string())),
                 vec![
                     "Alt + C — Open DLSS 5 Feeder Live Menu & Neural Stats".to_string(),
                     "Home — Open ReShade Overlay & Shaders".to_string(),
@@ -427,14 +499,14 @@ pub fn inspect_game_dlss5_on_disk(
             (
                 "64-bit Native DX12 RenoDX + ReShade DLSS 5 Hook".to_string(),
                 Some("renodx-dlss5.addon64".to_string()),
-                vec![
-                    "Home — Open ReShade + RenoDX DLSS 5 Add-on Controls".to_string(),
-                ],
+                vec!["Home — Open ReShade + RenoDX DLSS 5 Add-on Controls".to_string()],
             )
         } else {
             (
                 "64-bit OptiScaler DLSS 5 Neural Rendering Hook".to_string(),
-                secondary_consumer.clone().or_else(|| Some("dxgi.dll".to_string())),
+                secondary_consumer
+                    .clone()
+                    .or_else(|| Some("dxgi.dll".to_string())),
                 vec![
                     "Insert — Open OptiScaler DLSS 5 Neural Rendering Menu".to_string(),
                     "Home — Open ReShade Overlay".to_string(),
@@ -461,7 +533,7 @@ pub fn inspect_game_dlss5_on_disk(
             original_state_backed_up: has_backups,
             in_game_hotkeys: hotkeys,
             summary: if status == "verified" {
-                format!("Verified active DLSS 5 installation on disk ({stack_label}).")
+                format!("Files installed; runtime confirmation pending ({stack_label}).")
             } else {
                 format!("Detected pre-existing external DLSS 5 installation in game folder ({stack_label}).")
             },
@@ -478,9 +550,11 @@ pub fn inspect_game_dlss5_on_disk(
         || has_host64_exe;
 
     if has_partial_artifacts {
-        let mut missing = Vec::new();
         if !has_proxy {
-            missing.push(format!("{proxy_dll_name} ({} ReShade proxy)", pe.architecture));
+            missing.push(format!(
+                "{proxy_dll_name} ({} ReShade proxy)",
+                pe.architecture
+            ));
         } else if proxy_bitness_mismatch {
             missing.push(format!(
                 "{proxy_dll_name} bitness mismatch (executable is {})",
@@ -563,7 +637,7 @@ pub fn install_dlss5_to_game_dir(
 /// 3. Back up original vanilla DLLs & configs safely (without overwriting prior vanilla backups)
 /// 4. Deploy architecture-matched proxy hooks, ReShade add-ons, shaders, and neural runtimes (`host64/` for 32-bit games!)
 /// 5. Write `ReShade.ini`, `ReShadePreset.ini` (auto-enabling `DLSS5_Feed.fx`), `OptiScaler.ini` (`[DlssNr] Enabled=true`), and restoration manifest
-/// 6. Run post-install disk verification to guarantee every required binary is active before reporting success
+/// 6. Verify the deployed files on disk. Feature evaluation requires an in-game observation.
 pub fn install_dlss5_to_game_dir_with_progress<F>(
     paths: &AppPaths,
     req: &InstallDlss5Request,
@@ -572,6 +646,9 @@ pub fn install_dlss5_to_game_dir_with_progress<F>(
 where
     F: FnMut(Dlss5InstallProgressEvent),
 {
+    let _guard = INSTALL_LOCK
+        .lock()
+        .map_err(|_| "Previous installer operation was interrupted")?;
     let total_steps = 6usize;
     let mut emit = |step_index: usize, step_title: &str, detail: &str, status: &str| {
         on_progress(Dlss5InstallProgressEvent {
@@ -600,20 +677,36 @@ where
         "running",
     );
 
-    let exe_path = if !req.executable.trim().is_empty() && game_dir.join(req.executable.trim()).is_file() {
-        game_dir.join(req.executable.trim())
-    } else {
-        find_first_exe_in_dir(&game_dir).unwrap_or_else(|| game_dir.join(&req.executable))
-    };
-
+    if Path::new(&req.executable).components().count() != 1
+        || !game_dir.join(&req.executable).is_file()
+    {
+        return Err("Select the game executable in its installation directory.".into());
+    }
+    let exe_path = game_dir.join(&req.executable);
     let pe = inspect_pe_executable(&exe_path);
-    let effective_api = if !req.api.trim().is_empty() {
-        req.api.clone()
-    } else {
-        infer_api_from_pe_and_dir(&pe, &game_dir).unwrap_or_else(|| "DX11".to_string())
-    };
+    if !pe.is_valid_pe || !matches!(pe.architecture.as_str(), "x86" | "x64") {
+        return Err("Select the actual x86 or x64 Windows game executable.".into());
+    }
+    let effective_api = infer_api_from_pe_and_dir(&pe, &game_dir)
+        .ok_or("Renderer ambiguous or unknown; automatic installation unavailable.")?;
+    if !matches!(effective_api.as_str(), "DX9_10" | "DX11" | "DX12")
+        && !(effective_api == "OpenGL" && pe.architecture == "x86")
+    {
+        return Err(format!(
+            "{effective_api} requires a separate integration; automatic installation unavailable."
+        ));
+    }
+    if req.is_multiplayer
+        || crate::scanner::detect_multiplayer_and_anticheat(
+            &crate::scanner::find_game_root_from_exe(&game_dir),
+            req.steam_app_id.as_deref(),
+        )
+        .0
+    {
+        return Err("Protected game detected; installation blocked.".into());
+    }
     let is_32bit = pe.architecture == "x86";
-    let primary_proxy = if pe.imported_dlls.iter().any(|d| d == "opengl32.dll") {
+    let primary_proxy = if effective_api == "OpenGL" {
         "opengl32.dll"
     } else {
         "dxgi.dll"
@@ -630,18 +723,33 @@ where
     );
 
     // Determine exact pipeline architecture required
-    let needs_feeder = is_32bit
-        || !matches!(
-            req.override_stack.as_str(),
-            "renodx" | "optiscaler_native"
+    let native = matches!(req.override_stack.as_str(), "renodx" | "optiscaler_native");
+    if native && (is_32bit || effective_api != "DX12" || !game_dir.join("nvngx_dlss.dll").is_file())
+    {
+        return Err(
+            "Native routes require an x64 DX12 executable and a local DLSS runtime.".into(),
         );
-    let wants_renodx_only = !is_32bit && req.override_stack == "renodx";
-    let wants_lumenite = matches!(
-        req.override_stack.as_str(),
-        "dlss5_feeder_lumenite" | "optiscaler_dx12_bridge" | "gitc_lumenite_traa" | "dxvk_dlss5_feeder"
-    );
-    let wants_d3d9_wrapper = effective_api == "DX9_10"
-        && (pe.imported_dlls.iter().any(|d| d == "d3d9.dll") || is_32bit);
+    }
+    let needs_feeder = !native;
+    let wants_renodx_only = req.override_stack == "renodx";
+    let wants_lumenite = req.override_stack == "dlss5_feeder_lumenite";
+    if !native
+        && !matches!(
+            req.override_stack.as_str(),
+            "dlss5_dx11_bridge"
+                | "optiscaler_dx12_bridge"
+                | "dlss5_feeder_lumenite"
+                | "dxvk_dlss5_feeder"
+        )
+    {
+        return Err("Selected stack has no verified automatic installation recipe.".into());
+    }
+    if (req.override_stack == "optiscaler_dx12_bridge" && effective_api != "DX11")
+        || (req.override_stack == "dxvk_dlss5_feeder" && effective_api != "DX9_10")
+    {
+        return Err("Selected stack does not match the executable renderer.".into());
+    }
+    let wants_d3d9_wrapper = pe.imported_dlls.iter().any(|d| d == "d3d9.dll");
 
     // STEP 2: Verify & Auto-Fetch Required Upstream Packages
     emit(
@@ -651,476 +759,308 @@ where
         "running",
     );
 
-    if find_cached_dlss_dll(paths, &req.selected_dlss_sr_version, "nvngx_dlss.dll").is_none()
-        && req.auto_download_missing
-    {
-        emit(
-            2,
-            "Verifying & Downloading Required Runtimes",
-            &format!(
-                "Downloading official NVIDIA nvngx_dlss.dll (v{})...",
-                req.selected_dlss_sr_version
-            ),
-            "running",
+    if !matches!(
+        req.selected_dlss_sr_version.as_str(),
+        "310.9.1" | "310.9.1.0"
+    ) || !matches!(
+        req.selected_dlss_neural_version.as_str(),
+        "310.9.16" | "310.9.16.0" | "5.1.0.2"
+    ) {
+        return Err(
+            "This recipe supports SR 310.9.1 and NR 310.9.16. Select the compatible runtimes."
+                .into(),
         );
-        downloads::download_dlss_to_cache(
-            paths,
-            &format!("dlss_sr_{}", req.selected_dlss_sr_version.replace('.', "_")),
-            &req.selected_dlss_sr_version,
-            "",
-        )?;
     }
-
-    if find_cached_dlss_dll(paths, &req.selected_dlss_neural_version, "nvngx_dlssnr.dll").is_none()
-        && req.auto_download_missing
-    {
-        emit(
-            2,
-            "Verifying & Downloading Required Runtimes",
-            "Downloading DLSS 5 Neural Rendering runtime (nvngx_dlssnr.dll)...",
-            "running",
-        );
-        downloads::download_dlssnr_runtime(paths, "dlss5_nr_5_1_0")?;
-    }
-
-    let mut required_dep_ids: Vec<(&str, &str)> = vec![("reshade_addon", "crosire/reshade")];
-    if wants_renodx_only {
-        required_dep_ids.push(("renodx", "clshortfuse/renodx"));
-    } else if !needs_feeder {
-        required_dep_ids.push(("optiscaler", "optiscaler/OptiScaler"));
-    } else {
-        required_dep_ids.push(("dlss5_feeder", "jlrouzies-fr/DLSS5-Feeder"));
-        required_dep_ids.push(("optiscaler", "optiscaler/OptiScaler"));
-        if wants_lumenite {
-            required_dep_ids.push(("lumenite_fx", "umar-afzaal/LumeniteFX"));
+    let manifest_file = game_dir.join(MANIFEST_FILE);
+    let prior = if manifest_file.exists() {
+        let raw = fs::read(&manifest_file).map_err(|e| e.to_string())?;
+        let manifest: StagedManifest = serde_json::from_slice(&raw).map_err(|_| {
+            "Invalid restoration manifest. Preserve the existing installation for manual recovery."
+        })?;
+        if manifest.game_id != req.game_id || manifest.override_stack != req.override_stack {
+            return Err("Restore the existing managed installation before changing stacks.".into());
         }
-        if wants_d3d9_wrapper {
-            required_dep_ids.push(("dgvoodoo2", "dege-diosg/dgVoodoo2"));
-        }
-    }
-
-    for (dep_id, repo) in &required_dep_ids {
-        let dep_dir = paths.deps_cache_dir.join(dep_id);
-        let needs_32bit_reshade =
-            *dep_id == "reshade_addon" && is_32bit && find_file_named_recursive(&dep_dir, "reshade32.dll", 3).is_none();
-
-        if (!is_dependency_dir_ready(dep_id, &dep_dir) || needs_32bit_reshade)
-            && req.auto_download_missing
+        if native
+            && !manifest
+                .backed_up_files
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case("nvngx_dlss.dll"))
         {
-            emit(
-                2,
-                "Verifying & Downloading Required Runtimes",
-                &format!("Fetching upstream package `{dep_id}` ({repo})..."),
-                "running",
+            return Err(
+                "No evidence of a native DLSS runtime in the original installation.".into(),
             );
-            // Allow optional dgvoodoo2 / lumenite_fx failure without aborting if core feeder succeeds
-            if let Err(e) = downloads::sync_and_download_github_repo(paths, dep_id, repo, false) {
-                if *dep_id != "dgvoodoo2" && *dep_id != "lumenite_fx" {
-                    return Err(e);
-                }
-            }
         }
-    }
-
-    emit(
-        2,
-        "Verifying & Downloading Required Runtimes",
-        "All required NGX and ReShade stack binaries verified in local cache.",
-        "done",
-    );
-
-    // STEP 3: Back Up Vanilla Game Files Safely
-    emit(
-        3,
-        "Backing Up Original Game Files",
-        "Preserving unmodified game DLLs and configuration files for 1-click restoration...",
-        "running",
-    );
-
-    let backup_dir = paths.backups_dir.join(slugify(&req.game_id));
-    fs::create_dir_all(&backup_dir)
-        .map_err(|e| format!("Failed creating backup folder: {e}"))?;
-
-    // Read any previously staged relative paths so re-installing/repairing NEVER overwrites a vanilla backup with our own modded DLL!
-    let prior_staged_set: HashSet<String> = fs::read_to_string(game_dir.join(MANIFEST_FILE))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<StagedManifest>(&raw).ok())
-        .map(|m| {
-            let mut set = HashSet::new();
-            for rel in m.staged_relative_paths {
-                set.insert(rel.to_lowercase());
-            }
-            for f in m.staged_files {
-                let clean = f.split(" (").next().unwrap_or(&f).trim().to_lowercase();
-                set.insert(clean);
-            }
-            set
+        Some(manifest)
+    } else {
+        None
+    };
+    let prior_staged_set: HashSet<String> = prior
+        .iter()
+        .flat_map(|m| m.staged_relative_paths.iter().chain(m.staged_files.iter()))
+        .map(|p| {
+            p.split(" (")
+                .next()
+                .unwrap_or(p)
+                .replace('\\', "/")
+                .to_lowercase()
         })
-        .unwrap_or_default();
+        .collect();
+    let secondary_proxy = if is_32bit || wants_renodx_only {
+        String::new()
+    } else {
+        pick_secondary_proxy_dll(&pe, &game_dir, &prior_staged_set)
+            .ok_or("No free imported DLL name for OptiScaler; automatic hook unavailable.")?
+    };
 
-    let secondary_proxy = pick_secondary_proxy_dll(&pe, &game_dir, &prior_staged_set);
-
-    let mut backed_up_files = Vec::new();
-    for protected in [
-        "nvngx_dlss.dll",
-        "nvngx_dlssg.dll",
-        "nvngx_dlssd.dll",
-        "nvngx_dlssnr.dll",
+    for name in [
         "dxgi.dll",
         "opengl32.dll",
         "d3d9.dll",
-        "winmm.dll",
-        "version.dll",
-        "dbghelp.dll",
+        "d3d11.dll",
+        "d3d10.dll",
+        "d3d10_1.dll",
         "ReShade.ini",
-        "ReShadePreset.ini",
         "OptiScaler.ini",
+        "nvngx.dll_dlssnr.dll",
     ] {
-        let src = game_dir.join(protected);
-        let dst = backup_dir.join(protected);
-        if dst.exists() {
-            backed_up_files.push(protected.to_string());
-            continue;
-        }
-        if src.exists() && src.is_file() && !prior_staged_set.contains(&protected.to_lowercase()) {
-            fs::copy(&src, &dst)
-                .map_err(|e| format!("Failed backing up {protected}: {e}"))?;
-            backed_up_files.push(protected.to_string());
+        if game_dir.join(name).exists() && !prior_staged_set.contains(&name.to_lowercase()) {
+            return Err(format!(
+                "Existing unmanaged {name}; wrapper compatibility unknown."
+            ));
         }
     }
+    for entry in fs::read_dir(&game_dir).map_err(|e| e.to_string())? {
+        let name = entry
+            .map_err(|e| e.to_string())?
+            .file_name()
+            .to_string_lossy()
+            .to_lowercase();
+        if (name.ends_with(".addon32") || name.ends_with(".addon64"))
+            && !prior_staged_set.contains(&name)
+        {
+            return Err(format!(
+                "Unmanaged ReShade add-on {name}; check compatibility before installing."
+            ));
+        }
+    }
+    let sr = downloads::installer_runtime(paths, false, req.auto_download_missing)?;
+    let nr = downloads::installer_runtime(paths, true, req.auto_download_missing)?;
+    let real_dir = game_dir;
+    let staging = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let game_dir = staging.path();
+    let consumer = if is_32bit {
+        game_dir.join("host64")
+    } else {
+        game_dir.to_owned()
+    };
+    stage(&sr, &consumer.join("nvngx_dlss.dll"))?;
+    stage(&nr, &consumer.join("nvngx_dlssnr.dll"))?;
 
+    // Each group is validated as a unit and refreshed once if anything is missing or stale.
+    let mut package =
+        |id: &str, repo: &str, files: &[(&str, PathBuf, &str)]| -> Result<(), String> {
+            let root = paths.deps_cache_dir.join(id);
+            let validate = || {
+                for (name, _, digest) in files {
+                    verify_pinned(&root.join(name), digest)?;
+                }
+                Ok::<(), String>(())
+            };
+            if validate().is_err() && req.auto_download_missing {
+                emit(2, "Downloading required package", id, "running");
+                downloads::sync_and_download_github_repo(paths, id, repo, false)?;
+            }
+            validate().map_err(|e| format!("{id}: {e}"))?;
+            for (name, dest, _) in files {
+                stage(&root.join(name), dest)?;
+            }
+            Ok(())
+        };
+
+    let mut reshade = vec![("ReShade64.dll", consumer.join("dxgi.dll"), RESHADE64)];
+    if is_32bit {
+        reshade.push(("ReShade32.dll", game_dir.join(primary_proxy), RESHADE32));
+    }
+    let shaders = game_dir.join("reshade-shaders/Shaders");
+    if needs_feeder {
+        reshade.push((
+            "Shaders/ReShade.fxh",
+            shaders.join("ReShade.fxh"),
+            RESHADE_HEADER,
+        ));
+    }
+    package("reshade_addon", "crosire/reshade", &reshade)?;
+    if needs_feeder {
+        let mut files = vec![(
+            "reshade-shaders/Shaders/DLSS5_Feed.fx",
+            shaders.join("DLSS5_Feed.fx"),
+            FEED_SHADER,
+        )];
+        if is_32bit {
+            files.push((
+                "dlss5-feed.addon32",
+                game_dir.join("dlss5-feed.addon32"),
+                FEED32,
+            ));
+            files.push((
+                "host64/dlss5-feed-host64.exe",
+                consumer.join("dlss5-feed-host64.exe"),
+                FEED_HOST,
+            ));
+        } else {
+            files.push((
+                "dlss5-feed.addon64",
+                game_dir.join("dlss5-feed.addon64"),
+                FEED64,
+            ));
+        }
+        package("dlss5_feeder", "jlrouzies-fr/DLSS5-Feeder", &files)?;
+    }
+    if wants_renodx_only {
+        package(
+            "renodx",
+            "RankFTW/rhi-repo",
+            &[(
+                "renodx-dlss5.addon64",
+                game_dir.join("renodx-dlss5.addon64"),
+                RENODX,
+            )],
+        )?;
+    } else {
+        let proxy = if is_32bit {
+            "winmm.dll"
+        } else {
+            &secondary_proxy
+        };
+        let mut files = vec![("OptiScaler.dll", consumer.join(proxy), OPTISCALER)];
+        files.extend(
+            OPTI_SUPPORT
+                .iter()
+                .map(|&(file, digest)| (file, consumer.join(file), digest)),
+        );
+        package(
+            "optiscaler",
+            "jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass",
+            &files,
+        )?;
+    }
+    if wants_lumenite {
+        let files: Vec<_> = LUMENITE
+            .iter()
+            .map(|&(file, digest)| (file, game_dir.join("reshade-shaders").join(file), digest))
+            .collect();
+        package("lumenite_fx", "umar-afzaal/LumeniteFX", &files)?;
+    }
+    if wants_d3d9_wrapper {
+        let (file, digest) = if is_32bit {
+            ("MS/x86/D3D9.dll", DGV_X86)
+        } else {
+            ("MS/x64/D3D9.dll", DGV_X64)
+        };
+        package(
+            "dgvoodoo2",
+            "dege-diosg/dgVoodoo2",
+            &[(file, game_dir.join("d3d9.dll"), digest)],
+        )?;
+        write_dgvoodoo_conf(&game_dir.join("dgVoodoo.conf"))?;
+    }
+    emit(
+        2,
+        "Verified release files",
+        "Required binaries match the architecture-specific release hashes.",
+        "done",
+    );
     emit(
         3,
-        "Backing Up Original Game Files",
-        &format!("Backed up {} original file(s) safely.", backed_up_files.len()),
-        "done",
-    );
-
-    // STEP 4: Deploy Architecture-Matched Hooks, Shaders & Neural Runtimes
-    emit(
-        4,
-        "Deploying Proxy DLLs, Add-ons & Neural Runtime",
-        &format!(
-            "Staging {} hooks into {}...",
-            pe.architecture,
-            game_dir.display()
-        ),
+        "Preparing restoration",
+        "Checking managed files and original backups.",
         "running",
     );
-
-    let mut staged_labels: Vec<String> = Vec::new();
-    let mut staged_rel_paths: Vec<String> = Vec::new();
-    let mut staged_dirs: Vec<String> = Vec::new();
-    let staged_count = std::cell::Cell::new(0usize);
-
-    let mut record_file = |rel: &str, label: Option<String>| {
-        let norm = rel.replace('\\', "/");
-        if !staged_rel_paths.iter().any(|p| p.eq_ignore_ascii_case(&norm)) {
-            staged_rel_paths.push(norm.clone());
-        }
-        let disp = label.unwrap_or(norm);
-        if !staged_labels.iter().any(|l| l == &disp) {
-            staged_labels.push(disp);
-            staged_count.set(staged_count.get() + 1);
-        }
-    };
-
-    let reshade_cache = paths.deps_cache_dir.join("reshade_addon");
-    let feeder_cache = paths.deps_cache_dir.join("dlss5_feeder");
-    let optiscaler_cache = paths.deps_cache_dir.join("optiscaler");
-    let renodx_cache = paths.deps_cache_dir.join("renodx");
-    let lumenite_cache = paths.deps_cache_dir.join("lumenite_fx");
-    let dgvoodoo_cache = paths.deps_cache_dir.join("dgvoodoo2");
-
-    let cached_sr_dll = find_cached_dlss_dll(paths, &req.selected_dlss_sr_version, "nvngx_dlss.dll")
-        .or_else(|| {
-            find_file_named_recursive(
-                &paths.deps_cache_dir.join("nvidia_dlss_sdk"),
-                "nvngx_dlss.dll",
-                3,
-            )
-        });
-    let cached_nr_dll =
-        find_cached_dlss_dll(paths, &req.selected_dlss_neural_version, "nvngx_dlssnr.dll")
-            .or_else(|| find_file_named_recursive(&renodx_cache, "nvngx_dlssnr.dll", 3));
-
-    if is_32bit {
-        // === 32-BIT GAME ARCHITECTURE (32-bit ReShade + dlss5-feed.addon32 + 64-bit host64\ companion) ===
-        let reshade32 = find_file_named_recursive(&reshade_cache, "reshade32.dll", 3)
-            .ok_or_else(|| "Missing ReShade32.dll in cache for 32-bit game executable.".to_string())?;
-        let reshade64 = find_file_named_recursive(&reshade_cache, "reshade64.dll", 3)
-            .ok_or_else(|| "Missing ReShade64.dll in cache for 64-bit neural host.".to_string())?;
-        let addon32 = find_file_named_recursive(&feeder_cache, "dlss5-feed.addon32", 3)
-            .ok_or_else(|| "Missing dlss5-feed.addon32 in DLSS5-Feeder cache.".to_string())?;
-        let host64_exe = find_file_named_recursive(&feeder_cache, "dlss5-feed-host64.exe", 4)
-            .ok_or_else(|| "Missing dlss5-feed-host64.exe in DLSS5-Feeder cache.".to_string())?;
-        let nr_dll = cached_nr_dll.ok_or_else(|| {
-            "Missing nvngx_dlssnr.dll in local cache — check internet connection and retry.".to_string()
-        })?;
-        let sr_dll = cached_sr_dll.ok_or_else(|| {
-            "Missing nvngx_dlss.dll in local cache — check internet connection and retry.".to_string()
-        })?;
-
-        fs::copy(&reshade32, game_dir.join(primary_proxy))
-            .map_err(|e| format!("Failed copying 32-bit {primary_proxy}: {e}"))?;
-        record_file(
-            primary_proxy,
-            Some(format!("{primary_proxy} (ReShade 32-bit Hook)")),
-        );
-
-        fs::copy(&addon32, game_dir.join("dlss5-feed.addon32"))
-            .map_err(|e| format!("Failed copying dlss5-feed.addon32: {e}"))?;
-        record_file("dlss5-feed.addon32", None);
-
-        stage_feeder_and_lumenite_shaders(
-            &feeder_cache,
-            &reshade_cache,
-            if wants_lumenite { Some(&lumenite_cache) } else { None },
-            &game_dir,
-            &mut record_file,
-        )?;
-        staged_dirs.push("reshade-shaders".to_string());
-
-        // Optional D3D9 -> DX11 wrapper for 32-bit D3D9 games
-        if wants_d3d9_wrapper && !game_dir.join("d3d9.dll").exists() {
-            if let Some(d3d9_x86) = find_d3d9_for_arch(&dgvoodoo_cache, "x86") {
-                if fs::copy(&d3d9_x86, game_dir.join("d3d9.dll")).is_ok() {
-                    record_file("d3d9.dll", Some("d3d9.dll (dgVoodoo2 x86 D3D9->DX11)".to_string()));
-                    write_dgvoodoo_conf(&game_dir.join("dgVoodoo.conf"));
-                    record_file("dgVoodoo.conf", None);
-                }
-            }
-        }
-
-        // Populate host64/ 64-bit out-of-process neural companion
-        let host64_dir = game_dir.join("host64");
-        fs::create_dir_all(&host64_dir)
-            .map_err(|e| format!("Failed creating host64 directory: {e}"))?;
-        staged_dirs.push("host64".to_string());
-
-        fs::copy(&host64_exe, host64_dir.join("dlss5-feed-host64.exe"))
-            .map_err(|e| format!("Failed staging dlss5-feed-host64.exe: {e}"))?;
-        record_file("host64/dlss5-feed-host64.exe", None);
-
-        fs::copy(&reshade64, host64_dir.join("dxgi.dll"))
-            .map_err(|e| format!("Failed staging host64/dxgi.dll: {e}"))?;
-        record_file("host64/dxgi.dll", None);
-
-        fs::copy(&sr_dll, host64_dir.join("nvngx_dlss.dll"))
-            .map_err(|e| format!("Failed staging host64/nvngx_dlss.dll: {e}"))?;
-        record_file(
-            "host64/nvngx_dlss.dll",
-            Some(format!("host64/nvngx_dlss.dll (v{})", req.selected_dlss_sr_version)),
-        );
-
-        fs::copy(&nr_dll, host64_dir.join("nvngx_dlssnr.dll"))
-            .map_err(|e| format!("Failed staging host64/nvngx_dlssnr.dll: {e}"))?;
-        record_file(
-            "host64/nvngx_dlssnr.dll",
-            Some(format!(
-                "host64/nvngx_dlssnr.dll (v{})",
-                req.selected_dlss_neural_version
-            )),
-        );
-
-        stage_64bit_consumer_into_dir(&optiscaler_cache, &renodx_cache, &host64_dir, "winmm.dll")?;
-        if host64_dir.join("winmm.dll").exists() {
-            record_file(
-                "host64/winmm.dll",
-                Some("host64/winmm.dll (OptiScaler-NR x64)".to_string()),
-            );
-        } else if host64_dir.join("renodx-dlss5.addon64").exists() {
-            record_file("host64/renodx-dlss5.addon64", None);
-        }
-
-        fs::write(host64_dir.join("ReShade.ini"), "[GENERAL]\n[ADDON]\nAddonPath=.\\\n")
-            .map_err(|e| format!("Failed writing host64/ReShade.ini: {e}"))?;
-        record_file("host64/ReShade.ini", None);
-
-        let host_opti_ini = build_optiscaler_nr_ini(req);
-        fs::write(host64_dir.join("OptiScaler.ini"), host_opti_ini)
-            .map_err(|e| format!("Failed writing host64/OptiScaler.ini: {e}"))?;
-        record_file("host64/OptiScaler.ini", None);
-    } else {
-        // === 64-BIT GAME ARCHITECTURE ===
-        let sr_dll = cached_sr_dll.ok_or_else(|| {
-            "Missing nvngx_dlss.dll in local cache — check internet connection and retry.".to_string()
-        })?;
-        fs::copy(&sr_dll, game_dir.join("nvngx_dlss.dll"))
-            .map_err(|e| format!("Failed staging nvngx_dlss.dll: {e}"))?;
-        record_file(
-            "nvngx_dlss.dll",
-            Some(format!("nvngx_dlss.dll (v{})", req.selected_dlss_sr_version)),
-        );
-
-        if let Some(nr_dll) = cached_nr_dll {
-            fs::copy(&nr_dll, game_dir.join("nvngx_dlssnr.dll"))
-                .map_err(|e| format!("Failed staging nvngx_dlssnr.dll: {e}"))?;
-            record_file(
-                "nvngx_dlssnr.dll",
-                Some(format!(
-                    "nvngx_dlssnr.dll (v{})",
-                    req.selected_dlss_neural_version
-                )),
-            );
-        } else {
-            return Err("Missing nvngx_dlssnr.dll in local cache — download DLSS 5 Neural Runtime in Settings or retry with internet enabled.".to_string());
-        }
-
-        // Stage ReShade64.dll as primary proxy (dxgi.dll or opengl32.dll)
-        if let Some(reshade64) = find_file_named_recursive(&reshade_cache, "reshade64.dll", 3) {
-            fs::copy(&reshade64, game_dir.join(primary_proxy))
-                .map_err(|e| format!("Failed staging {primary_proxy}: {e}"))?;
-            record_file(
-                primary_proxy,
-                Some(format!("{primary_proxy} (ReShade 64-bit Add-on Host)")),
-            );
-        } else if req.override_stack == "optiscaler_native" {
-            // OptiScaler-only fallback if ReShade64.dll wasn't requested
-            let opti_dll = find_optiscaler_dll(&optiscaler_cache).ok_or_else(|| {
-                "Missing OptiScaler.dll in local cache.".to_string()
-            })?;
-            fs::copy(&opti_dll, game_dir.join(primary_proxy))
-                .map_err(|e| format!("Failed staging {primary_proxy}: {e}"))?;
-            record_file(
-                primary_proxy,
-                Some(format!("{primary_proxy} (OptiScaler-NR Hook)")),
-            );
-        } else {
-            return Err("Missing ReShade64.dll in local cache.".to_string());
-        }
-
-        if wants_renodx_only {
-            let renodx_addon = find_file_named_recursive(&renodx_cache, "renodx-dlss5.addon64", 3)
-                .or_else(|| find_file_named_recursive(&renodx_cache, "renodx.addon64", 3))
-                .ok_or_else(|| "Missing renodx-dlss5.addon64 in local cache.".to_string())?;
-            fs::copy(&renodx_addon, game_dir.join("renodx-dlss5.addon64"))
-                .map_err(|e| format!("Failed staging renodx-dlss5.addon64: {e}"))?;
-            record_file("renodx-dlss5.addon64", None);
-        } else if !needs_feeder {
-            // optiscaler_native alongside ReShade64 (if ReShade64 took dxgi.dll, OptiScaler takes secondary_proxy!)
-            if game_dir.join(primary_proxy).exists()
-                && find_file_named_recursive(&reshade_cache, "reshade64.dll", 3).is_some()
-            {
-                stage_64bit_consumer_into_dir(
-                    &optiscaler_cache,
-                    &renodx_cache,
-                    &game_dir,
-                    &secondary_proxy,
-                )?;
-                if game_dir.join(&secondary_proxy).exists() {
-                    record_file(
-                        &secondary_proxy,
-                        Some(format!("{secondary_proxy} (OptiScaler-NR Hook)")),
-                    );
-                }
-            } else {
-                copy_optiscaler_support_dir(&optiscaler_cache, &game_dir);
-            }
-            if game_dir.join("OptiScaler").is_dir() {
-                staged_dirs.push("OptiScaler".to_string());
-            }
-        } else {
-            // Full 64-bit DLSS5-Feeder + Shader + Neural Consumer stack (DX11, DX12 no-DLSS, Vulkan, DX9/10)
-            let addon64 = find_file_named_recursive(&feeder_cache, "dlss5-feed.addon64", 3)
-                .or_else(|| find_file_named_recursive(&feeder_cache, "dlss5-feeder.addon64", 3))
-                .ok_or_else(|| "Missing dlss5-feed.addon64 in DLSS5-Feeder cache.".to_string())?;
-            fs::copy(&addon64, game_dir.join("dlss5-feed.addon64"))
-                .map_err(|e| format!("Failed staging dlss5-feed.addon64: {e}"))?;
-            record_file("dlss5-feed.addon64", None);
-
-            if let Some(helper64) =
-                find_file_named_recursive(&feeder_cache, "dlss5-feed-helper.addon64", 3)
-            {
-                if fs::copy(&helper64, game_dir.join("dlss5-feed-helper.addon64")).is_ok() {
-                    record_file("dlss5-feed-helper.addon64", None);
-                }
-            }
-
-            stage_feeder_and_lumenite_shaders(
-                &feeder_cache,
-                &reshade_cache,
-                if wants_lumenite { Some(&lumenite_cache) } else { None },
-                &game_dir,
-                &mut record_file,
-            )?;
-            staged_dirs.push("reshade-shaders".to_string());
-
-            stage_64bit_consumer_into_dir(
-                &optiscaler_cache,
-                &renodx_cache,
-                &game_dir,
-                &secondary_proxy,
-            )?;
-            if game_dir.join(&secondary_proxy).exists() {
-                record_file(
-                    &secondary_proxy,
-                    Some(format!("{secondary_proxy} (OptiScaler-NR Consumer)")),
-                );
-            } else if game_dir.join("renodx-dlss5.addon64").exists() {
-                record_file("renodx-dlss5.addon64", None);
-            }
-            if game_dir.join("OptiScaler").is_dir() {
-                staged_dirs.push("OptiScaler".to_string());
-            }
-
-            if wants_d3d9_wrapper && !game_dir.join("d3d9.dll").exists() {
-                if let Some(d3d9_x64) = find_d3d9_for_arch(&dgvoodoo_cache, "x64") {
-                    if fs::copy(&d3d9_x64, game_dir.join("d3d9.dll")).is_ok() {
-                        record_file("d3d9.dll", Some("d3d9.dll (dgVoodoo2 x64 D3D9->DX11)".to_string()));
-                        write_dgvoodoo_conf(&game_dir.join("dgVoodoo.conf"));
-                        record_file("dgVoodoo.conf", None);
-                    }
-                }
-            }
+    let backup_dir = paths.backups_dir.join(slugify(&req.game_id));
+    let mut backed_up_files = prior
+        .as_ref()
+        .map(|m| m.backed_up_files.clone())
+        .unwrap_or_default();
+    for name in &backed_up_files {
+        if !backup_dir.join(name).is_file() {
+            return Err(format!("Missing original backup: {name}"));
         }
     }
-
+    emit(
+        3,
+        "Preparing restoration",
+        "Original backups checked.",
+        "done",
+    );
     emit(
         4,
-        "Deploying Proxy DLLs, Add-ons & Neural Runtime",
-        &format!("Staged {} runtime file(s).", staged_count.get()),
+        "Staged release packages",
+        "Prepared a temporary installation outside the game directory.",
         "done",
     );
 
-    // STEP 5: Write ReShade.ini, ReShadePreset.ini & OptiScaler.ini Configurations
-    emit(
-        5,
-        "Writing ReShade & Neural Rendering Configs",
-        "Configuring automatic DLSS5_Feed.fx preset, [DlssNr] Enabled=true, and in-game overlay hotkeys...",
-        "running",
-    );
-
-    let reshade_ini = build_reshade_ini(needs_feeder);
-    fs::write(game_dir.join("ReShade.ini"), reshade_ini)
-        .map_err(|e| format!("Failed writing ReShade.ini: {e}"))?;
-    record_file("ReShade.ini", None);
-
+    fs::write(
+        game_dir.join("ReShade.ini"),
+        build_reshade_ini(needs_feeder),
+    )
+    .map_err(|e| e.to_string())?;
     if needs_feeder {
-        let has_lumaflow = game_dir
-            .join("reshade-shaders")
-            .join("Shaders")
-            .join("lumenite_lumaflow.fx")
-            .is_file();
-        let preset_ini = build_reshade_preset_ini(has_lumaflow);
-        fs::write(game_dir.join("ReShadePreset.ini"), preset_ini)
-            .map_err(|e| format!("Failed writing ReShadePreset.ini: {e}"))?;
-        record_file("ReShadePreset.ini", None);
+        fs::write(
+            game_dir.join("ReShadePreset.ini"),
+            build_reshade_preset_ini(wants_lumenite),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if !wants_renodx_only {
+        fs::write(
+            consumer.join("OptiScaler.ini"),
+            build_optiscaler_nr_ini(req),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if is_32bit {
+        fs::write(consumer.join("ReShade.ini"), build_reshade_ini(false))
+            .map_err(|e| e.to_string())?;
     }
 
-    if !is_32bit {
-        let opti_ini = build_optiscaler_nr_ini(req);
-        fs::write(game_dir.join("OptiScaler.ini"), opti_ini)
-            .map_err(|e| format!("Failed writing OptiScaler.ini: {e}"))?;
-        record_file("OptiScaler.ini", None);
+    let mut all_files = Vec::new();
+    crate::deployment::collect(game_dir, Path::new(""), &mut all_files)
+        .map_err(|e| e.to_string())?;
+    let mut staged_rel_paths: Vec<String> = all_files
+        .iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect();
+    staged_rel_paths.sort();
+    // Previous managed files must remain tracked when repairing an older recipe.
+    let staged_labels = staged_rel_paths.clone();
+    if let Some(m) = &prior {
+        staged_rel_paths.extend(
+            m.staged_relative_paths
+                .iter()
+                .filter(|p| !staged_labels.contains(p) && real_dir.join(p).is_file())
+                .cloned(),
+        );
     }
-
+    let originals: Vec<_> = ["nvngx_dlss.dll", "nvngx_dlssnr.dll", "ReShadePreset.ini"]
+        .into_iter()
+        .filter(|p| {
+            game_dir.join(p).is_file()
+                && real_dir.join(p).is_file()
+                && !prior_staged_set.contains(&p.to_lowercase())
+        })
+        .collect();
+    backed_up_files.extend(originals.iter().map(|p| p.to_string()));
+    let staged_dirs = ["host64", "OptiScaler", "reshade-shaders"]
+        .into_iter()
+        .filter(|p| game_dir.join(p).is_dir())
+        .map(str::to_owned)
+        .collect();
     let manifest = StagedManifest {
         game_id: req.game_id.clone(),
         override_stack: req.override_stack.clone(),
         exe_architecture: pe.architecture.clone(),
         dlss_sr_version: req.selected_dlss_sr_version.clone(),
-        dlss_neural_version: req.selected_dlss_neural_version.clone(),
+        dlss_neural_version: "310.9.16".into(),
         staged_files: staged_labels.clone(),
         staged_relative_paths: staged_rel_paths,
         staged_dirs,
@@ -1135,7 +1075,7 @@ where
     emit(
         5,
         "Writing ReShade & Neural Rendering Configs",
-        "Wrote ReShade.ini, ReShadePreset.ini, and OptiScaler.ini.",
+        "Prepared the configuration files required by the selected route.",
         "done",
     );
 
@@ -1147,24 +1087,30 @@ where
         "running",
     );
 
-    let inspection = inspect_game_dlss5_on_disk(
-        paths,
-        &req.game_id,
-        &req.install_path,
-        &req.executable,
-    );
+    let mut transaction =
+        crate::deployment::Deployment::prepare(&game_dir, &real_dir, &prior_staged_set)?;
+    fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
+    for name in originals {
+        // Prepare in the backup directory so an interrupted copy cannot become a valid backup.
+        let tmp = tempfile::NamedTempFile::new_in(&backup_dir).map_err(|e| e.to_string())?;
+        fs::copy(real_dir.join(name), tmp.path()).map_err(|e| e.to_string())?;
+        tmp.persist(backup_dir.join(name))
+            .map_err(|e| e.to_string())?;
+    }
+    transaction.apply()?;
+    let game_dir = real_dir;
+    let inspection =
+        inspect_game_dlss5_on_disk(paths, &req.game_id, &req.install_path, &req.executable);
 
     if !inspection.installed {
-        let err_msg = format!(
-            "Post-install verification failed: {}",
-            inspection.summary
-        );
+        let err_msg = format!("Post-install verification failed: {}", inspection.summary);
         emit(6, "Verifying Installed Files on Disk", &err_msg, "error");
+        transaction.rollback()?;
         return Err(err_msg);
     }
 
     let done_msg = format!(
-        "Verified DLSS 5 Neural Rendering ({}) in {}. Launch the game and press Alt+C (DLSS 5 Feeder) or Home (ReShade) to verify live!",
+        "Installed files ({}) in {}. Neural rendering has not been confirmed at runtime.",
         pe.architecture,
         game_dir.display()
     );
@@ -1187,6 +1133,9 @@ pub fn uninstall_dlss5_from_game_dir(
     game_id: &str,
     install_path: &str,
 ) -> Result<Dlss5OperationResult, String> {
+    let _guard = INSTALL_LOCK
+        .lock()
+        .map_err(|_| "Previous installer operation was interrupted")?;
     let game_dir = PathBuf::from(install_path);
     if !game_dir.exists() || !game_dir.is_dir() {
         return Err(format!(
@@ -1197,50 +1146,55 @@ pub fn uninstall_dlss5_from_game_dir(
 
     let manifest_path = game_dir.join(MANIFEST_FILE);
     let backup_dir = paths.backups_dir.join(slugify(game_id));
-    let mut restored_files = Vec::new();
-
-    if let Ok(raw) = fs::read_to_string(&manifest_path) {
-        if let Ok(manifest) = serde_json::from_str::<StagedManifest>(&raw) {
-            for rel in &manifest.staged_relative_paths {
-                let target = game_dir.join(rel);
-                if target.exists() && target.is_file() {
-                    let _ = fs::remove_file(&target);
-                }
-            }
-            for staged in &manifest.staged_files {
-                let clean_name = staged.split(" (").next().unwrap_or(staged).trim();
-                let target = game_dir.join(clean_name);
-                if target.exists() && target.is_file() {
-                    let _ = fs::remove_file(&target);
-                }
-            }
-            for dir_rel in &manifest.staged_dirs {
-                let d = game_dir.join(dir_rel);
-                if dir_rel == "host64" || dir_rel == "OptiScaler" {
-                    let _ = fs::remove_dir_all(&d);
-                } else if dir_rel == "reshade-shaders" {
-                    remove_empty_dirs_recursive(&d);
-                }
-            }
-        }
-        let _ = fs::remove_file(&manifest_path);
+    let raw = fs::read(&manifest_path)
+        .map_err(|e| format!("Cannot read the managed restoration manifest: {e}"))?;
+    let manifest: StagedManifest =
+        serde_json::from_slice(&raw).map_err(|e| format!("Invalid restoration manifest: {e}"))?;
+    if manifest.game_id != game_id {
+        return Err("Restoration manifest belongs to a different game.".into());
     }
-
-    if backup_dir.exists() {
-        if let Ok(entries) = fs::read_dir(&backup_dir) {
-            for entry in entries.flatten() {
-                let src = entry.path();
-                if src.is_file() {
-                    if let Some(name) = src.file_name().and_then(|s| s.to_str()) {
-                        let dst = game_dir.join(name);
-                        fs::copy(&src, &dst)
-                            .map_err(|e| format!("Failed restoring original {name}: {e}"))?;
-                        restored_files.push(name.to_string());
-                    }
-                }
-            }
+    let restored_files = manifest.backed_up_files;
+    let mut files = manifest.staged_relative_paths;
+    files.extend(
+        manifest
+            .staged_files
+            .iter()
+            .map(|p| p.split(" (").next().unwrap_or(p).to_owned()),
+    );
+    files.sort();
+    files.dedup();
+    for rel in files.iter().chain(restored_files.iter()) {
+        let path = Path::new(rel);
+        if path
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            || path.ancestors().any(|p| game_dir.join(p).is_symlink())
+        {
+            return Err(format!("Unsafe restoration path: {rel}"));
         }
-        let _ = fs::remove_dir_all(&backup_dir);
+    }
+    for rel in &restored_files {
+        if !backup_dir.join(rel).is_file() {
+            return Err(format!("Missing original backup: {rel}"));
+        }
+    }
+    // Retain the manifest and backups through any failed restore so that it can be retried.
+    for rel in files {
+        if !restored_files.contains(&rel) && game_dir.join(&rel).is_file() {
+            fs::remove_file(game_dir.join(rel)).map_err(|e| e.to_string())?;
+        }
+    }
+    for rel in &restored_files {
+        fs::copy(backup_dir.join(rel), game_dir.join(rel)).map_err(|e| e.to_string())?;
+    }
+    for dir in manifest.staged_dirs {
+        if matches!(dir.as_str(), "host64" | "OptiScaler" | "reshade-shaders") {
+            remove_empty_dirs_recursive(&game_dir.join(dir));
+        }
+    }
+    fs::remove_file(manifest_path).map_err(|e| e.to_string())?;
+    if backup_dir.exists() {
+        fs::remove_dir_all(backup_dir.as_path()).map_err(|e| e.to_string())?;
     }
 
     let post_inspect = inspect_game_dlss5_on_disk(paths, game_id, install_path, "");
@@ -1251,7 +1205,10 @@ pub fn uninstall_dlss5_from_game_dir(
         backed_up_files: restored_files.clone(),
         backup_dir: backup_dir.to_string_lossy().to_string(),
         message: if restored_files.is_empty() {
-            format!("Removed all staged DLSS 5 files from {}.", game_dir.display())
+            format!(
+                "Removed all staged DLSS 5 files from {}.",
+                game_dir.display()
+            )
         } else {
             format!(
                 "Removed staged DLSS 5 files and restored {} original backed-up file(s) in {}.",
@@ -1267,7 +1224,7 @@ fn pick_secondary_proxy_dll(
     pe: &PeInspection,
     game_dir: &Path,
     prior_staged: &HashSet<String>,
-) -> String {
+) -> Option<String> {
     let candidates = [
         "winmm.dll",
         "version.dll",
@@ -1280,101 +1237,16 @@ fn pick_secondary_proxy_dll(
         let imported = pe.imported_dlls.iter().any(|d| d == cand);
         let occupied = game_dir.join(cand).exists() && !prior_staged.contains(cand);
         if imported && !occupied {
-            return cand.to_string();
+            return Some(cand.to_string());
         }
     }
-    for cand in candidates {
-        let occupied = game_dir.join(cand).exists() && !prior_staged.contains(cand);
-        if !occupied {
-            return cand.to_string();
-        }
-    }
-    "winmm.dll".to_string()
+    None
 }
 
-fn find_optiscaler_dll(optiscaler_cache: &Path) -> Option<PathBuf> {
-    find_file_named_recursive(optiscaler_cache, "optiscaler.dll", 3)
-        .or_else(|| find_file_named_recursive(optiscaler_cache, "nvngx.dll", 3))
-}
-
-fn stage_64bit_consumer_into_dir(
-    optiscaler_cache: &Path,
-    renodx_cache: &Path,
-    dest_dir: &Path,
-    consumer_dll_name: &str,
-) -> Result<(), String> {
-    if let Some(opti_dll) = find_optiscaler_dll(optiscaler_cache) {
-        fs::copy(&opti_dll, dest_dir.join(consumer_dll_name))
-            .map_err(|e| format!("Failed copying OptiScaler consumer {consumer_dll_name}: {e}"))?;
-        copy_optiscaler_support_dir(optiscaler_cache, dest_dir);
-        return Ok(());
-    }
-    if let Some(renodx_addon) = find_file_named_recursive(renodx_cache, "renodx-dlss5.addon64", 3)
-        .or_else(|| find_file_named_recursive(renodx_cache, "renodx.addon64", 3))
-    {
-        fs::copy(&renodx_addon, dest_dir.join("renodx-dlss5.addon64"))
-            .map_err(|e| format!("Failed copying renodx-dlss5.addon64: {e}"))?;
-        return Ok(());
-    }
-    Err("Neither OptiScaler.dll nor renodx-dlss5.addon64 was found in local cache.".to_string())
-}
-
-fn copy_optiscaler_support_dir(optiscaler_cache: &Path, dest_dir: &Path) {
-    if let Some(sub) = find_subdir_named_recursive(optiscaler_cache, "optiscaler", 2) {
-        let _ = copy_dir_recursive(&sub, &dest_dir.join("OptiScaler"));
-    }
-}
-
-fn stage_feeder_and_lumenite_shaders<R>(
-    feeder_cache: &Path,
-    reshade_cache: &Path,
-    lumenite_cache: Option<&Path>,
-    game_dir: &Path,
-    record_file: &mut R,
-) -> Result<(), String>
-where
-    R: FnMut(&str, Option<String>),
-{
-    let shaders_out = game_dir.join("reshade-shaders").join("Shaders");
-    let textures_out = game_dir.join("reshade-shaders").join("Textures");
-    fs::create_dir_all(&shaders_out)
-        .map_err(|e| format!("Failed creating reshade-shaders/Shaders: {e}"))?;
-    fs::create_dir_all(&textures_out)
-        .map_err(|e| format!("Failed creating reshade-shaders/Textures: {e}"))?;
-
-    let feed_fx = find_file_named_recursive(feeder_cache, "dlss5_feed.fx", 4)
-        .ok_or_else(|| "Missing DLSS5_Feed.fx in DLSS5-Feeder cache.".to_string())?;
-    fs::copy(&feed_fx, shaders_out.join("DLSS5_Feed.fx"))
-        .map_err(|e| format!("Failed copying DLSS5_Feed.fx: {e}"))?;
-    record_file("reshade-shaders/Shaders/DLSS5_Feed.fx", None);
-
-    for header in ["ReShade.fxh", "ReShadeUI.fxh", "DrawText.fxh"] {
-        if let Some(hdr_src) = find_file_named_recursive(reshade_cache, &header.to_lowercase(), 3) {
-            if fs::copy(&hdr_src, shaders_out.join(header)).is_ok() {
-                record_file(&format!("reshade-shaders/Shaders/{header}"), None);
-            }
-        }
-    }
-
-    if let Some(lum_root) = lumenite_cache {
-        if lum_root.exists() {
-            if let Some(lum_shaders) = find_subdir_named_recursive(lum_root, "shaders", 3) {
-                let mut copied = Vec::new();
-                copy_dir_filtered_track(&lum_shaders, &shaders_out, "reshade-shaders/Shaders", &mut copied);
-                for rel in copied {
-                    record_file(&rel, None);
-                }
-            }
-            if let Some(lum_tex) = find_subdir_named_recursive(lum_root, "textures", 3) {
-                let mut copied = Vec::new();
-                copy_dir_filtered_track(&lum_tex, &textures_out, "reshade-shaders/Textures", &mut copied);
-                for rel in copied {
-                    record_file(&rel, None);
-                }
-            }
-        }
-    }
-
+fn stage(src: &Path, dest: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest.parent().ok_or("Invalid staging path")?)
+        .and_then(|_| fs::copy(src, dest))
+        .map_err(|e| format!("Cannot stage {}: {e}", dest.display()))?;
     Ok(())
 }
 
@@ -1389,9 +1261,9 @@ fn build_reshade_ini(with_preset: bool) -> String {
     )
 }
 
-fn build_reshade_preset_ini(has_lumaflow: bool) -> String {
-    if has_lumaflow {
-        "Techniques=LumaFlow@lumenite_lumaflow.fx,DLSS5_Feed@DLSS5_Feed.fx\nTechniqueSorting=LumaFlow@lumenite_lumaflow.fx,DLSS5_Feed@DLSS5_Feed.fx\n\n[DLSS5_Feed.fx]\nPreprocessorDefinitions=DLSS5_MV_PROVIDER=2\n".to_string()
+fn build_reshade_preset_ini(use_lumenite_kernel: bool) -> String {
+    if use_lumenite_kernel {
+        "Techniques=Lumenite_Kernel@lumenite_Kernel.fx,DLSS5_Feed@DLSS5_Feed.fx\nTechniqueSorting=Lumenite_Kernel@lumenite_Kernel.fx,DLSS5_Feed@DLSS5_Feed.fx\n\n[DLSS5_Feed.fx]\nPreprocessorDefinitions=DLSS5_MV_PROVIDER=3\n".to_string()
     } else {
         "Techniques=DLSS5_Feed@DLSS5_Feed.fx\n\n[DLSS5_Feed.fx]\nPreprocessorDefinitions=DLSS5_MV_PROVIDER=5\n".to_string()
     }
@@ -1405,59 +1277,130 @@ fn build_optiscaler_nr_ini(req: &InstallDlss5Request) -> String {
         _ => "2.0",
     };
     format!(
-        "; Generated by ngx-inspector v{}\n; Game: {}\n\n[DlssNr]\nEnabled=true\nRenderScalePercent={}\n\n[DLSS]\nEnabled=true\nRenderPresetOverride=true\n\n[Upscalers]\nDx12Upscaler=dlss\nDx11Upscaler=dlss\nVulkanUpscaler=dlss\nOverrideMode={}\nQualityRatio={}\n\n[Spoofing]\nDxgi=false\nStreamlineSpoofing=false\n\n[Menu]\nOverlayMenu=true\nShortcutKey=45\n\n[DLSS5Neural]\nStack={}\nNeuralVersion={}\nNeuralModelScalePercent={}\nNexus222FrameGenMode={}\nNexus222Profile={}\n",
+        "; Generated by ngx-inspector v{}\n; Game: {}\n\n[DlssNr]\nEnabled=true\nRenderScalePercent={}\n\n[DLSS]\nEnabled=true\nRenderPresetOverride=true\n\n[Upscalers]\nDx12Upscaler=dlss\nDx11Upscaler=dlss\nVulkanUpscaler=dlss\nOverrideMode={}\nQualityRatio={}\n\n[Log]\nLogToFile=true\nLogLevel=2\n\n[Spoofing]\nDxgi=false\nStreamlineSpoofing=false\n\n[Menu]\nOverlayMenu=true\nShortcutKey=45\n\n[DLSS5Neural]\nStack={}\nNeuralVersion={}\nNeuralModelScalePercent={}\nNexus222FrameGenMode={}\nNexus222Profile={}\n",
         env!("CARGO_PKG_VERSION"),
         req.game_title,
         req.neural_model_scale,
         req.upscaler_mode,
         quality_ratio,
         req.override_stack,
-        req.selected_dlss_neural_version,
+        "310.9.16",
         req.neural_model_scale,
         req.nexus222_fg_mode,
         req.nexus222_perf_profile
     )
 }
 
-fn write_dgvoodoo_conf(path: &Path) {
+fn write_dgvoodoo_conf(path: &Path) -> Result<(), String> {
     let conf = "[General]\nOutputAPI = d3d11_fl11_0\nFullScreenOutput = default\n\n[DirectX]\nVRAM = 2048\nFiltering = appdriven\ndgVoodooWatermark = false\nFastVideoMemoryAccess = true\n";
-    let _ = fs::write(path, conf);
+    fs::write(path, conf).map_err(|e| e.to_string())
 }
 
-fn find_d3d9_for_arch(dgvoodoo_cache: &Path, arch: &str) -> Option<PathBuf> {
-    if !dgvoodoo_cache.exists() {
-        return None;
-    }
-    let sub = if arch == "x86" { "x86" } else { "x64" };
-    if let Some(arch_dir) = find_subdir_named_recursive(dgvoodoo_cache, sub, 3) {
-        if let Some(dll) = find_file_named_recursive(&arch_dir, "d3d9.dll", 1) {
-            return Some(dll);
+pub(crate) const RESHADE64: &str =
+    "0cee63f9c9f13f3ac909c5b4903f4dbb4b719a7ab3b4f13b0deaf83c814b94f7";
+pub(crate) const RESHADE32: &str =
+    "da430e0a9c6eecefa0d1b27d05e16c426fb5d04e808b194d914eaac4b31bc0f8";
+pub(crate) const RENODX: &str = "79871879324053d49931a9f8c1865fcb83e8146df4a56b146d7a8a14cc7e70fe";
+pub(crate) const OPTISCALER: &str =
+    "dcd43b2438539acc694ddade5821ae67a99b02cd24ade2f63053ece6edf37b2c";
+pub(crate) const DGV_X86: &str = "060cb161eb7a0c608a520185f0b334db325ad71d69016bc26060c9d5b9651f7d";
+pub(crate) const DGV_X64: &str = "4eea9c105fb43aab91a381dec88a42fa9dc62c283a76e222c74e5ccf4e4c956a";
+pub(crate) const SR: &str = "3975567b8943c53acce397f2b72380092f84f162d00b0d2c7d08a1025c563983";
+pub(crate) const NR: &str = "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f";
+
+pub(crate) fn verify_pinned(path: &Path, expected: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    use io::Read;
+    let mut buffer = [0; 65536];
+    loop {
+        let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if count == 0 {
+            break;
         }
+        hash.update(&buffer[..count]);
     }
-    None
+    if hash
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+        != expected
+    {
+        return Err(format!(
+            "{} does not match the required release. Refresh the dependency cache.",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
-fn find_cached_dlss_dll(paths: &AppPaths, version: &str, dll_lower: &str) -> Option<PathBuf> {
-    let ver_slug = version.replace('.', "_").to_lowercase();
-    if let Ok(entries) = fs::read_dir(&paths.dlss_cache_dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                let dir_name = p
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                if dir_name.contains(&ver_slug) || dir_name.contains(&version.to_lowercase()) {
-                    if let Some(dll) = find_file_named_recursive(&p, dll_lower, 3) {
-                        return Some(dll);
-                    }
-                }
-            }
-        }
-    }
-    find_file_named_recursive(&paths.dlss_cache_dir, dll_lower, 4)
-}
+const FEED_SHADER: &str = "72f537693374f5d2f63900cccb1cf48dd067dde3ef982c94086c8801448d5f6d";
+const FEED32: &str = "7ec337e0023652655fbf0f40f815bc1b4cd95eec43e1216a681a9ac0bcef2793";
+const FEED_HOST: &str = "7d360bf6d7b21d2d180346a40d74eafea45581802374225e6d30737fb97bc48f";
+const FEED64: &str = "d2b940c7617f8bc418ee0b02d3aed28cfd58e44e6095f0f862b6ff96a4388ffa";
+const OPTI_SUPPORT: &[(&str, &str)] = &[
+    (
+        "OptiScaler/amd_fidelityfx_framegeneration_dx12.dll",
+        "02297beedd285e822d3a64f314cf00faf378dcec0edc47ff0c4dd71b3a8c2f18",
+    ),
+    (
+        "OptiScaler/amd_fidelityfx_loader_dx12.dll",
+        "e2d85aa05a9bd9ed8b38935fdf5199372cca6f74c12015143bb6f945ee1608aa",
+    ),
+    (
+        "OptiScaler/amd_fidelityfx_upscaler_dx12.dll",
+        "d0dcccc74a43c44ba435b7a369b456e0970d8a4464e4bd683119b374f2c9fb46",
+    ),
+    (
+        "OptiScaler/amd_fidelityfx_vk.dll",
+        "a1624cc4238fef046f30c4d80ce3f47be63fc5f5373f49e3ee9edb9960f54c78",
+    ),
+    (
+        "OptiScaler/D3D12_OptiScaler/D3D12Core.dll",
+        "07d286c306f8117321422affd9e6388c12d0fb4be1c7fc689d9e899324feeb24",
+    ),
+    (
+        "OptiScaler/libxell.dll",
+        "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7",
+    ),
+    (
+        "OptiScaler/libxess.dll",
+        "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7",
+    ),
+    (
+        "OptiScaler/libxess_dx11.dll",
+        "c7cfe86f0c9d94e4fb3696d3cd5035e2bbb6a8b1b0572f8b7395a4cdfd0c625e",
+    ),
+    (
+        "OptiScaler/libxess_fg.dll",
+        "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27",
+    ),
+];
+const LUMENITE: &[(&str, &str)] = &[
+    (
+        "Shaders/include/lumenite_ColorManagement.fxh",
+        "116d3c41cd48f7787a2ed87eefc65fb2d9083fc1ab609766a3fbcca3e62649a6",
+    ),
+    (
+        "Shaders/include/lumenite_Compute.fxh",
+        "736e3f39fc0c48a405c4d10b0d158502009db940e2673ff778e6b919d3c1a55f",
+    ),
+    (
+        "Shaders/include/lumenite_Helpers.fxh",
+        "8826d613944be27e14095982b20098fff6d45e91c7d4028473c2f5b784c80028",
+    ),
+    (
+        "Shaders/include/lumenite_Projections.fxh",
+        "709ec414649b74e573ca0f12a5ef25998d332238f7cab14a3d91053c8d388cab",
+    ),
+    (
+        "Shaders/lumenite_Kernel.fx",
+        "95fdd83c188d46daf106a365a3d4a7ed495c5ed8fb0fc4a61566be4e2c4ed657",
+    ),
+];
+const RESHADE_HEADER: &str = "6dabfbbaf968c3871905d2ea17f96572ff7b1cec01310b5d0e5252b66b30174f";
 
 fn find_first_exe_in_dir(dir: &Path) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
@@ -1474,68 +1417,10 @@ fn find_first_exe_in_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn find_subdir_named_recursive(dir: &Path, target_lower: &str, max_depth: usize) -> Option<PathBuf> {
-    if !dir.exists() || !dir.is_dir() {
-        return None;
-    }
-    let entries = fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                if name.to_lowercase() == target_lower {
-                    return Some(p);
-                }
-            }
-            if max_depth > 0 {
-                if let Some(found) = find_subdir_named_recursive(&p, target_lower, max_depth - 1) {
-                    return Some(found);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let p = entry.path();
-        let target = dst.join(entry.file_name());
-        if p.is_dir() {
-            copy_dir_recursive(&p, &target)?;
-        } else {
-            fs::copy(&p, &target)?;
-        }
-    }
-    Ok(())
-}
-
 use std::io;
 
-fn copy_dir_filtered_track(src: &Path, dst: &Path, rel_prefix: &str, tracked: &mut Vec<String>) {
-    let _ = fs::create_dir_all(dst);
-    let Ok(entries) = fs::read_dir(src) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let next_dst = dst.join(fname);
-        let next_rel = format!("{rel_prefix}/{fname}");
-        if p.is_dir() {
-            copy_dir_filtered_track(&p, &next_dst, &next_rel, tracked);
-        } else if fs::copy(&p, &next_dst).is_ok() {
-            tracked.push(next_rel);
-        }
-    }
-}
-
 fn remove_empty_dirs_recursive(dir: &Path) {
-    if !dir.exists() || !dir.is_dir() {
+    if dir.is_symlink() || !dir.is_dir() {
         return;
     }
     if let Ok(entries) = fs::read_dir(dir) {
@@ -1614,172 +1499,180 @@ mod tests {
         )
     }
 
-    #[test]
-    fn dlss5_64bit_install_verifies_on_disk_and_uninstall_restores_original_dll_byte_for_byte() {
-        let (tmp, paths) = setup_test_paths("x64_renodx");
-
-        let sr_dir = paths.dlss_cache_dir.join("dlss_310_9_1_0");
-        fs::create_dir_all(&sr_dir).unwrap();
-        fs::write(sr_dir.join("nvngx_dlss.dll"), b"UPGRADED_DLSS_310_9_1_0").unwrap();
-
-        let nr_dir = paths.dlss_cache_dir.join("dlss5_nr_5_1_0");
-        fs::create_dir_all(&nr_dir).unwrap();
-        fs::write(nr_dir.join("nvngx_dlssnr.dll"), b"DLSS5_NEURAL_RUNTIME_BYTES").unwrap();
-
-        let reshade_dir = paths.deps_cache_dir.join("reshade_addon");
-        fs::create_dir_all(&reshade_dir).unwrap();
-        fs::write(reshade_dir.join("ReShade64.dll"), make_mock_pe_bytes(0x8664)).unwrap();
-
-        let renodx_dir = paths.deps_cache_dir.join("renodx");
-        fs::create_dir_all(&renodx_dir).unwrap();
-        fs::write(renodx_dir.join("renodx-dlss5.addon64"), b"RENODX_DLSS5_ADDON").unwrap();
-
-        let game_dir = tmp.join("Cyberpunk2077");
-        fs::create_dir_all(&game_dir).unwrap();
-        fs::write(game_dir.join("Cyberpunk2077.exe"), make_mock_pe_bytes(0x8664)).unwrap();
-        let original_bytes = b"ORIGINAL_VANILLA_GAME_DLSS_BYTES";
-        fs::write(game_dir.join("nvngx_dlss.dll"), original_bytes).unwrap();
-
+    fn game_fixture(
+        tag: &str,
+        machine: u16,
+        api_import: &str,
+        stack: &str,
+    ) -> (PathBuf, AppPaths, InstallDlss5Request) {
+        let (tmp, paths) = setup_test_paths(tag);
+        let game = tmp.join("game");
+        fs::create_dir(&game).unwrap();
+        let mut exe = make_mock_pe_bytes(machine);
+        exe.resize(1024, 0);
+        exe[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        let optional = 0x98;
+        let import = optional + if machine == 0x8664 { 120 } else { 104 };
+        exe[import..import + 4].copy_from_slice(&0x1000u32.to_le_bytes());
+        let section = optional + 240;
+        for (offset, value) in [(8, 512u32), (12, 0x1000), (16, 512), (20, 512)] {
+            exe[section + offset..section + offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (i, dll) in [api_import, "winmm.dll"].iter().enumerate() {
+            let name = 100 + i * 64;
+            let descriptor = 512 + i * 20 + 12;
+            exe[descriptor..descriptor + 4].copy_from_slice(&(0x1000 + name as u32).to_le_bytes());
+            exe[512 + name..512 + name + dll.len()].copy_from_slice(dll.as_bytes());
+        }
+        fs::write(game.join("game.exe"), exe).unwrap();
         let req = InstallDlss5Request {
-            game_id: "game_cyberpunk_2077".to_string(),
-            game_title: "Cyberpunk 2077".to_string(),
-            install_path: game_dir.to_string_lossy().to_string(),
-            executable: "Cyberpunk2077.exe".to_string(),
-            api: "DX12".to_string(),
-            override_stack: "renodx".to_string(),
-            selected_dlss_sr_version: "310.9.1.0".to_string(),
-            selected_dlss_neural_version: "5.1.0.2".to_string(),
-            upscaler_mode: "DLSS Quality".to_string(),
+            is_multiplayer: false,
+            steam_app_id: None,
+            game_id: tag.into(),
+            game_title: tag.into(),
+            install_path: game.to_string_lossy().into(),
+            executable: "game.exe".into(),
+            api: String::new(),
+            override_stack: stack.into(),
+            selected_dlss_sr_version: "310.9.1.0".into(),
+            selected_dlss_neural_version: "310.9.16".into(),
+            upscaler_mode: "Quality".into(),
             neural_model_scale: 85,
-            nexus222_fg_mode: "off".to_string(),
-            nexus222_perf_profile: "Balanced Pacing".to_string(),
+            nexus222_fg_mode: "off".into(),
+            nexus222_perf_profile: String::new(),
             auto_download_missing: false,
         };
-
-        let install_res = install_dlss5_to_game_dir(&paths, &req).unwrap();
-        assert!(install_res.success);
-        assert_eq!(
-            install_res.inspection.as_ref().unwrap().install_status,
-            "verified"
-        );
-        assert!(game_dir.join("dxgi.dll").exists());
-        assert!(game_dir.join("renodx-dlss5.addon64").exists());
-        assert!(game_dir.join("nvngx_dlssnr.dll").exists());
-        assert!(game_dir.join("ReShade.ini").exists());
-        assert_eq!(
-            fs::read(game_dir.join("nvngx_dlss.dll")).unwrap(),
-            b"UPGRADED_DLSS_310_9_1_0"
-        );
-
-        let uninst_res =
-            uninstall_dlss5_from_game_dir(&paths, &req.game_id, &req.install_path).unwrap();
-        assert!(uninst_res.success);
-        assert_eq!(
-            fs::read(game_dir.join("nvngx_dlss.dll")).unwrap(),
-            original_bytes
-        );
-        assert!(!game_dir.join("dxgi.dll").exists());
-        assert!(!game_dir.join("renodx-dlss5.addon64").exists());
-        assert!(!game_dir.join("nvngx_dlssnr.dll").exists());
-        assert!(!game_dir.join(MANIFEST_FILE).exists());
-
-        let _ = fs::remove_dir_all(&tmp);
+        (tmp, paths, req)
     }
 
     #[test]
-    fn dlss5_32bit_game_deploys_32bit_proxy_and_host64_neural_companion_and_cleans_up() {
-        let (tmp, paths) = setup_test_paths("x86_bioshock2");
+    fn empty_cache_aborts_before_writing_game() {
+        let (tmp, paths, req) =
+            game_fixture("empty-cache", 0x014c, "d3d9.dll", "dxvk_dlss5_feeder");
+        assert!(install_dlss5_to_game_dir(&paths, &req)
+            .unwrap_err()
+            .contains("nvngx_dlss.dll"));
+        assert_eq!(fs::read_dir(&req.install_path).unwrap().count(), 1);
+        fs::remove_dir_all(tmp).unwrap();
+    }
 
-        let sr_dir = paths.dlss_cache_dir.join("dlss_310_9_1_0");
-        fs::create_dir_all(&sr_dir).unwrap();
-        fs::write(sr_dir.join("nvngx_dlss.dll"), b"DLSS_SR_64").unwrap();
+    #[test]
+    fn unmanaged_wrapper_and_protected_titles_are_blocked_before_downloads() {
+        let (tmp, paths, mut req) =
+            game_fixture("existing-wrapper", 0x014c, "d3d9.dll", "dxvk_dlss5_feeder");
+        let game = Path::new(&req.install_path);
+        fs::write(game.join("d3d9.dll"), b"foreign").unwrap();
+        assert!(install_dlss5_to_game_dir(&paths, &req)
+            .unwrap_err()
+            .contains("unmanaged d3d9.dll"));
+        assert_eq!(fs::read(game.join("d3d9.dll")).unwrap(), b"foreign");
+        req.is_multiplayer = true;
+        assert!(install_dlss5_to_game_dir(&paths, &req)
+            .unwrap_err()
+            .contains("Protected game"));
+        assert!(!game.join(MANIFEST_FILE).exists());
+        fs::remove_dir_all(tmp).unwrap();
+    }
 
-        let nr_dir = paths.dlss_cache_dir.join("dlss5_nr_5_1_0");
-        fs::create_dir_all(&nr_dir).unwrap();
-        fs::write(nr_dir.join("nvngx_dlssnr.dll"), b"DLSS5_NR_64").unwrap();
+    #[test]
+    fn dlss_and_dxgi_do_not_identify_dx12() {
+        let (tmp, _, req) = game_fixture("unknown-api", 0x8664, "dxgi.dll", "renodx");
+        let dir = Path::new(&req.install_path);
+        fs::write(dir.join("nvngx_dlss.dll"), b"present").unwrap();
+        let pe = inspect_pe_executable(&dir.join("game.exe"));
+        assert_eq!(infer_api_from_pe_and_dir(&pe, dir), None);
+        fs::remove_dir_all(tmp).unwrap();
+    }
 
-        let reshade_dir = paths.deps_cache_dir.join("reshade_addon");
-        fs::create_dir_all(reshade_dir.join("Shaders")).unwrap();
-        fs::write(reshade_dir.join("ReShade32.dll"), make_mock_pe_bytes(0x014C)).unwrap();
-        fs::write(reshade_dir.join("ReShade64.dll"), make_mock_pe_bytes(0x8664)).unwrap();
-        fs::write(reshade_dir.join("Shaders").join("ReShade.fxh"), b"// fxh").unwrap();
-
-        let feeder_dir = paths.deps_cache_dir.join("dlss5_feeder");
-        fs::create_dir_all(feeder_dir.join("host64")).unwrap();
-        fs::create_dir_all(feeder_dir.join("reshade-shaders").join("Shaders")).unwrap();
-        fs::write(feeder_dir.join("dlss5-feed.addon32"), b"ADDON32").unwrap();
-        fs::write(feeder_dir.join("dlss5-feed.addon64"), b"ADDON64").unwrap();
-        fs::write(feeder_dir.join("host64").join("dlss5-feed-host64.exe"), make_mock_pe_bytes(0x8664)).unwrap();
-        fs::write(
-            feeder_dir.join("reshade-shaders").join("Shaders").join("DLSS5_Feed.fx"),
-            b"technique DLSS5_Feed {}",
-        )
-        .unwrap();
-
-        let opti_dir = paths.deps_cache_dir.join("optiscaler");
-        fs::create_dir_all(&opti_dir).unwrap();
-        fs::write(opti_dir.join("OptiScaler.dll"), make_mock_pe_bytes(0x8664)).unwrap();
-
-        let game_dir = tmp.join("BioShock 2 Remastered").join("Build").join("Final");
-        fs::create_dir_all(&game_dir).unwrap();
-        fs::write(game_dir.join("Bioshock2HD.exe"), make_mock_pe_bytes(0x014C)).unwrap();
-        fs::write(game_dir.join("bink2w32.dll"), b"BINK32").unwrap();
-
-        // Simulate broken v0.4.0 manifest-only state first -> must report "incomplete"!
-        fs::write(game_dir.join(MANIFEST_FILE), r#"{"stagedFiles":["OptiScaler.ini"]}"#).unwrap();
-        let broken_check = inspect_game_dlss5_on_disk(
-            &paths,
-            "game_bioshock_2",
-            &game_dir.to_string_lossy(),
-            "Bioshock2HD.exe",
-        );
-        assert_eq!(broken_check.exe_architecture, "x86");
-        assert_eq!(broken_check.install_status, "incomplete");
-        assert!(!broken_check.installed);
-
-        // Now run full v0.5.0 repair/install
-        let req = InstallDlss5Request {
-            game_id: "game_bioshock_2".to_string(),
-            game_title: "BioShock 2 Remastered".to_string(),
-            install_path: game_dir.to_string_lossy().to_string(),
-            executable: "Bioshock2HD.exe".to_string(),
-            api: "DX11".to_string(),
-            override_stack: "optiscaler_dx12_bridge".to_string(),
-            selected_dlss_sr_version: "310.9.1.0".to_string(),
-            selected_dlss_neural_version: "5.1.0.2".to_string(),
-            upscaler_mode: "DLSS Quality".to_string(),
-            neural_model_scale: 85,
-            nexus222_fg_mode: "off".to_string(),
-            nexus222_perf_profile: "Balanced Pacing".to_string(),
-            auto_download_missing: false,
-        };
-
-        let res = install_dlss5_to_game_dir(&paths, &req).unwrap();
-        assert!(res.success);
-        let insp = res.inspection.unwrap();
-        assert_eq!(insp.install_status, "verified");
-        assert_eq!(insp.exe_architecture, "x86");
-        assert!(game_dir.join("dxgi.dll").is_file());
-        assert_eq!(
-            inspect_pe_executable(&game_dir.join("dxgi.dll")).architecture,
-            "x86"
-        );
-        assert!(game_dir.join("dlss5-feed.addon32").is_file());
-        assert!(game_dir.join("ReShadePreset.ini").is_file());
-        assert!(game_dir.join("host64").join("dlss5-feed-host64.exe").is_file());
-        assert!(game_dir.join("host64").join("nvngx_dlssnr.dll").is_file());
-        assert!(game_dir.join("host64").join("winmm.dll").is_file());
-
-        // Uninstall must remove host64/ and leave vanilla bink2w32.dll + Bioshock2HD.exe untouched
-        let uninst =
+    #[test]
+    #[ignore = "Downloads pinned Windows release packages, or uses NGX_TEST_CACHE"]
+    fn installer_release_packages_install_repair_and_restore() {
+        let clean_cache = tempfile::tempdir().unwrap();
+        for (tag, arch, api, stack) in [
+            ("dx12-native", 0x8664, "d3d12.dll", "renodx"),
+            ("dx12-opti", 0x8664, "d3d12.dll", "optiscaler_native"),
+            (
+                "bioshock-style-dx11",
+                0x014c,
+                "d3d11.dll",
+                "dlss5_dx11_bridge",
+            ),
+            ("legacy-dx10", 0x8664, "d3d10.dll", "dlss5_dx11_bridge"),
+            ("opengl-x86", 0x014c, "opengl32.dll", "dlss5_dx11_bridge"),
+            (
+                "lumenite-dx11",
+                0x8664,
+                "d3d11.dll",
+                "dlss5_feeder_lumenite",
+            ),
+            ("legacy-dx9", 0x014c, "d3d9.dll", "dxvk_dlss5_feeder"),
+        ] {
+            let (tmp, mut paths, mut req) = game_fixture(tag, arch, api, stack);
+            if let Some(cache) = std::env::var_os("NGX_TEST_CACHE") {
+                paths.deps_cache_dir = PathBuf::from(&cache).join("deps");
+                paths.dlss_cache_dir = PathBuf::from(cache).join("dlss");
+            } else {
+                req.auto_download_missing = true;
+                paths.deps_cache_dir = clean_cache.path().join("deps");
+                paths.dlss_cache_dir = clean_cache.path().join("dlss");
+            }
+            let game = Path::new(&req.install_path);
+            if arch == 0x8664 {
+                fs::write(game.join("nvngx_dlss.dll"), b"original").unwrap();
+            }
+            let installed = install_dlss5_to_game_dir(&paths, &req).unwrap();
+            assert!(installed.success);
+            if arch == 0x014c {
+                assert!(game.join("host64/dlss5-feed-host64.exe").is_file());
+                assert!(fs::read_to_string(game.join("ReShadePreset.ini"))
+                    .unwrap()
+                    .contains("DLSS5_MV_PROVIDER=5"));
+            }
+            if stack == "dlss5_feeder_lumenite" {
+                assert!(fs::read_to_string(game.join("ReShadePreset.ini"))
+                    .unwrap()
+                    .contains("DLSS5_MV_PROVIDER=3"));
+            }
+            if api == "d3d9.dll" {
+                assert!(game.join("d3d9.dll").is_file());
+            }
+            let hook = if api == "opengl32.dll" {
+                "opengl32.dll"
+            } else {
+                "dxgi.dll"
+            };
+            fs::remove_file(game.join(hook)).unwrap();
+            install_dlss5_to_game_dir(&paths, &req).unwrap();
+            assert!(game.join(hook).is_file());
             uninstall_dlss5_from_game_dir(&paths, &req.game_id, &req.install_path).unwrap();
-        assert!(uninst.success);
-        assert!(!game_dir.join("dxgi.dll").exists());
-        assert!(!game_dir.join("host64").exists());
-        assert!(game_dir.join("bink2w32.dll").exists());
-        assert!(game_dir.join("Bioshock2HD.exe").exists());
-
-        let _ = fs::remove_dir_all(&tmp);
+            if arch == 0x8664 {
+                assert_eq!(fs::read(game.join("nvngx_dlss.dll")).unwrap(), b"original");
+            }
+            assert!(!game.join(hook).exists());
+            assert!(!game.join("host64").exists());
+            if api == "d3d9.dll" && paths.deps_cache_dir.starts_with(clean_cache.path()) {
+                req.auto_download_missing = false;
+                let wrapper = paths.deps_cache_dir.join("dgvoodoo2/MS/x86/D3D9.dll");
+                fs::remove_file(&wrapper).unwrap();
+                assert!(install_dlss5_to_game_dir(&paths, &req)
+                    .unwrap_err()
+                    .contains("dgvoodoo2"));
+                fs::write(&wrapper, make_mock_pe_bytes(0x8664)).unwrap();
+                assert!(install_dlss5_to_game_dir(&paths, &req)
+                    .unwrap_err()
+                    .contains("required release"));
+                assert_eq!(fs::read_dir(game).unwrap().count(), 1);
+                let host = paths
+                    .deps_cache_dir
+                    .join("dlss5_feeder/host64/dlss5-feed-host64.exe");
+                fs::write(host, make_mock_pe_bytes(0x8664)).unwrap();
+                assert!(install_dlss5_to_game_dir(&paths, &req)
+                    .unwrap_err()
+                    .contains("dlss5_feeder"));
+                assert_eq!(fs::read_dir(game).unwrap().count(), 1);
+            }
+            fs::remove_dir_all(tmp).unwrap();
+        }
     }
 
     #[test]

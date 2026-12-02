@@ -512,7 +512,7 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
               </span>
             </div>
             <div className="py-2.5 flex items-center justify-between">
-              <span className="text-slate-500 dark:text-slate-400">DLSS 5 Installed &amp; Active</span>
+              <span className="text-slate-500 dark:text-slate-400">DLSS 5 files installed</span>
               <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
                 {dlss5ActiveGames.length} of {games.length} games
               </span>

@@ -185,6 +185,10 @@ pub struct Dlss5InstallProgressEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallDlss5Request {
+    #[serde(default)]
+    pub is_multiplayer: bool,
+    #[serde(default)]
+    pub steam_app_id: Option<String>,
     pub game_id: String,
     pub game_title: String,
     pub install_path: String,

@@ -418,7 +418,7 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
             >
               DLSS 5 Neural Rendering{' '}
               {game.dlss5.installed && game.dlss5.enabled
-                ? '· Installed & Active'
+                ? '· Files installed'
                 : game.dlss5.installed
                   ? '· Installed (Paused)'
                   : game.dlss5.installStatus === 'incomplete'

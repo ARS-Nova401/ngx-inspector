@@ -42,9 +42,7 @@ import type {
 import {
   DLSS5_MOD_STACKS,
   applyUpstreamGithubReleaseTags,
-  buildInstalledFilesManifest,
   getApiStackGuidance,
-  getMissingStackDependencies,
   mergeOnlineDlssCatalog,
   uninstallAndRestoreOriginalDlss5,
   updateGamesDlssVersionsNonDestructively,
@@ -146,7 +144,6 @@ export type AppAction =
       timestamp: string;
     }
   | { type: 'UPDATE_GAME_DLSS5'; gameId: string; patch: Partial<GameDlss5Settings>; timestamp: string }
-  | { type: 'INSTALL_GAME_DLSS5'; gameId: string; timestamp: string }
   | {
       type: 'UNINSTALL_GAME_DLSS5';
       gameId: string;
@@ -279,7 +276,7 @@ const VALID_LAUNCHERS = new Set<LauncherName>([
   'GOG',
   'Custom',
 ]);
-const VALID_APIS = new Set<GraphicsApi>(['DX12', 'DX11', 'Vulkan', 'DX9_10']);
+const VALID_APIS = new Set<GraphicsApi>(['DX12', 'DX11', 'Vulkan', 'DXVK', 'DX9_10', 'OpenGL', 'Unknown']);
 const VALID_ACCENTS = new Set<TitleThemeAccent>([
   'default',
   'emerald',
@@ -401,7 +398,7 @@ export function sanitizeGameProfile(raw: unknown): GameProfile | null {
   const api: GraphicsApi =
     typeof g.api === 'string' && VALID_APIS.has(g.api as GraphicsApi)
       ? (g.api as GraphicsApi)
-      : 'DX12';
+      : 'Unknown';
 
   const hasNativeDlss = Boolean(g.hasNativeDlss);
   const isMultiplayer = Boolean(g.isMultiplayer);
@@ -442,7 +439,7 @@ export function sanitizeGameProfile(raw: unknown): GameProfile | null {
     typeof rawDlss5.overrideStack === 'string' &&
     Object.prototype.hasOwnProperty.call(DLSS5_MOD_STACKS, rawDlss5.overrideStack)
       ? (rawDlss5.overrideStack as Dlss5StackId)
-      : guidance.recommendedStacks[0];
+      : guidance.recommendedStacks[0] ?? 'dlss5_dx11_bridge';
 
   const upscalerMode: UpscalerMode =
     typeof rawDlss5.upscalerMode === 'string' &&
@@ -950,63 +947,9 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             nextDlss5.enabled = false;
             nextDlss5.installed = false;
           }
-          const hasRealDiskVerification =
-            nextDlss5.installStatus === 'verified' ||
-            nextDlss5.installStatus === 'external_detected';
-          if (nextDlss5.installed && !hasRealDiskVerification && !action.patch.installedFiles) {
-            nextDlss5.installedFiles = buildInstalledFilesManifest(
-              nextDlss5.overrideStack,
-              nextDlss5.selectedDlssSrVersion,
-              nextDlss5.selectedDlssNeuralVersion,
-            );
-          }
           return {
             ...g,
             dlss5: nextDlss5,
-            lastModified: action.timestamp,
-          };
-        }),
-      };
-    }
-
-    case 'INSTALL_GAME_DLSS5': {
-      return {
-        ...state,
-        games: state.games.map((g) => {
-          if (g.id !== action.gameId) return g;
-          if (g.isMultiplayer && !g.dlss5.multiplayerOverrideUnlocked) {
-            return g;
-          }
-          // Verify all required stack dependencies are present
-          const missing = getMissingStackDependencies(
-            g.dlss5.overrideStack,
-            state.dependencies,
-          );
-          if (missing.length > 0) {
-            return g;
-          }
-          const files = buildInstalledFilesManifest(
-            g.dlss5.overrideStack,
-            g.dlss5.selectedDlssSrVersion,
-            g.dlss5.selectedDlssNeuralVersion,
-          );
-          return {
-            ...g,
-            dlss5: {
-              ...g.dlss5,
-              installed: true,
-              enabled: true,
-              installedFiles: files,
-              originalStateBackedUp: g.hasNativeDlss,
-              restoredToOriginalAt: undefined,
-              installStatus: 'verified',
-              missingFiles: [],
-              inGameHotkeys: [
-                'Alt + C — Open DLSS 5 Live Tuning Menu',
-                'Home — Open ReShade Overlay & Depth Buffer View',
-                'Insert — Open OptiScaler Upscaler & Neural Menu',
-              ],
-            },
             lastModified: action.timestamp,
           };
         }),
@@ -1044,18 +987,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         games: state.games.map((g) => {
           if (g.id !== action.gameId) return g;
           const guidance = getApiStackGuidance(g.api, g.hasNativeDlss);
-          const canEnable = !g.isMultiplayer || g.dlss5.multiplayerOverrideUnlocked;
           const nextStack = guidance.recommendedStacks[0];
-          const canInstall =
-            canEnable &&
-            getMissingStackDependencies(nextStack, state.dependencies).length === 0;
+          if (!nextStack) return g;
 
           return {
             ...g,
             dlss5: {
               ...g.dlss5,
-              enabled: canInstall ? true : g.dlss5.enabled,
-              installed: canInstall ? true : g.dlss5.installed,
               overrideStack: nextStack,
               upscalerMode: state.gpuPresetOptionalEnabled
                 ? gpu.recommendedUpscaler
@@ -1067,14 +1005,6 @@ export function appReducer(state: AppState, action: AppAction): AppState {
                 ? gpu.recommendedFgProfile
                 : g.dlss5.nexus222FgMode,
               disableInGameMsaaConfirmed: true,
-              installedFiles: canInstall
-                ? buildInstalledFilesManifest(
-                    nextStack,
-                    g.dlss5.selectedDlssSrVersion,
-                    g.dlss5.selectedDlssNeuralVersion,
-                  )
-                : g.dlss5.installedFiles,
-              originalStateBackedUp: canInstall ? g.hasNativeDlss : g.dlss5.originalStateBackedUp,
             },
             driverOverrides: guidance.requiresDisableMsaa
               ? { ...g.driverOverrides, aa_mode_selector: 'off' }
@@ -1119,13 +1049,6 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           if (g.isMultiplayer && !nextDlss5.multiplayerOverrideUnlocked) {
             nextDlss5.enabled = false;
             nextDlss5.installed = false;
-          }
-          if (nextDlss5.installed) {
-            nextDlss5.installedFiles = buildInstalledFilesManifest(
-              nextDlss5.overrideStack,
-              nextDlss5.selectedDlssSrVersion,
-              nextDlss5.selectedDlssNeuralVersion,
-            );
           }
           return {
             ...g,

@@ -87,11 +87,12 @@ test('DLSS 5 API guidance & required dependencies cover ReShade, RenoDX, DLSS5-F
   ]);
 
   const dx12NoDlss = getApiStackGuidance('DX12', false);
-  assert.equal(dx12NoDlss.recommendedStacks[0], 'dlss5_feeder_lumenite');
+  assert.equal(dx12NoDlss.recommendedStacks[0], 'dlss5_dx11_bridge');
   assert.deepEqual(DLSS5_MOD_STACKS.dlss5_feeder_lumenite.requiredDependencies, [
     'nvidia_dlss_sdk',
     'reshade_addon',
     'dlss5_feeder',
+    'optiscaler',
     'lumenite_fx',
   ]);
 
@@ -179,7 +180,7 @@ test('Multiplayer games strictly block DLSS 5 installation and injection until a
   assert.equal(cs2Before.dlss5.installed, false);
 
   state = appReducer(state, {
-    type: 'INSTALL_GAME_DLSS5',
+    type: 'APPLY_GPU_OPTIMAL_DLSS5',
     gameId: 'counter_strike_2',
     timestamp: '2026-12-01 04:10',
   });
@@ -306,7 +307,7 @@ test('Weekly NVIDIA/DLSS update check & non-destructive DLSS version update repl
   assert.equal(parsedNip.matchedOverrides.anisotropic_filtering, '16x');
 });
 
-test('Installing and uninstalling DLSS 5 Neural Rendering cleanly restores the game to its original state', () => {
+test('The game view reflects installer-reported files and restoration', () => {
   let state = createInitialAppState({ includeDemoGames: true });
   // DOOM Eternal starts uninstalled
   const doomInitial = state.games.find((g) => g.id === 'doom_eternal')!;
@@ -315,8 +316,11 @@ test('Installing and uninstalling DLSS 5 Neural Rendering cleanly restores the g
 
   // Install DLSS 5 Neural Rendering
   state = appReducer(state, {
-    type: 'INSTALL_GAME_DLSS5',
+    type: 'SET_GAME_DLSS5_DISK_STATE',
     gameId: 'doom_eternal',
+    installed: true,
+    originalStateBackedUp: true,
+    installedFiles: ['dxgi.dll', 'nvngx_dlss.dll', 'nvngx_dlssnr.dll'],
     timestamp: '2026-12-01 04:12',
   });
   const doomInstalled = state.games.find((g) => g.id === 'doom_eternal')!;
@@ -590,7 +594,7 @@ test('HYDRATE_PERSISTED_STATE sanitizes legacy installed ngx_state.json schemas,
   assert.equal(state.games.length, 1);
   assert.equal(state.games[0].artworkPalette.length, 3);
   assert.equal(state.games[0].titleAccent, 'default');
-  assert.equal(state.games[0].dlss5.overrideStack, 'dlss5_feeder_lumenite');
+  assert.equal(state.games[0].dlss5.overrideStack, 'dlss5_dx11_bridge');
   assert.equal(state.dpiMode, 'auto');
   assert.equal(state.gridDensity, 'comfortable');
   assert.equal(state.workspaceWidth, 'wide');

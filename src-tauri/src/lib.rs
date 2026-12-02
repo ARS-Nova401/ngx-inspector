@@ -1,3 +1,4 @@
+mod deployment;
 mod dlss5;
 mod downloads;
 mod inspector;

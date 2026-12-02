@@ -53,57 +53,57 @@ export const DLSS5_MOD_STACKS: Record<Dlss5StackId, Dlss5StackDefinition> = {
   },
   dlss5_feeder_lumenite: {
     id: 'dlss5_feeder_lumenite',
-    name: 'DLSS5-Feeder + LumeniteFX / ReShade',
-    shortName: 'DLSS5-Feeder + LumeniteFX',
-    stability: 'Moderate',
-    supportedApis: ['DX12', 'Vulkan'],
-    requiredDependencies: ['nvidia_dlss_sdk', 'reshade_addon', 'dlss5_feeder', 'lumenite_fx'],
-    howItWorks: 'Emulates DLSS calls via dlss5-feed.cfg and pulls depth/motion vectors through LumeniteFX LumaFlow shaders so Neural Rendering can run without native DLSS.',
-    caveats: 'Verify ReShade depth buffer orientation in titles without native DLSS.',
-    requiresDisableMsaa: false,
+    name: 'Feeder 2.0 + Lumenite Kernel (provider 3)',
+    shortName: 'Feeder + Lumenite Kernel',
+    stability: 'Experimental',
+    supportedApis: ['DX11', 'DX12', 'DX9_10', 'OpenGL'],
+    requiredDependencies: ['nvidia_dlss_sdk', 'reshade_addon', 'dlss5_feeder', 'optiscaler', 'lumenite_fx'],
+    howItWorks: 'Runs Lumenite Kernel before DLSS5_Feed.fx and reads its motion vectors.',
+    caveats: 'Requires a matching Kernel shader. OpenGL automation requires an x86 executable.',
+    requiresDisableMsaa: true,
   },
   optiscaler_dx12_bridge: {
     id: 'optiscaler_dx12_bridge',
-    name: 'OptiScaler (DX12 Bridge)',
-    shortName: 'OptiScaler DX12 Bridge',
-    stability: 'Moderate',
-    supportedApis: ['DX11', 'Vulkan'],
-    requiredDependencies: ['nvidia_dlss_sdk', 'optiscaler', 'reshade_addon', 'lumenite_fx'],
-    howItWorks: 'Translates DirectX 11 or Vulkan calls to DX12 on the fly for DLSS 5 Neural Rendering.',
-    caveats: 'Turn off in-game MSAA/SSAA so ReShade can read the depth buffer. On Vulkan, bridging is hit-or-miss (works in emulators like RPCS3, may crash in others).',
+    name: 'ReShade + Feeder 2.0 + OptiScaler NR (DX11)',
+    shortName: 'Feeder + OptiScaler NR',
+    stability: 'Experimental',
+    supportedApis: ['DX11'],
+    requiredDependencies: ['nvidia_dlss_sdk', 'reshade_addon', 'dlss5_feeder', 'optiscaler'],
+    howItWorks: 'Feeds the OptiScaler NR consumer using the built-in motion estimator.',
+    caveats: 'x86 games require the matching x64 host.',
     requiresDisableMsaa: true,
   },
   dlss5_dx11_bridge: {
     id: 'dlss5_dx11_bridge',
-    name: 'dlss5-dx11-bridge',
-    shortName: 'dlss5-dx11-bridge',
-    stability: 'Moderate',
-    supportedApis: ['DX11'],
-    requiredDependencies: ['nvidia_dlss_sdk', 'reshade_addon', 'dlss5_feeder'],
-    howItWorks: 'Translates DX11 calls to DX12 on the fly via dedicated lightweight wrapper.',
-    caveats: 'Turn off in-game MSAA/SSAA so ReShade can read the depth buffer cleanly.',
+    name: 'ReShade + Feeder 2.0 (built-in provider 5)',
+    shortName: 'Feeder 2.0',
+    stability: 'Experimental',
+    supportedApis: ['DX11', 'DX12', 'OpenGL', 'DX9_10'],
+    requiredDependencies: ['nvidia_dlss_sdk', 'reshade_addon', 'dlss5_feeder', 'optiscaler'],
+    howItWorks: 'Feeds OptiScaler NR from a ReShade add-on and the built-in motion estimator.',
+    caveats: 'OpenGL automation requires an x86 game. DX9 requires the matching dgVoodoo wrapper.',
     requiresDisableMsaa: true,
   },
   gitc_lumenite_traa: {
     id: 'gitc_lumenite_traa',
-    name: 'GITC + Lumenite TRAA',
-    shortName: 'GITC + Lumenite TRAA',
+    name: 'GITC + Lumenite TRAA (manual)',
+    shortName: 'GITC',
     stability: 'Experimental',
-    supportedApis: ['DX9_10'],
-    requiredDependencies: ['nvidia_dlss_sdk', 'reshade_addon', 'lumenite_fx'],
-    howItWorks: 'Community wrapper that hooks ReShade motion vectors in legacy DirectX 9 / 10 titles without native DLSS.',
-    caveats: 'Disable legacy hardware MSAA so temporal motion vectors remain uncorrupted.',
-    requiresDisableMsaa: true,
+    supportedApis: [],
+    requiredDependencies: [],
+    howItWorks: 'No automatic recipe is available.',
+    caveats: '',
+    requiresDisableMsaa: false,
   },
   dxvk_dlss5_feeder: {
     id: 'dxvk_dlss5_feeder',
-    name: 'DXVK + DLSS5-Feeder',
-    shortName: 'DXVK + DLSS5-Feeder',
+    name: 'Legacy Direct3D + Feeder 2.0',
+    shortName: 'Legacy Direct3D Feeder',
     stability: 'Experimental',
     supportedApis: ['DX9_10'],
-    requiredDependencies: ['nvidia_dlss_sdk', 'reshade_addon', 'dlss5_feeder', 'lumenite_fx'],
-    howItWorks: 'Wraps older DirectX 9 / 10 calls to Vulkan first via DXVK, then feeds depth and optical flow into DLSS5-Feeder.',
-    caveats: 'Pair with Unlimited Driver Shader Cache to prevent initial DXVK compilation stutter.',
+    requiredDependencies: ['nvidia_dlss_sdk', 'reshade_addon', 'dlss5_feeder', 'optiscaler'],
+    howItWorks: 'DX9 uses dgVoodoo 2.87.6 to reach DX11. DX10 uses ReShade directly.',
+    caveats: 'A pre-existing DXVK or foreign wrapper requires manual assessment.',
     requiresDisableMsaa: true,
   },
 };
@@ -132,7 +132,7 @@ export function getApiStackGuidance(
   if (api === 'DX12' && !hasNativeDlss) {
     return {
       gameTypeLabel: 'DirectX 12 (No DLSS)',
-      recommendedStacks: ['dlss5_feeder_lumenite', 'optiscaler_native'],
+      recommendedStacks: ['dlss5_dx11_bridge'],
       howItWorksAndCaveats:
         'Emulates DLSS calls and pulls depth/motion vectors through ReShade shaders so Neural Rendering can run.',
       requiresDisableMsaa: false,
@@ -144,26 +144,34 @@ export function getApiStackGuidance(
       gameTypeLabel: 'DirectX 11 (With or Without DLSS)',
       recommendedStacks: ['optiscaler_dx12_bridge', 'dlss5_dx11_bridge'],
       howItWorksAndCaveats:
-        'Translates DX11 calls to DX12 on the fly. Turn off in-game MSAA/SSAA so ReShade can read the depth buffer.',
+        'Feeder supplies input to the x64 neural consumer. Check the selected depth buffer and motion vectors in ReShade.',
       requiresDisableMsaa: true,
     };
   }
 
-  if (api === 'Vulkan') {
+  if (api === 'Vulkan' || api === 'DXVK' || api === 'Unknown') {
     return {
-      gameTypeLabel: 'Vulkan',
-      recommendedStacks: ['optiscaler_dx12_bridge', 'dlss5_feeder_lumenite'],
+      gameTypeLabel: api,
+      recommendedStacks: [],
       howItWorksAndCaveats:
-        'Hit-or-miss. Requires bridging Vulkan to DX12 or feeding optical flow via ReShade; works in some titles and emulators (like RPCS3) but crashes in others.',
+        'Automatic installation unavailable. Vulkan and DXVK require a Vulkan layer. An unidentified renderer requires game-specific verification.',
       requiresDisableMsaa: false,
     };
   }
 
+  if (api === 'OpenGL') {
+    return {
+      gameTypeLabel: 'OpenGL',
+      recommendedStacks: ['dlss5_dx11_bridge'],
+      howItWorksAndCaveats: 'x86 uses opengl32.dll and the matching x64 Feeder host. x64 requires manual integration.',
+      requiresDisableMsaa: true,
+    };
+  }
   return {
     gameTypeLabel: 'Legacy DirectX 9 / 10',
-    recommendedStacks: ['gitc_lumenite_traa', 'dxvk_dlss5_feeder'],
+    recommendedStacks: ['dxvk_dlss5_feeder'],
     howItWorksAndCaveats:
-      'Requires wrapping older DX calls first (e.g., via DXVK) or using community wrappers like GITC that hook ReShade motion vectors without native DLSS.',
+      'DX9 requires dgVoodoo 2.87.6. DX10 shader compilation and runtime support need in-game confirmation.',
     requiresDisableMsaa: true,
   };
 }
@@ -433,69 +441,6 @@ export function compareVersionStrings(a: string, b: string): number {
   return 0;
 }
 
-/**
- * Builds the exact list of injected mod & DLSS 5 files for a game directory.
- */
-export function buildInstalledFilesManifest(
-  stackId: Dlss5StackId,
-  srVersion: string,
-  neuralVersion: string,
-): string[] {
-  switch (stackId) {
-    case 'renodx':
-      return [
-        'dxgi.dll (ReShade Add-on Host)',
-        'renodx.addon64',
-        `nvngx_dlssnr.dll (v${neuralVersion})`,
-        `nvngx_dlss.dll (v${srVersion})`,
-      ];
-    case 'optiscaler_native':
-      return [
-        'dxgi.dll (OptiScaler + ReShade)',
-        `nvngx_dlssnr.dll (v${neuralVersion})`,
-        `nvngx_dlss.dll (v${srVersion})`,
-      ];
-    case 'dlss5_feeder_lumenite':
-      return [
-        'dxgi.dll (ReShade Add-on Host)',
-        'dlss5-feeder.addon64',
-        'dlss5-feed.cfg',
-        'LumaFlow.fx + LumeniteKernel.fx',
-        `nvngx_dlssnr.dll (v${neuralVersion})`,
-        `nvngx_dlss.dll (v${srVersion})`,
-      ];
-    case 'optiscaler_dx12_bridge':
-      return [
-        'dxgi.dll (OptiScaler DX12 Bridge)',
-        'LumaFlow.fx (LumeniteFX)',
-        `nvngx_dlssnr.dll (v${neuralVersion})`,
-        `nvngx_dlss.dll (v${srVersion})`,
-      ];
-    case 'dlss5_dx11_bridge':
-      return [
-        'd3d11.dll (dlss5-dx11-bridge)',
-        'dlss5-feeder.addon64',
-        `nvngx_dlssnr.dll (v${neuralVersion})`,
-        `nvngx_dlss.dll (v${srVersion})`,
-      ];
-    case 'gitc_lumenite_traa':
-      return [
-        'd3d9.dll (GITC Wrapper)',
-        'LumaFlow.fx + LumeniteTRAA.fx',
-        `nvngx_dlssnr.dll (v${neuralVersion})`,
-      ];
-    case 'dxvk_dlss5_feeder':
-      return [
-        'd3d9.dll (DXVK Wrapper)',
-        'dxgi.dll (ReShade Add-on Host)',
-        'dlss5-feeder.addon64',
-        'dlss5-feed.cfg',
-        'LumaFlow.fx (LumeniteFX)',
-        `nvngx_dlssnr.dll (v${neuralVersion})`,
-      ];
-  }
-}
-
 export function getMissingStackDependencies(
   stackId: Dlss5StackId,
   dependencies: ModDependencyRecord[],
@@ -670,20 +615,14 @@ export function updateGamesDlssVersionsNonDestructively(
 
     return {
       ...game,
-      // Solely update DLSS version fields (and refresh staged file version labels if installed);
+      // Solely update DLSS version fields;
       // all driverOverrides and DLSS 5 tuning settings remain untouched.
       dlss5: {
         ...game.dlss5,
         selectedDlssSrVersion: nextSr,
         selectedDlssFgVersion: nextFg,
         selectedDlssNeuralVersion: nextNeural,
-        installedFiles: game.dlss5.installed
-          ? buildInstalledFilesManifest(
-              game.dlss5.overrideStack,
-              nextSr,
-              nextNeural,
-            )
-          : game.dlss5.installedFiles,
+
       },
       lastModified: options.timestamp,
     };

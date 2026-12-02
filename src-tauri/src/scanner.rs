@@ -1209,21 +1209,16 @@ pub fn build_profile_from_exe(
             || has_file_recursive(&exe_dir, "nvngx_dlss.dll", 1)
     };
 
-    let api = if pe.is_valid_pe && !pe.imported_dlls.is_empty() {
-        crate::dlss5::infer_api_from_pe_and_dir(&pe, &exe_dir)
-            .unwrap_or_else(|| detect_graphics_api(&inspect_root, &exe_dir, has_native_dlss))
-    } else {
-        detect_graphics_api(&inspect_root, &exe_dir, has_native_dlss)
-    };
+    let api = crate::dlss5::infer_api_from_pe_and_dir(&pe, &exe_dir).unwrap_or_else(|| "Unknown".into());
 
     let (is_multiplayer, anti_cheat_name) =
         detect_multiplayer_and_anticheat(&inspect_root, steam_app_id.as_deref());
 
     let default_stack = match (api.as_str(), has_native_dlss) {
-        ("DX12", true) => "renodx",
-        ("DX12", false) => "dlss5_feeder_lumenite",
+        ("DX12", true) if pe.architecture == "x64" => "renodx",
+        ("DX12", _) => "dlss5_dx11_bridge",
         ("DX11", _) => "optiscaler_dx12_bridge",
-        ("Vulkan", _) => "dlss5_feeder_lumenite",
+        ("OpenGL" | "Vulkan" | "Unknown", _) => "dlss5_dx11_bridge",
         _ => "dxvk_dlss5_feeder",
     };
 
@@ -1268,7 +1263,7 @@ pub fn build_profile_from_exe(
     })
 }
 
-fn find_game_root_from_exe(exe_dir: &Path) -> PathBuf {
+pub(crate) fn find_game_root_from_exe(exe_dir: &Path) -> PathBuf {
     // Walk up out of Binaries/Win64 or bin/x64 to inspect the full game directory for EAC/DLSS
     let lower = exe_dir.to_string_lossy().to_lowercase().replace('/', "\\");
     if lower.ends_with("\\binaries\\win64") {
@@ -1287,23 +1282,7 @@ fn find_game_root_from_exe(exe_dir: &Path) -> PathBuf {
     exe_dir.to_path_buf()
 }
 
-fn detect_graphics_api(root: &Path, exe_dir: &Path, has_native_dlss: bool) -> String {
-    if has_file_recursive(root, "d3d12core.dll", 3)
-        || has_file_recursive(exe_dir, "d3d12.dll", 1)
-        || has_native_dlss
-    {
-        return "DX12".to_string();
-    }
-    if has_file_recursive(root, "vulkan-1.dll", 3) {
-        return "Vulkan".to_string();
-    }
-    if has_file_recursive(root, "d3d9.dll", 2) || has_file_recursive(root, "d3dx9_43.dll", 2) {
-        return "DX9_10".to_string();
-    }
-    "DX11".to_string()
-}
-
-fn detect_multiplayer_and_anticheat(
+pub(crate) fn detect_multiplayer_and_anticheat(
     root: &Path,
     steam_app_id: Option<&str>,
 ) -> (bool, Option<String>) {
@@ -1468,7 +1447,7 @@ mod tests {
         let cp = cp.unwrap();
         assert_eq!(cp.executable, "Cyberpunk2077.exe");
         assert_eq!(cp.steam_app_id.as_deref(), Some("1091500"));
-        assert_eq!(cp.api, "DX12");
+        assert_eq!(cp.api, "Unknown");
         assert!(cp.has_native_dlss);
         assert_eq!(cp.dlss5.nexus222_perf_profile, "Balanced Pacing");
         assert!(
@@ -1542,11 +1521,11 @@ mod tests {
         assert_eq!(res.games.len(), 2, "Expected exactly DOOM Eternal + BlackMythWukong (no duplicate Engine/b1 entries)");
         let doom = res.games.iter().find(|g| g.title == "DOOM Eternal").unwrap();
         assert_eq!(doom.executable, "DOOMEternalx64vk.exe");
-        assert_eq!(doom.api, "Vulkan");
+        assert_eq!(doom.api, "Unknown");
 
         let wukong = res.games.iter().find(|g| g.title == "BlackMythWukong").unwrap();
         assert_eq!(wukong.executable, "b1-Win64-Shipping.exe");
-        assert_eq!(wukong.api, "DX12");
+        assert_eq!(wukong.api, "Unknown");
     }
 }
 
