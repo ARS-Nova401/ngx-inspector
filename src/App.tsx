@@ -44,6 +44,7 @@ import {
   desktopImportNipFile,
   desktopInspectGameDlss5,
   desktopInstallDlss5ToGame,
+  prepareInstallerCache,
   desktopLaunchGame,
   desktopListCachedItems,
   desktopListenDisplayMetrics,
@@ -196,6 +197,22 @@ export default function App() {
     },
   );
 
+  const [bootstrapped, setBootstrapped] = useState(!isDesktop);
+  const [replayOnboarding, setReplayOnboarding] = useState(false);
+  const [preparation, setPreparation] = useState<{ phase: 'idle' | 'running' | 'ready' | 'error'; message: string }>({ phase: 'idle', message: 'Ready to download' });
+  const preparing = useRef(false);
+  const startPreparation = async () => {
+    if (preparing.current || !isDesktop) return;
+    preparing.current = true;
+    setPreparation({ phase: 'running', message: 'Checking app cache…' });
+    try {
+      await prepareInstallerCache(message => setPreparation({ phase: 'running', message }));
+      setPreparation({ phase: 'ready', message: 'Automatic installation packages verified in the app cache.' });
+    } catch (error) {
+      setPreparation({ phase: 'error', message: `Preparation stopped. Check your connection and retry. ${String(error)}` });
+    } finally { preparing.current = false; }
+  };
+
   const [displayEnv, setDisplayEnv] = useState<DisplayEnvironment>(readDisplayEnvironment);
   const [telemetryPolling, setTelemetryPolling] = useState(true);
   const [desktopInfo, setDesktopInfo] = useState<DesktopInfo | null>(null);
@@ -317,6 +334,7 @@ export default function App() {
       } finally {
         if (!cancelled) {
           diskHydratedRef.current = true;
+          setBootstrapped(true);
         }
       }
     };
@@ -495,6 +513,7 @@ export default function App() {
   // Sync Light / Customizable Dark Mode, Windows Aero translucency, High-DPI root font size, and native Windows 11 DWM backdrops
   useEffect(() => {
     const root = document.documentElement;
+    root.classList.toggle('theme-aero', state.theme === 'aero');
     root.classList.remove('dark', 'theme-obsidian', 'theme-slate', 'theme-graphite');
     if (state.theme === 'dark') {
       root.classList.add('dark', `theme-${state.darkVariant}`);
@@ -517,7 +536,7 @@ export default function App() {
 
     if (isDesktop) {
       desktopApplyWindowAppearance(
-        state.theme,
+        state.theme === 'aero' ? 'light' : state.theme,
         state.aeroEffect,
         dpi.effectiveScalePercent,
       ).catch(() => {
@@ -827,12 +846,13 @@ export default function App() {
         }
       } catch (err) {
         setDlss5StatusMessage({kind: "error", text: typeof err === 'string' ? err : err instanceof Error ? err.message : 'Failed to install DLSS 5 files to game folder.'});
+        await verifyGameDiskState(game, false);
       } finally {
         setIsInstallingDlss5(false);
         setDlss5InstallProgress(null);
       }
     },
-    [isDesktop],
+    [isDesktop, verifyGameDiskState],
   );
 
   const handleLaunchGame = useCallback(
@@ -883,12 +903,13 @@ export default function App() {
           resetDriverDrs,
           timestamp: formatNow(),
         });
+        await verifyGameDiskState(game, false);
         if (res) setDlss5StatusMessage({kind: res.success ? "success" : "error", text: res.message});
       } catch (err) {
         setDlss5StatusMessage({kind: 'error', text: err instanceof Error ? err.message : String(err)});
       }
     },
-    [isDesktop],
+    [isDesktop, verifyGameDiskState],
   );
 
   const handleDownloadDlssBinary = useCallback(
@@ -1488,7 +1509,7 @@ export default function App() {
             onSetShowPerfOverlay={(visible) =>
               dispatch({ type: 'SET_SHOW_PERF_OVERLAY', visible })
             }
-            onOpenOnboarding={() => dispatch({ type: 'OPEN_ONBOARDING' })}
+            onOpenOnboarding={() => setReplayOnboarding(true)}
             onOpenDiskPath={isDesktop ? handleOpenDiskPath : undefined}
           />
         )}
@@ -1517,7 +1538,12 @@ export default function App() {
       />
 
       {/* Skippable First-Start Walkthrough & Quick Settings Run-Down */}
-      {!state.onboardingCompleted && (
+      {state.onboardingCompleted && !replayOnboarding && preparation.phase !== 'idle' && (
+        <button type="button" onClick={() => setReplayOnboarding(true)} className="fixed bottom-4 right-4 z-40 rounded-lg border bg-white p-3 text-xs text-slate-900" aria-live="polite">
+          {preparation.message}
+        </button>
+      )}
+      {bootstrapped && (!state.onboardingCompleted || replayOnboarding) && (
         <OnboardingModal
           theme={state.theme}
           darkVariant={state.darkVariant}
@@ -1531,7 +1557,8 @@ export default function App() {
           showDlssOverlay={state.showDlssOverlay}
           showPerfOverlay={state.showPerfOverlay}
           weeklyDlssAutoUpdate={state.weeklyDlssAutoUpdate}
-          dependencies={state.dependencies}
+          preparation={preparation}
+          onPrepare={isDesktop ? startPreparation : undefined}
           onSetTheme={(theme) => dispatch({ type: 'SET_THEME', theme })}
           onSetDarkVariant={(variant) =>
             dispatch({ type: 'SET_DARK_VARIANT', variant })
@@ -1561,21 +1588,10 @@ export default function App() {
           onSetWeeklyDlssAutoUpdate={(enabled) =>
             dispatch({ type: 'SET_WEEKLY_DLSS_AUTO_UPDATE', enabled })
           }
-          onInstallAllDependencies={() => {
-            if (isDesktop) {
-              void handleFetchAllUpstreamDepsDesktop();
-            } else {
-              dispatch({ type: 'INSTALL_ALL_DEPENDENCIES' });
-            }
+          onCompleteOrSkip={() => {
+            setReplayOnboarding(false);
+            dispatch({ type: 'COMPLETE_ONBOARDING' });
           }}
-          onSyncUpstreamDependencies={(resolvedTagsByRepo) =>
-            dispatch({
-              type: 'SYNC_UPSTREAM_DEPENDENCIES',
-              resolvedTagsByRepo,
-              timestamp: formatNow(),
-            })
-          }
-          onCompleteOrSkip={() => dispatch({ type: 'COMPLETE_ONBOARDING' })}
         />
       )}
     </div>

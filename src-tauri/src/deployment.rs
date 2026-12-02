@@ -57,7 +57,7 @@ impl Deployment {
                     && !owned.contains(&name)
                     && !(name == crate::dlss5::MANIFEST_FILE && !owned.is_empty())
                 {
-                    return Err(format!("Unmanaged file collision: {}", dest.display()));
+                    return Err(format!("Existing file differs from the required package: {}. Close the game, back up the file outside the game folder, and use the original mod installer to restore or remove its files before retrying.", dest.display()));
                 }
                 let backup = journal.path().join(rel);
                 fs::create_dir_all(backup.parent().unwrap())

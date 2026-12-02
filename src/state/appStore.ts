@@ -105,7 +105,6 @@ export type AppAction =
   | { type: 'SET_GAME_TAB'; tab: GameDetailTab }
   | { type: 'SET_SETTINGS_CATEGORY'; category: SettingsCategory }
   | { type: 'COMPLETE_ONBOARDING' }
-  | { type: 'OPEN_ONBOARDING' }
   | { type: 'SET_LIBRARY_LAYOUT'; layout: LibraryLayoutMode }
   | { type: 'SET_GRID_DENSITY'; density: GridDensity }
   | { type: 'SET_WORKSPACE_WIDTH'; width: WorkspaceWidth }
@@ -688,7 +687,7 @@ export function sanitizeHydratedState(
       (typeof parsed.onboardingCompleted === 'boolean'
         ? parsed.onboardingCompleted
         : defaults.onboardingCompleted),
-    theme: parsed.theme === 'light' ? 'light' : parsed.theme === 'dark' ? 'dark' : defaults.theme,
+    theme: parsed.theme === 'aero' ? 'aero' : parsed.theme === 'light' ? 'light' : parsed.theme === 'dark' ? 'dark' : defaults.theme,
     darkVariant:
       parsed.darkVariant === 'obsidian' ||
       parsed.darkVariant === 'slate' ||
@@ -824,12 +823,6 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return {
         ...state,
         onboardingCompleted: true,
-      };
-
-    case 'OPEN_ONBOARDING':
-      return {
-        ...state,
-        onboardingCompleted: false,
       };
 
     case 'SET_LIBRARY_LAYOUT':

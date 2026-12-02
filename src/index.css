@@ -242,3 +242,42 @@ html.dark[data-aero="off"] .aero-mica-bg {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Optional Windows Aero client surfaces. The opaque palette also works without blur. */
+html.theme-aero {
+  color-scheme: light;
+  --aero-panel: #f0f7fc;
+  --aero-outline: #8caac0;
+}
+.theme-aero .aero-mica-bg {
+  color: #152c3c;
+  background: linear-gradient(140deg, #dcecf9, #b5d2e6 48%, #eaf4fa);
+}
+.theme-aero :is(.aero-glass, header, nav, aside, [role="dialog"] > div) {
+  background-color: var(--aero-panel);
+  background-image: linear-gradient(165deg, #ffffffc9, #ddedf864 60%, #bdd9eb70);
+  border-color: var(--aero-outline);
+  box-shadow: inset 0 1px 0 #fff, 0 3px 12px #335e7c20;
+}
+.theme-aero :is(button, select, input:not([type="checkbox"])) {
+  border-color: #9ab4c6;
+  box-shadow: inset 0 1px 0 #ffffff70;
+}
+.theme-aero button:not(:disabled):hover { outline: 1px solid #5285aa; }
+.theme-aero button[aria-pressed="true"], .theme-aero [role="tab"][aria-selected="true"] {
+  color: #103650;
+  background: linear-gradient(#f0faff, #afd6ed);
+  border-color: #548bad;
+}
+.theme-aero :focus-visible { outline: 3px solid #006796; outline-offset: 2px; }
+@supports (backdrop-filter: blur(12px)) {
+  .theme-aero :is(.aero-glass, header, nav, [role="dialog"] > div) {
+    background-color: #edf6fbe8;
+    backdrop-filter: blur(12px);
+  }
+}
+@media (forced-colors: active) {
+  .theme-aero :is(.aero-glass, header, nav, aside, button, [role="dialog"] > div) {
+    background: Canvas; color: CanvasText; border-color: ButtonText; box-shadow: none;
+  }
+}

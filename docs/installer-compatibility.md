@@ -27,6 +27,12 @@ All paths are relative to the selected executable directory. The installer check
 - SR 310.9.1 and NR 310.9.16 go beside the x64 consumer. The legacy UI selection 5.1.0.2 maps to this pinned NR package. The installed release must support the actual GPU and driver for feature evaluation to succeed. [SR package](https://github.com/RankFTW/rhi-repo/releases/tag/dlss-310.9.1) · [NR package](https://github.com/RankFTW/rhi-repo/releases/tag/dlssnr-310.9.16-nvidia)
 - DX9 requires dgVoodoo 2.87.6 `MS/x86/D3D9.dll` or `MS/x64/D3D9.dll` as `d3d9.dll` beside the game executable, with D3D11 output in `dgVoodoo.conf`. [dgVoodoo release](https://github.com/dege-diosg/dgVoodoo2/releases/tag/2.87.6)
 
+### First launch and cache preparation
+
+Choose **Start background download** in the walkthrough or skip and install a game directly. Setup can be reopened in Settings. Windows Aero can be selected in either location and persists across launches. Preparation checks the current compatible release pins in this document and downloads missing or invalid files to the app cache. A project publishing a newer tag does not automatically make it compatible. Preparation covers both architectures, RenoDX, the default Feeder/OptiScaler routes and the DX9 wrapper. Explicit Lumenite is fetched when selected. Offline failures allow retry and retain usable cache entries. Only a complete SHA-256 check produces the verified-cache status. A verified cache is separate from installation into a game and from a successful runtime evaluation.
+
+The OptiScaler 0.8.93 archive contains one `OptiScaler/amd_fidelityfx_framegeneration_dx12.dll`. Feeder 2.0.0 contains none. An x86 deployment targets `host64/OptiScaler/`. If a matching external support file already exists there, installation leaves it in place and the manifest records external ownership. Repair rechecks it and uninstall leaves it intact. A different external file stops deployment before game writes. Preserve it outside the game folder and use its original mod manager to restore or remove that mod before retrying.
+
 ### Reproduce the installer tests
 
 Run from the repository root with the Rust/Tauri platform build dependencies installed. The second command downloads the pinned Windows packages, exercises the production installer against generated PE fixtures, removes a managed hook, repairs it, and restores the original files. Allow several GB of temporary space. These tests do not launch the fixtures.

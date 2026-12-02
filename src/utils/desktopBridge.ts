@@ -1,4 +1,4 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AeroEffectLevel,
@@ -450,6 +450,12 @@ export async function desktopExportNipFile(
 export async function desktopImportNipFile(): Promise<NipFileImportResult | null> {
   if (!isDesktopRuntime()) return null;
   return invoke<NipFileImportResult | null>('import_nip_file');
+}
+
+export async function prepareInstallerCache(report: (message: string) => void): Promise<void> {
+  const progress = new Channel<string>();
+  progress.onmessage = report;
+  await invoke('prepare_installer_cache', { progress });
 }
 
 export async function desktopInstallDlss5ToGame(

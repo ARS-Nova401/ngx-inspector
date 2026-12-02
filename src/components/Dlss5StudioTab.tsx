@@ -247,7 +247,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                   ? `Files installed · Neural rendering unconfirmed (${game.dlss5.detectedStackLabel ?? activeStackSpec.shortName})`
                   : isIncompleteInstall
                     ? 'Incomplete DLSS 5 Files Detected — Repair Needed'
-                    : 'Original Vanilla Game State — DLSS 5 Not Installed'}
+                    : 'DLSS 5 files not installed'}
             </h2>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               <span>Target Binary: {exeArchLabel}</span>
@@ -269,7 +269,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                     ? 'All Proxy & Neural Binaries Verified on Disk'
                     : isIncompleteInstall
                       ? 'Partial / Missing Runtime Files'
-                      : 'Clean Unmodified Folder'}
+                      : 'No DLSS 5 installation detected'}
               </span>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -280,9 +280,9 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                     ? 'Original game files are safely backed up. Launching the game automatically loads ReShade + DLSS 5 Neural Rendering with DLSS5_Feed.fx enabled.'
                     : 'Architecture-matched proxy DLLs, shaders, and neural runtimes are staged in the game directory. Uninstalling removes every injected file cleanly.'
                   : isIncompleteInstall
-                    ? 'This folder contains a manifest or config without the full proxy DLL / neural runtime set. Click Repair & Install DLSS 5 to fetch and stage every required file.'
+                    ? 'Some runtime files, folders or mods are present. Repair checks the planned files and preserves matching external files.'
                     : game.dlss5.restoredToOriginalAt
-                      ? `Cleanly uninstalled and restored to original vanilla game state at ${game.dlss5.restoredToOriginalAt}.`
+                      ? `Managed installation removed at ${game.dlss5.restoredToOriginalAt}.`
                       : isDesktop
                         ? 'Runs a 6-step automated deployment: inspects .exe bitness, auto-downloads missing GitHub runtimes, backs up vanilla files, stages proxy + neural DLLs, and verifies disk integrity.'
                         : 'Install DLSS 5 Neural Rendering into this game profile, or keep the game untouched in its original state.'}

@@ -180,6 +180,13 @@ async fn import_nip_file() -> Result<Option<NipFileImportResult>, String> {
 }
 
 #[tauri::command]
+async fn prepare_installer_cache(progress: tauri::ipc::Channel<String>) -> Result<(), String> {
+    run_blocking(move || dlss5::prepare_cache(&AppPaths::resolve(), |message| {
+        let _ = progress.send(message.to_owned());
+    })).await?
+}
+
+#[tauri::command]
 async fn install_dlss5_to_game(
     app: tauri::AppHandle,
     req: InstallDlss5Request,
@@ -279,6 +286,7 @@ pub fn run() {
             apply_nip_profile,
             export_nip_file,
             import_nip_file,
+            prepare_installer_cache,
             install_dlss5_to_game,
             inspect_game_dlss5_status,
             launch_game,

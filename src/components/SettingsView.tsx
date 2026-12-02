@@ -1173,7 +1173,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     aria-pressed={theme === 'light'}
@@ -1198,6 +1198,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   >
                     Dark Mode
                   </button>
+                  <button type="button" aria-pressed={theme === 'aero'} onClick={() => onSetTheme('aero')}
+                    className="min-h-[40px] rounded-lg border px-2 text-xs font-semibold">Windows Aero</button>
                 </div>
 
                 {theme === 'dark' && (

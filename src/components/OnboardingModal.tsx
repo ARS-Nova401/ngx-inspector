@@ -17,12 +17,11 @@ import type {
   DarkThemeVariant,
   DpiMode,
   DistributionMode,
-  ModDependencyRecord,
   RtxGpuSpec,
   ThemeMode,
   ViewComplexity,
 } from '../types/domain';
-import { fetchUpstreamGithubDependencies } from '../utils/dlss5Engine';
+
 import type { ComputedDpiLayout } from '../utils/dpiAndNip';
 
 interface OnboardingModalProps {
@@ -38,7 +37,8 @@ interface OnboardingModalProps {
   showDlssOverlay: boolean;
   showPerfOverlay: boolean;
   weeklyDlssAutoUpdate: boolean;
-  dependencies: ModDependencyRecord[];
+  preparation: { phase: 'idle' | 'running' | 'ready' | 'error'; message: string };
+  onPrepare?: () => void;
   onSetTheme: (theme: ThemeMode) => void;
   onSetDarkVariant: (variant: DarkThemeVariant) => void;
   onSetAeroEffect: (effect: AeroEffectLevel) => void;
@@ -50,8 +50,6 @@ interface OnboardingModalProps {
   onSetShowDlssOverlay: (visible: boolean) => void;
   onSetShowPerfOverlay: (visible: boolean) => void;
   onSetWeeklyDlssAutoUpdate: (enabled: boolean) => void;
-  onInstallAllDependencies: () => void;
-  onSyncUpstreamDependencies: (resolvedTagsByRepo: Record<string, string>) => void;
   onCompleteOrSkip: () => void;
 }
 
@@ -67,7 +65,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   showDlssOverlay,
   showPerfOverlay,
   weeklyDlssAutoUpdate,
-  dependencies,
+  preparation,
+  onPrepare,
   onSetTheme,
   onSetDarkVariant,
   onSetAeroEffect,
@@ -78,22 +77,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   onSetShowDlssOverlay,
   onSetShowPerfOverlay,
   onSetWeeklyDlssAutoUpdate,
-  onInstallAllDependencies,
-  onSyncUpstreamDependencies,
   onCompleteOrSkip,
 }) => {
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [syncingDeps, setSyncingDeps] = useState(false);
-
-  const missingDepsCount = dependencies.filter((d) => !d.installed).length;
-
-  const handleFetchFromGithub = async () => {
-    setSyncingDeps(true);
-    const resolved = await fetchUpstreamGithubDependencies(dependencies);
-    onSyncUpstreamDependencies(resolved);
-    setSyncingDeps(false);
-  };
-
   return (
     <div
       role="dialog"
@@ -132,6 +118,17 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
         {/* Step Body */}
         <div className="p-6 space-y-5 max-h-[72vh] overflow-y-auto">
+          {(step === 1 || step === 3) && (
+            <section className="rounded-xl border border-slate-300 p-4 space-y-2" aria-label="Installer cache">
+              <h3 className="font-semibold">Prepare compatible game runtimes</h3>
+              <p className="text-xs">Download the verified packages for automatic installation into the app cache. You can skip this step and download what a game needs when you install.</p>
+              <p role={preparation.phase === 'error' ? 'alert' : 'status'} className="text-xs">{preparation.message}</p>
+              {onPrepare ? <button type="button" disabled={preparation.phase === 'running'} onClick={onPrepare}
+                className="rounded-lg border px-3 py-2 text-xs font-semibold">
+                {preparation.phase === 'error' ? 'Retry download' : preparation.phase === 'running' ? 'Preparing cache…' : preparation.phase === 'ready' ? 'Verify again' : 'Start background download'}
+              </button> : <p className="text-xs">Downloads are available in the Windows desktop app.</p>}
+            </section>
+          )}
           {step === 1 && (
             <div className="space-y-4">
               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -205,7 +202,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     <span>Theme, Aero Glass &amp; Skill View</span>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-2">
                     <button
                       type="button"
                       aria-pressed={theme === 'light'}
@@ -230,6 +227,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     >
                       Dark Mode
                     </button>
+                  <button type="button" aria-pressed={theme === 'aero'} onClick={() => onSetTheme('aero')}
+                    className="min-h-[40px] rounded-lg border px-2 text-xs font-semibold">Windows Aero</button>
                   </div>
 
                   {theme === 'dark' && (
@@ -475,63 +474,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 </button>
               </div>
 
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-xs font-bold">
-                      Upstream GitHub Dependencies ({dependencies.length - missingDepsCount}/{dependencies.length} Ready)
-                    </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Zero bundled DLLs in repo — fetched directly from upstream GitHub projects on your PC.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={syncingDeps}
-                      onClick={handleFetchFromGithub}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 text-white dark:text-slate-950 disabled:opacity-50 cursor-pointer"
-                    >
-                      <RefreshCw
-                        className={`w-3 h-3 ${syncingDeps ? 'animate-spin' : ''}`}
-                        aria-hidden="true"
-                      />
-                      <span>{syncingDeps ? 'Fetching...' : 'Fetch Latest from GitHub'}</span>
-                    </button>
-                    {missingDepsCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={onInstallAllDependencies}
-                        className="text-xs font-semibold text-lime-700 dark:text-lime-400 hover:underline cursor-pointer"
-                      >
-                        Quick Stage
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-200/80 dark:divide-slate-800">
-                  {dependencies.map((dep) => (
-                    <div
-                      key={dep.id}
-                      className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-semibold text-slate-900 dark:text-slate-100">
-                          {dep.name}
-                        </span>
-                        <span className="text-slate-500 dark:text-slate-400 font-mono ml-2">
-                          {dep.version} ({dep.githubRepo})
-                        </span>
-                      </div>
-                      <span className="inline-flex items-center gap-1 font-semibold text-lime-700 dark:text-lime-400 shrink-0">
-                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{dep.installed ? 'Present' : 'Missing'}</span>
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
             </div>
           )}
         </div>
