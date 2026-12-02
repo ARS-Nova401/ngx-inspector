@@ -118,6 +118,7 @@ export type ExeArchitecture = 'x64' | 'x86';
 
 export type Dlss5InstallStatus =
   | 'verified'
+  | 'recovery_blocked'
   | 'external_detected'
   | 'incomplete'
   | 'not_installed';

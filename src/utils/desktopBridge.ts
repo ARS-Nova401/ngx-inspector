@@ -1,3 +1,4 @@
+import runtimePair from '../data/installer-runtimes.json';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
@@ -261,7 +262,7 @@ function normalizeApi(raw: string): GraphicsApi {
 function normalizeInstallStatus(raw?: string): Dlss5InstallStatus | undefined {
   if (
     raw === 'verified' ||
-    raw === 'external_detected' ||
+    raw === 'external_detected' || raw === 'recovery_blocked' ||
     raw === 'incomplete' ||
     raw === 'not_installed'
   ) {
@@ -482,8 +483,8 @@ export async function desktopInstallDlss5ToGame(
       isMultiplayer: game.isMultiplayer,
       steamAppId: game.steamAppId,
       overrideStack: expert ? game.dlss5.overrideStack : 'auto',
-      selectedDlssSrVersion: game.dlss5.selectedDlssSrVersion,
-      selectedDlssNeuralVersion: game.dlss5.selectedDlssNeuralVersion,
+      selectedDlssSrVersion: runtimePair.sr,
+      selectedDlssNeuralVersion: runtimePair.nr,
       upscalerMode: game.dlss5.upscalerMode,
       neuralModelScale: game.dlss5.neuralModelScale,
       nexus222FgMode: game.dlss5.nexus222FgMode,

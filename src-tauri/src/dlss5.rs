@@ -32,6 +32,109 @@ struct StagedManifest {
     backup_dir: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Runtimes {
+    sr: String,
+    nr: String,
+    sr_aliases: Vec<String>,
+    nr_aliases: Vec<String>,
+}
+
+fn runtimes() -> &'static Runtimes {
+    static DATA: std::sync::OnceLock<Runtimes> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| {
+        serde_json::from_str(include_str!("../../src/data/installer-runtimes.json"))
+            .expect("installer runtime catalog")
+    })
+}
+
+const RECEIPT: &str = "restoration-v1.json";
+const RECOVERY: &str = "Original restoration records are unavailable or inconsistent. Preserve these files. Use the original mod manager; Steam verification repairs distributed files and may leave added mods.";
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    game_dir: PathBuf,
+    manifest_digest: String,
+    originals: std::collections::BTreeMap<String, String>,
+    binaries: std::collections::BTreeMap<String, String>,
+}
+
+fn linked(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+fn restoration(paths: &AppPaths, game_id: &str, dir: &Path) -> Result<StagedManifest, String> {
+    let backup = paths.backups_dir.join(slugify(game_id));
+    let manifest = dir.join(MANIFEST_FILE);
+    if slugify(game_id).is_empty()
+        || backup.ancestors().any(linked)
+        || dir.ancestors().any(linked)
+        || linked(&manifest)
+        || linked(&backup.join(RECEIPT))
+    {
+        return Err(RECOVERY.into());
+    }
+    let check = || -> Option<StagedManifest> {
+        let receipt: Receipt =
+            serde_json::from_slice(&fs::read(backup.join(RECEIPT)).ok()?).ok()?;
+        if receipt.game_dir != dir.canonicalize().ok()?
+            || digest_file(&manifest).ok()? != receipt.manifest_digest
+        {
+            return None;
+        }
+        let m: StagedManifest = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+        if m.game_id != game_id
+            || Path::new(&m.backup_dir) != backup
+            || m.staged_relative_paths.is_empty()
+            || receipt.originals.len() != m.backed_up_files.len()
+        {
+            return None;
+        }
+        for name in m
+            .staged_relative_paths
+            .iter()
+            .chain(&m.borrowed_files)
+            .chain(&m.backed_up_files)
+        {
+            let rel = Path::new(name);
+            if name.is_empty()
+                || !rel
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                || rel.ancestors().any(|part| linked(&dir.join(part)))
+            {
+                return None;
+            }
+        }
+        for (name, hash) in &receipt.binaries {
+            let file = dir.join(name);
+            if file.exists() && digest_file(&file).ok()? != *hash {
+                return None;
+            }
+        }
+        for name in &m.backed_up_files {
+            if linked(&backup.join(name))
+                || digest_file(&backup.join(name)).ok()? != *receipt.originals.get(name)?
+            {
+                return None;
+            }
+        }
+        Some(m)
+    };
+    check().ok_or_else(|| RECOVERY.into())
+}
+
 #[derive(Debug, Clone)]
 pub struct PeInspection {
     /// "x64" or "x86"
@@ -344,6 +447,129 @@ pub fn infer_api_from_pe_and_dir(
     matches.next().is_none().then(|| api.to_owned())
 }
 
+// Compare bytes to the OS-owned debugging library without loading the game DLL.
+#[cfg(windows)]
+fn system_dbghelp() -> Option<PathBuf> {
+    let mut buf = [0u16; 32768];
+    let len = unsafe {
+        windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    } as usize;
+    (len > 0 && len < buf.len())
+        .then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len])).join("dbghelp.dll"))
+}
+#[cfg(not(windows))]
+fn system_dbghelp() -> Option<PathBuf> {
+    None
+}
+
+fn known_debug_library(dir: &Path) -> bool {
+    let dll = dir.join("dbghelp.dll");
+    dll.is_file()
+        && !linked(&dll)
+        && system_dbghelp()
+            .is_some_and(|reference| same_contents(&dll, &reference).unwrap_or(false))
+}
+
+// Game profiles supply a documented loader. Other candidates need a PE import.
+#[derive(Clone)]
+struct NativeRoute {
+    stack: &'static str,
+    proxy: String,
+}
+
+fn native_candidates(pe: &PeInspection, dir: &Path, documented_dbghelp: bool) -> Vec<NativeRoute> {
+    let mut routes = Vec::new();
+    let debug = dir.join("dbghelp.dll");
+    if documented_dbghelp && debug.exists() && !known_debug_library(dir) {
+        return routes;
+    }
+    // ReShade or another unknown local graphics wrapper can affect every candidate.
+    if [
+        "dxgi.dll",
+        "d3d11.dll",
+        "d3d12.dll",
+        "d3d9.dll",
+        "ReShade.ini",
+        "OptiScaler.ini",
+    ]
+    .iter()
+    .any(|name| dir.join(name).exists())
+    {
+        return routes;
+    }
+    if documented_dbghelp && !debug.exists() {
+        routes.push(NativeRoute {
+            stack: "optiscaler_native",
+            proxy: "dbghelp.dll".into(),
+        });
+    }
+    if pe.imported_dlls.iter().any(|d| d == "dxgi.dll") {
+        routes.push(NativeRoute {
+            stack: "renodx",
+            proxy: "dxgi.dll".into(),
+        });
+    }
+    if !routes.iter().any(|r| r.stack == "optiscaler_native") {
+        if let Some(proxy) = pick_secondary_proxy_dll(pe, dir, &HashSet::new()) {
+            routes.push(NativeRoute {
+                stack: "optiscaler_native",
+                proxy,
+            });
+        }
+    }
+    routes.retain(|route| {
+        if route.stack != "optiscaler_native" {
+            return true;
+        }
+        OPTI_SUPPORT.iter().all(|(name, hash)| {
+            let rel = Path::new(name);
+            let target = dir.join(rel);
+            !rel.ancestors()
+                .any(|p| linked(&dir.join(p)) || (dir.join(p).is_file() && p != rel))
+                && (!target.exists() || verify_pinned(&target, hash).is_ok())
+        })
+    });
+    routes
+}
+
+fn verify_native_package(
+    paths: &AppPaths,
+    route: &NativeRoute,
+    download: bool,
+) -> Result<(), String> {
+    if route.stack == "renodx" {
+        ensure_package(
+            paths,
+            "renodx",
+            "RankFTW/rhi-repo",
+            &[("renodx-dlss5.addon64", RENODX)],
+            download,
+            || {},
+        )?;
+        return ensure_package(
+            paths,
+            "reshade_addon",
+            "crosire/reshade",
+            &[("ReShade64.dll", RESHADE64)],
+            download,
+            || {},
+        );
+    }
+    let mut pins = OPTI_SUPPORT.to_vec();
+    pins.push(("OptiScaler.dll", OPTISCALER));
+    ensure_package(
+        paths,
+        "optiscaler",
+        "jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass",
+        &pins,
+        download,
+        || {},
+    )
+}
+
 fn automatic_stack(api: &str, pe: &PeInspection, dir: &Path, cyberpunk: bool) -> Option<String> {
     if !pe.is_valid_pe || !matches!(pe.architecture.as_str(), "x86" | "x64") {
         return None;
@@ -359,17 +585,9 @@ fn automatic_stack(api: &str, pe: &PeInspection, dir: &Path, cyberpunk: bool) ->
         return Some(previous.override_stack);
     }
     if api == "DX12" && pe.architecture == "x64" && dir.join("nvngx_dlss.dll").is_file() {
-        if cyberpunk && dir.join("dbghelp.dll").exists() {
-            return None;
-        }
-        return Some(
-            if cyberpunk {
-                "optiscaler_native"
-            } else {
-                "renodx"
-            }
-            .into(),
-        );
+        return native_candidates(pe, dir, cyberpunk)
+            .first()
+            .map(|r| r.stack.into());
     }
     if pe.architecture == "x64" && pick_secondary_proxy_dll(pe, dir, &HashSet::new()).is_none() {
         return None;
@@ -409,29 +627,57 @@ pub fn inspect_game_dlss5_on_disk(
 
     let cyberpunk = cyberpunk_steam_profile(&pe, &game_dir, executable, steam_id);
     let automatic_stack = automatic_stack(&detected_api, &pe, &game_dir, cyberpunk);
+    let candidates = if detected_api == "DX12"
+        && pe.architecture == "x64"
+        && game_dir.join("nvngx_dlss.dll").is_file()
+    {
+        native_candidates(&pe, &game_dir, cyberpunk)
+    } else {
+        Vec::new()
+    };
     let direct_native = automatic_stack.as_deref() == Some("optiscaler_native")
-        && cyberpunk
         && !game_dir.join("dxgi.dll").exists();
     let automatic_description = match (automatic_stack.as_deref(), detected_api.as_str()) {
-        (Some("optiscaler_native"), _) if direct_native =>
-            "Steam DX12 / native NGX via dbghelp.dll. If OptiScaler is unavailable, the RenoDX fallback requires a DXGI import.",
-        (Some("renodx"), _) => "DX12 with a local NGX runtime. New installations may use native OptiScaler if RenoDX is unavailable and an imported proxy is free.",
-        (Some(_), "DX9_10") if pe.imported_dlls.iter().any(|d| d == "d3d9.dll") => "DX9 requires the matching dgVoodoo wrapper before Feeder can use D3D11.",
-        (Some(_), "DX9_10") => "DX10 uses ReShade DXGI and the Feeder relay.",
-        (Some(_), _) if pe.architecture == "x86" => "The x86 Feeder and its x64 helper come from the same release.",
-        (Some(_), _) => "Selected for this renderer and executable architecture.",
-        (None, "DXVK" | "Vulkan") => "ReShade needs a Vulkan layer. The pinned installer has no verified per-game ReShade registration and launch route.",
+        (Some(_), _) if !candidates.is_empty() => {
+            let selected = &candidates[0];
+            let mut description=format!("Native DX12 / NGX via {}.",selected.proxy);
+            if cyberpunk && known_debug_library(&game_dir) {
+                description.push_str(" The existing debugging library matches Windows and stays in place.");
+            }
+            if let Some(next)=candidates.get(1) {description.push_str(&format!(" Package fallback: {} via {}.",next.stack,next.proxy));}
+            description
+        }
+        (Some(_), _) if game_dir.join(MANIFEST_FILE).exists() => "Repair retains the recorded stack and loader.".into(),
+        (Some(_), "DX9_10") if pe.imported_dlls.iter().any(|d| d == "d3d9.dll") => "DX9 requires the matching dgVoodoo wrapper before Feeder can use D3D11.".into(),
+        (Some(_), "DX9_10") => "DX10 uses ReShade DXGI and the Feeder relay.".into(),
+        (Some(_), _) if pe.architecture == "x86" => "The x86 Feeder and its x64 helper come from the same release.".into(),
+        (Some(_), _) => "Selected for this renderer and executable architecture.".into(),
+        (None, "DXVK" | "Vulkan") => "ReShade needs a Vulkan layer. The pinned installer has no verified per-game ReShade registration and launch route.".into(),
+        (None, _) if cyberpunk && verify_pinned(&game_dir.join("dbghelp.dll"), OPTISCALER).is_ok() =>
+            "Existing OptiScaler loader identified. Use its original manager to inspect or restore it before deploying another stack.".into(),
+        (None, _) if cyberpunk && known_debug_library(&game_dir) =>
+            "The debugging library matches Windows. No free verified alternative loader was found. Leave the library in place and launch normally.".into(),
         (None, _) if cyberpunk && game_dir.join("dbghelp.dll").exists() =>
-            "An existing dbghelp.dll occupies the Cyberpunk loader. Preserve it and use its original mod manager to review the installation.",
-        (None, "Unknown") => "The game executable has no unambiguous renderer signature or matching verified profile.",
-        (None, _) => "No verified route with an available loader for this renderer and architecture.",
-    }.to_string();
-    let direct_opti = detected_api == "DX12"
-        && cyberpunk
-        && !game_dir.join("dxgi.dll").is_file()
-        && verify_pinned(&game_dir.join("dbghelp.dll"), OPTISCALER).is_ok();
-    let proxy_dll_name = if direct_opti {
-        "dbghelp.dll".to_owned()
+            "Could not verify dbghelp.dll as a known compatible library. Steam builds can include it. Keep the file, review its source with Steam or the original mod manager, then verify the folder again.".into(),
+        (None, "Unknown") => "The game executable has no unambiguous renderer signature or matching verified profile.".into(),
+        (None, _) => "No verified route with an available loader for this renderer and architecture.".into(),
+    };
+    let installed_direct_loader = (detected_api == "DX12" && !game_dir.join("dxgi.dll").exists())
+        .then(|| {
+            [
+                "dbghelp.dll",
+                "winmm.dll",
+                "version.dll",
+                "wininet.dll",
+                "winhttp.dll",
+            ]
+            .into_iter()
+            .find(|dll| verify_pinned(&game_dir.join(dll), OPTISCALER).is_ok())
+        })
+        .flatten();
+    let direct_opti = installed_direct_loader.is_some();
+    let proxy_dll_name = if let Some(loader) = installed_direct_loader {
+        loader.to_owned()
     } else if pe.imported_dlls.iter().any(|d| d == "opengl32.dll") {
         "opengl32.dll".to_string()
     } else {
@@ -439,12 +685,14 @@ pub fn inspect_game_dlss5_on_disk(
     };
 
     let backup_dir = paths.backups_dir.join(slugify(game_id));
-    let has_backups = backup_dir.exists()
+    let has_records = backup_dir.exists()
         && fs::read_dir(&backup_dir)
             .ok()
             .map(|mut it| it.next().is_some())
             .unwrap_or(false);
 
+    let has_backups = restoration(paths, game_id, &game_dir).is_ok();
+    let damaged_records = !has_backups && (has_records || game_dir.join(MANIFEST_FILE).exists());
     if !game_dir.exists() || !game_dir.is_dir() {
         return Dlss5DiskInspection {
             install_status: "not_installed".to_string(),
@@ -526,6 +774,9 @@ pub fn inspect_game_dlss5_on_disk(
     .map(String::from);
 
     let mut present_files = Vec::new();
+    if cyberpunk && game_dir.join("dbghelp.dll").is_file() {
+        present_files.push("dbghelp.dll".into());
+    }
     for candidate in [
         "dxgi.dll",
         "opengl32.dll",
@@ -604,7 +855,7 @@ pub fn inspect_game_dlss5_on_disk(
         || complete_64bit_optiscaler;
 
     let mut missing = Vec::new();
-    if has_manifest {
+    if has_manifest && !damaged_records {
         match fs::read(&manifest_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<StagedManifest>(&bytes).ok())
@@ -629,6 +880,9 @@ pub fn inspect_game_dlss5_on_disk(
         }
     }
 
+    if damaged_records {
+        missing.push(RECOVERY.into());
+    }
     if is_complete && missing.is_empty() {
         let (stack_label, consumer_label, hotkeys) = if complete_32bit_host64 {
             (
@@ -716,6 +970,8 @@ pub fn inspect_game_dlss5_on_disk(
     .any(|name| game_dir.join(name).exists())
         || has_proxy
         || has_manifest
+        || damaged_records
+        || (cyberpunk && game_dir.join("dbghelp.dll").exists())
         || has_opti_nr_ini
         || has_feeder64
         || has_feeder32
@@ -762,7 +1018,7 @@ pub fn inspect_game_dlss5_on_disk(
         }
 
         return Dlss5DiskInspection {
-            install_status: "incomplete".to_string(),
+            install_status: if damaged_records { "recovery_blocked" } else { "incomplete" }.into(),
             installed: false,
             exe_architecture: pe.architecture.clone(),
             automatic_stack,
@@ -905,69 +1161,60 @@ where
 
     let cyberpunk = effective_api == "DX12"
         && cyberpunk_steam_profile(&pe, &game_dir, &req.executable, req.steam_app_id.as_deref());
+    if slugify(&req.game_id).is_empty() {
+        return Err("Missing game identity".into());
+    }
+    if paths
+        .backups_dir
+        .join(slugify(&req.game_id))
+        .ancestors()
+        .any(linked)
+        || game_dir.ancestors().any(linked)
+    {
+        return Err(RECOVERY.into());
+    }
+    let before = inspect_game_dlss5_on_disk(
+        paths,
+        &req.game_id,
+        &req.install_path,
+        &req.executable,
+        req.steam_app_id.as_deref(),
+    );
+    if matches!(
+        before.install_status.as_str(),
+        "external_detected" | "recovery_blocked"
+    ) {
+        return Err(RECOVERY.into());
+    }
+    if cyberpunk
+        && game_dir.join("dbghelp.dll").exists()
+        && !game_dir.join(MANIFEST_FILE).exists()
+        && !known_debug_library(&game_dir)
+    {
+        return Err(before.automatic_description);
+    }
     let mut automatic;
     let req = if req.override_stack == "auto" {
         automatic = req.clone();
         automatic.override_stack = automatic_stack(&effective_api, &pe, &game_dir, cyberpunk)
             .ok_or("No compatible automatic stack with a free imported proxy was found.")?;
-        if cyberpunk
-            && automatic.override_stack == "optiscaler_native"
-            && !game_dir.join(MANIFEST_FILE).exists()
+        if matches!(
+            automatic.override_stack.as_str(),
+            "renodx" | "optiscaler_native"
+        ) && !game_dir.join(MANIFEST_FILE).exists()
         {
-            let mut pins = OPTI_SUPPORT.to_vec();
-            pins.push(("OptiScaler.dll", OPTISCALER));
-            if let Err(reason) = ensure_package(
-                paths,
-                "optiscaler",
-                "jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass",
-                &pins,
-                req.auto_download_missing,
-                || {
-                    emit(
-                        2,
-                        "Preparing native OptiScaler",
-                        "Checking the Cyberpunk dbghelp.dll route.",
-                        "running",
-                    )
-                },
-            ) {
-                if !pe.imported_dlls.iter().any(|dll| dll == "dxgi.dll") {
-                    return Err(format!("OptiScaler unavailable ({reason}). No DXGI import verifies the RenoDX fallback."));
+            let mut failures = Vec::new();
+            let candidates = native_candidates(&pe, &game_dir, cyberpunk);
+            let choice=candidates.iter().find(|route| {
+                emit(2,"Checking native package",&format!("{} via {}",route.stack,route.proxy),"running");
+                match verify_native_package(paths,route,req.auto_download_missing) {
+                    Ok(())=>true, Err(error)=>{failures.push(format!("{}: {error}",route.stack));false}
                 }
-                emit(2, "Preparing native RenoDX fallback", &reason, "running");
-                automatic.override_stack = "renodx".into();
-            }
-        } else if !cyberpunk
-            && automatic.override_stack == "renodx"
-            && !game_dir.join(MANIFEST_FILE).exists()
-            && pick_secondary_proxy_dll(&pe, &game_dir, &HashSet::new()).is_some()
-        {
-            if let Err(reason) = ensure_package(
-                paths,
-                "renodx",
-                "RankFTW/rhi-repo",
-                &[("renodx-dlss5.addon64", RENODX)],
-                req.auto_download_missing,
-                || {
-                    emit(
-                        2,
-                        "Preparing RenoDX",
-                        "Checking the preferred native route.",
-                        "running",
-                    )
-                },
-            ) {
-                emit(
-                    2,
-                    "Preparing native OptiScaler fallback",
-                    &reason,
-                    "running",
-                );
-                automatic.override_stack = "optiscaler_native".into();
-            }
+            }).ok_or_else(|| format!("No verified native package and free load route: {}. RenoDX requires a DXGI import.", failures.join("; ")))?;
+            automatic.override_stack = choice.stack.into();
         }
-        automatic.selected_dlss_sr_version = "310.9.1".into();
-        automatic.selected_dlss_neural_version = "310.9.16".into();
+        automatic.selected_dlss_sr_version = runtimes().sr.clone();
+        automatic.selected_dlss_neural_version = runtimes().nr.clone();
         &automatic
     } else {
         req
@@ -1011,13 +1258,12 @@ where
         "running",
     );
 
-    if !matches!(
-        req.selected_dlss_sr_version.as_str(),
-        "310.9.1" | "310.9.1.0"
-    ) || !matches!(
-        req.selected_dlss_neural_version.as_str(),
-        "310.9.16" | "310.9.16.0" | "5.1.0.2"
-    ) {
+    let pair = runtimes();
+    if !(req.selected_dlss_sr_version == pair.sr
+        || pair.sr_aliases.contains(&req.selected_dlss_sr_version))
+        || !(req.selected_dlss_neural_version == pair.nr
+            || pair.nr_aliases.contains(&req.selected_dlss_neural_version))
+    {
         return Err(
             "This recipe supports SR 310.9.1 and NR 310.9.16. Select the compatible runtimes."
                 .into(),
@@ -1025,10 +1271,7 @@ where
     }
     let manifest_file = game_dir.join(MANIFEST_FILE);
     let prior = if manifest_file.exists() {
-        let raw = fs::read(&manifest_file).map_err(|e| e.to_string())?;
-        let manifest: StagedManifest = serde_json::from_slice(&raw).map_err(|_| {
-            "Invalid restoration manifest. Preserve the existing installation for manual recovery."
-        })?;
+        let manifest = restoration(paths, &req.game_id, &game_dir)?;
         if manifest.game_id != req.game_id || manifest.override_stack != req.override_stack {
             return Err("Restore the existing managed installation before changing stacks.".into());
         }
@@ -1057,16 +1300,35 @@ where
                 .to_lowercase()
         })
         .collect();
-    let direct_opti = cyberpunk
-        && req.override_stack == "optiscaler_native"
-        && !prior_staged_set.contains("dxgi.dll");
+    let direct_opti =
+        req.override_stack == "optiscaler_native" && !prior_staged_set.contains("dxgi.dll");
+    if native
+        && prior.is_none()
+        && !native_candidates(&pe, &game_dir, cyberpunk)
+            .iter()
+            .any(|r| r.stack == req.override_stack)
+    {
+        return Err("Selected native stack has no verified free loader. Verify the folder and use the automatic plan.".into());
+    }
     let secondary_proxy = if direct_opti {
-        if game_dir.join("dbghelp.dll").exists() && !prior_staged_set.contains("dbghelp.dll") {
-            return Err(
-                "Cyberpunk's dbghelp.dll is already occupied. Preserve the existing loader.".into(),
-            );
+        if prior.is_some() {
+            [
+                "winmm.dll",
+                "dbghelp.dll",
+                "version.dll",
+                "wininet.dll",
+                "winhttp.dll",
+            ]
+            .iter()
+            .find(|p| prior_staged_set.contains(**p))
+            .map(|p| (*p).to_owned())
+        } else {
+            native_candidates(&pe, &game_dir, cyberpunk)
+                .into_iter()
+                .find(|r| r.stack == req.override_stack)
+                .map(|r| r.proxy)
         }
-        "dbghelp.dll".into()
+        .ok_or("No verified native proxy remains available.")?
     } else if is_32bit || wants_renodx_only {
         String::new()
     } else {
@@ -1325,12 +1587,27 @@ where
                 && !prior_staged_set.contains(&p.to_lowercase())
         })
         .collect();
+    if prior.is_some() && !originals.is_empty() {
+        return Err("Repair would replace a newly introduced original. Preserve it and review the installation.".into());
+    }
     backed_up_files.extend(originals.iter().map(|p| p.to_string()));
-    let staged_dirs = ["host64", "OptiScaler", "reshade-shaders"]
-        .into_iter()
-        .filter(|p| game_dir.join(p).is_dir())
-        .map(str::to_owned)
-        .collect();
+    let mut staged_dirs = prior
+        .as_ref()
+        .map(|m| m.staged_dirs.clone())
+        .unwrap_or_default();
+    for file in &staged_rel_paths {
+        for parent in Path::new(file)
+            .ancestors()
+            .skip(1)
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            if !real_dir.join(parent).exists() {
+                staged_dirs.push(parent.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    staged_dirs.sort();
+    staged_dirs.dedup();
     let manifest = StagedManifest {
         game_id: req.game_id.clone(),
         override_stack: req.override_stack.clone(),
@@ -1365,15 +1642,63 @@ where
 
     let mut transaction =
         crate::deployment::Deployment::prepare(&game_dir, &real_dir, &prior_staged_set)?;
-    fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
-    for name in originals {
-        // Prepare in the backup directory so an interrupted copy cannot become a valid backup.
-        let tmp = tempfile::NamedTempFile::new_in(&backup_dir).map_err(|e| e.to_string())?;
-        fs::copy(real_dir.join(name), tmp.path()).map_err(|e| e.to_string())?;
-        tmp.persist(backup_dir.join(name))
-            .map_err(|e| e.to_string())?;
+    fs::create_dir_all(&paths.backups_dir).map_err(|e| e.to_string())?;
+    let scratch = tempfile::tempdir_in(&paths.backups_dir).map_err(|e| e.to_string())?;
+    let receipt_path = backup_dir.join(RECEIPT);
+    let mut digests = std::collections::BTreeMap::new();
+    for name in &backed_up_files {
+        let backup = if prior.is_some() {
+            backup_dir.join(name)
+        } else {
+            let file = scratch.path().join(name);
+            fs::copy(real_dir.join(name), &file).map_err(|e| e.to_string())?;
+            file
+        };
+        digests.insert(name.clone(), digest_file(&backup)?);
+    }
+    let mut binaries = std::collections::BTreeMap::new();
+    for name in &manifest.staged_relative_paths {
+        if name.to_ascii_lowercase().ends_with(".dll")
+            || name.contains(".addon")
+            || name.to_ascii_lowercase().ends_with(".exe")
+        {
+            let staged = game_dir.join(name);
+            let file = if staged.exists() {
+                staged
+            } else {
+                real_dir.join(name)
+            };
+            binaries.insert(name.clone(), digest_file(&file)?);
+        }
+    }
+    let receipt = Receipt {
+        game_dir: real_dir.canonicalize().map_err(|e| e.to_string())?,
+        manifest_digest: digest_file(&game_dir.join(MANIFEST_FILE))?,
+        originals: digests,
+        binaries,
+    };
+    let pending = scratch.path().join(RECEIPT);
+    let encoded = serde_json::to_vec(&receipt).map_err(|e| e.to_string())?;
+    fs::write(&pending, &encoded).map_err(|e| e.to_string())?;
+    let old_receipt = if prior.is_some() {
+        Some(fs::read(&receipt_path).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    // An empty legacy backup folder is safe to replace; nonempty orphans were blocked at preflight.
+    if prior.is_none() && backup_dir.exists() {
+        fs::remove_dir(&backup_dir).map_err(|e| e.to_string())?;
     }
     transaction.apply()?;
+    let publish = if prior.is_none() {
+        fs::rename(scratch.path(), &backup_dir)
+    } else {
+        fs::rename(&pending, &receipt_path)
+    };
+    if let Err(e) = publish {
+        transaction.rollback()?;
+        return Err(format!("Unable to publish restoration records: {e}"));
+    }
     let game_dir = real_dir;
     let inspection = inspect_game_dlss5_on_disk(
         paths,
@@ -1383,10 +1708,15 @@ where
         req.steam_app_id.as_deref(),
     );
 
-    if !inspection.installed {
+    if inspection.install_status != "verified" {
         let err_msg = format!("Post-install verification failed: {}", inspection.summary);
         emit(6, "Verifying Installed Files on Disk", &err_msg, "error");
         transaction.rollback()?;
+        if let Some(old) = old_receipt {
+            fs::write(&receipt_path, old).map_err(|e| e.to_string())?;
+        } else {
+            fs::remove_dir_all(&backup_dir).map_err(|e| e.to_string())?;
+        }
         return Err(err_msg);
     }
 
@@ -1425,15 +1755,8 @@ pub fn uninstall_dlss5_from_game_dir(
         ));
     }
 
-    let manifest_path = game_dir.join(MANIFEST_FILE);
     let backup_dir = paths.backups_dir.join(slugify(game_id));
-    let raw = fs::read(&manifest_path)
-        .map_err(|e| format!("Cannot read the managed restoration manifest: {e}"))?;
-    let manifest: StagedManifest =
-        serde_json::from_slice(&raw).map_err(|e| format!("Invalid restoration manifest: {e}"))?;
-    if manifest.game_id != game_id {
-        return Err("Restoration manifest belongs to a different game.".into());
-    }
+    let manifest = restoration(paths, game_id, &game_dir)?;
     let restored_files = manifest.backed_up_files;
     let mut files = manifest.staged_relative_paths;
     files.extend(
@@ -1459,24 +1782,59 @@ pub fn uninstall_dlss5_from_game_dir(
             return Err(format!("Missing original backup: {rel}"));
         }
     }
-    // Retain the manifest and backups through any failed restore so that it can be retried.
-    for rel in files {
-        if !restored_files.contains(&rel) && game_dir.join(&rel).is_file() {
-            fs::remove_file(game_dir.join(rel)).map_err(|e| e.to_string())?;
+    // Move owned files aside on the target volume until every original is restored.
+    let journal = tempfile::tempdir_in(&game_dir).map_err(|e| e.to_string())?;
+    let mut moved = Vec::new();
+    let mut replaced = Vec::new();
+    files.push(MANIFEST_FILE.into());
+    let apply = (|| -> io::Result<()> {
+        for name in &files {
+            let target = game_dir.join(name);
+            if target.exists() {
+                let saved = journal.path().join(name);
+                fs::create_dir_all(saved.parent().unwrap())?;
+                fs::rename(&target, saved)?;
+                moved.push(name);
+            }
         }
-    }
-    for rel in &restored_files {
-        fs::copy(backup_dir.join(rel), game_dir.join(rel)).map_err(|e| e.to_string())?;
-    }
-    for dir in manifest.staged_dirs {
-        if matches!(dir.as_str(), "host64" | "OptiScaler" | "reshade-shaders") {
-            remove_empty_dirs_recursive(&game_dir.join(dir));
+        for name in &restored_files {
+            let target = game_dir.join(name);
+            let tmp = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
+            fs::copy(backup_dir.join(name), tmp.path())?;
+            tmp.persist(&target)?;
+            replaced.push(name);
         }
+        Ok(())
+    })();
+    if let Err(error) = apply {
+        let mut rollback_errors = Vec::new();
+        for name in replaced {
+            if let Err(e) = fs::remove_file(game_dir.join(name)) {
+                rollback_errors.push(e.to_string());
+            }
+        }
+        for name in moved.into_iter().rev() {
+            if let Err(e) = fs::rename(journal.path().join(name), game_dir.join(name)) {
+                rollback_errors.push(e.to_string());
+            }
+        }
+        if !rollback_errors.is_empty() {
+            return Err(format!(
+                "Restore failed ({error}). Recovery journal at {}: {}",
+                journal.keep().display(),
+                rollback_errors.join(", ")
+            ));
+        }
+        return Err(format!("Restore rolled back: {error}"));
     }
-    fs::remove_file(manifest_path).map_err(|e| e.to_string())?;
-    if backup_dir.exists() {
-        fs::remove_dir_all(backup_dir.as_path()).map_err(|e| e.to_string())?;
+    for name in manifest.staged_dirs.iter().rev() {
+        let _ = fs::remove_dir(game_dir.join(name));
     }
+    for name in &restored_files {
+        fs::remove_file(backup_dir.join(name)).map_err(|e| e.to_string())?;
+    }
+    fs::remove_file(backup_dir.join(RECEIPT)).map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir(&backup_dir);
 
     let post_inspect = inspect_game_dlss5_on_disk(paths, game_id, install_path, "", None);
 
@@ -1731,7 +2089,7 @@ pub(crate) const DGV_X64: &str = "4eea9c105fb43aab91a381dec88a42fa9dc62c283a76e2
 pub(crate) const SR: &str = "3975567b8943c53acce397f2b72380092f84f162d00b0d2c7d08a1025c563983";
 pub(crate) const NR: &str = "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f";
 
-pub(crate) fn verify_pinned(path: &Path, expected: &str) -> Result<(), String> {
+fn digest_file(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     let mut file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1744,13 +2102,11 @@ pub(crate) fn verify_pinned(path: &Path, expected: &str) -> Result<(), String> {
         }
         hash.update(&buffer[..count]);
     }
-    if hash
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>()
-        != expected
-    {
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub(crate) fn verify_pinned(path: &Path, expected: &str) -> Result<(), String> {
+    if digest_file(path)? != expected {
         return Err(format!(
             "{} does not match the required release. Refresh the dependency cache.",
             path.display()
@@ -1841,26 +2197,6 @@ fn find_first_exe_in_dir(dir: &Path) -> Option<PathBuf> {
 }
 
 use std::io;
-
-fn remove_empty_dirs_recursive(dir: &Path) {
-    if dir.is_symlink() || !dir.is_dir() {
-        return;
-    }
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                remove_empty_dirs_recursive(&p);
-            }
-        }
-    }
-    if fs::read_dir(dir)
-        .map(|mut it| it.next().is_none())
-        .unwrap_or(false)
-    {
-        let _ = fs::remove_dir(dir);
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -2128,6 +2464,61 @@ mod tests {
     }
 
     #[test]
+    fn incompatible_expert_pair_stops_before_cache_or_game_writes() {
+        let (tmp, paths, mut req) =
+            game_fixture("expert-versions", 0x8664, "d3d11.dll", "dlss5_dx11_bridge");
+        for (sr, nr) in [("310.9.16", "310.9.16"), ("310.9.1", "5.2.0")] {
+            req.selected_dlss_sr_version = sr.into();
+            req.selected_dlss_neural_version = nr.into();
+            assert!(install_dlss5_to_game_dir(&paths, &req)
+                .unwrap_err()
+                .contains("compatible runtimes"));
+        }
+        assert_eq!(fs::read_dir(&req.install_path).unwrap().count(), 1);
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn external_stacks_and_foreign_manifests_cannot_authorize_writes() {
+        for stack in ["renodx", "optiscaler_native", "dlss5_dx11_bridge"] {
+            let (tmp, paths, req) = game_fixture(stack, 0x8664, "d3d12.dll", "auto");
+            let dir = Path::new(&req.install_path);
+            for name in ["dxgi.dll", "nvngx_dlssnr.dll", "nvngx_dlss.dll"] {
+                fs::write(dir.join(name), b"external").unwrap();
+            }
+            match stack {
+                "renodx" => fs::write(dir.join("renodx-dlss5.addon64"), b"mod").unwrap(),
+                "optiscaler_native" => fs::write(dir.join("OptiScaler.ini"), "[DlssNr]").unwrap(),
+                _ => {
+                    for name in ["dlss5-feed.addon64", "DLSS5_Feed.fx", "winmm.dll"] {
+                        fs::write(dir.join(name), b"external").unwrap();
+                    }
+                }
+            }
+            for status in ["external_detected", "recovery_blocked"] {
+                if status == "recovery_blocked" {
+                    fs::write(dir.join(MANIFEST_FILE), "{broken").unwrap();
+                }
+                let disk = inspect_game_dlss5_on_disk(
+                    &paths,
+                    &req.game_id,
+                    &req.install_path,
+                    &req.executable,
+                    None,
+                );
+                assert_eq!(disk.install_status, status);
+                assert!(!disk.original_state_backed_up);
+                assert!(install_dlss5_to_game_dir(&paths, &req).is_err());
+                assert!(
+                    uninstall_dlss5_from_game_dir(&paths, &req.game_id, &req.install_path).is_err()
+                );
+                assert_eq!(fs::read(dir.join("dxgi.dll")).unwrap(), b"external");
+            }
+            fs::remove_dir_all(tmp).unwrap();
+        }
+    }
+
+    #[test]
     #[ignore = "Downloads pinned Windows release packages, or uses NGX_TEST_CACHE"]
     fn installer_release_packages_install_repair_and_restore() {
         let clean_cache = tempfile::tempdir().unwrap();
@@ -2270,13 +2661,48 @@ mod tests {
             if api == "d3d9.dll" {
                 assert!(game.join("d3d9.dll").is_file());
             }
-            let hook = if tag == "cyberpunk-steam" {
+            let hook = if tag == "dx12-native" || tag == "dx12-opti" {
+                "winmm.dll"
+            } else if tag == "cyberpunk-steam" {
                 "dbghelp.dll"
             } else if api == "opengl32.dll" {
                 "opengl32.dll"
             } else {
                 "dxgi.dll"
             };
+            if tag == "cyberpunk-steam" {
+                let backup = paths.backups_dir.join(slugify(&req.game_id));
+                let check_blocked = || {
+                    let disk = inspect_game_dlss5_on_disk(
+                        &paths,
+                        &req.game_id,
+                        &req.install_path,
+                        &req.executable,
+                        Some("1091500"),
+                    );
+                    assert_eq!(disk.install_status, "recovery_blocked");
+                    assert!(!disk.original_state_backed_up);
+                    assert!(install_dlss5_to_game_dir(&paths, &req).is_err());
+                    assert!(
+                        uninstall_dlss5_from_game_dir(&paths, &req.game_id, &req.install_path)
+                            .is_err()
+                    );
+                    assert!(game.join(hook).exists());
+                };
+                let manifest = fs::read(game.join(MANIFEST_FILE)).unwrap();
+                fs::remove_file(game.join(MANIFEST_FILE)).unwrap();
+                check_blocked();
+                fs::write(game.join(MANIFEST_FILE), b"{}").unwrap();
+                check_blocked();
+                fs::write(game.join(MANIFEST_FILE), manifest).unwrap();
+                fs::write(backup.join("nvngx_dlss.dll"), b"incorrect backup").unwrap();
+                check_blocked();
+                fs::write(backup.join("nvngx_dlss.dll"), b"original").unwrap();
+                assert!(
+                    uninstall_dlss5_from_game_dir(&paths, "different-game", &req.install_path)
+                        .is_err()
+                );
+            }
             fs::remove_file(game.join(hook)).unwrap();
             install_dlss5_to_game_dir(&paths, &req).unwrap();
             assert!(game.join(hook).is_file());
@@ -2296,6 +2722,58 @@ mod tests {
                 assert!(!game.join("host64").exists());
             }
             if tag == "cyberpunk-steam" && paths.deps_cache_dir.starts_with(clean_cache.path()) {
+                let collateral = game.join("OptiScaler/amd_fidelityfx_framegeneration_dx12.dll");
+                fs::create_dir_all(collateral.parent().unwrap()).unwrap();
+                fs::write(&collateral, b"foreign support file").unwrap();
+                let fallback = install_dlss5_to_game_dir(&paths, &req).unwrap();
+                assert_eq!(
+                    fallback.inspection.unwrap().automatic_stack.as_deref(),
+                    Some("renodx")
+                );
+                uninstall_dlss5_from_game_dir(&paths, &req.game_id, &req.install_path).unwrap();
+                assert_eq!(fs::read(&collateral).unwrap(), b"foreign support file");
+                fs::remove_file(collateral).unwrap();
+                let occupied = game.join("dbghelp.dll");
+                fs::write(&occupied, b"unknown debugging library").unwrap();
+                let disk = inspect_game_dlss5_on_disk(
+                    &paths,
+                    &req.game_id,
+                    &req.install_path,
+                    &req.executable,
+                    Some("1091500"),
+                );
+                assert_eq!(disk.install_status, "incomplete");
+                assert!(disk.automatic_stack.is_none());
+                assert!(disk.present_files.iter().any(|p| p == "dbghelp.dll"));
+                assert!(install_dlss5_to_game_dir(&paths, &req).is_err());
+                assert_eq!(fs::read(&occupied).unwrap(), b"unknown debugging library");
+                #[cfg(windows)]
+                {
+                    let system = system_dbghelp().unwrap();
+                    fs::copy(&system, &occupied).unwrap();
+                    let exe = game.join(&req.executable);
+                    let original = fs::read(&exe).unwrap();
+                    let mut no_routes = original.clone();
+                    for name in [b"dxgi.dll".as_slice(), b"winmm.dll".as_slice()] {
+                        let i = no_routes
+                            .windows(name.len())
+                            .position(|w| w == name)
+                            .unwrap();
+                        no_routes[i] = b'q';
+                    }
+                    fs::write(&exe, no_routes).unwrap();
+                    assert!(install_dlss5_to_game_dir(&paths, &req).is_err());
+                    fs::write(&exe, original).unwrap();
+                    let fallback = install_dlss5_to_game_dir(&paths, &req).unwrap();
+                    assert_eq!(
+                        fallback.inspection.unwrap().automatic_stack.as_deref(),
+                        Some("renodx")
+                    );
+                    assert!(same_contents(&system, &occupied).unwrap());
+                    uninstall_dlss5_from_game_dir(&paths, &req.game_id, &req.install_path).unwrap();
+                    assert!(same_contents(&system, &occupied).unwrap());
+                }
+                fs::remove_file(occupied).unwrap();
                 // Only mutate the test-owned cache. Prime the fallback as an online user would.
                 prepare_cache(&paths, |_| {}).unwrap();
                 fs::remove_file(paths.deps_cache_dir.join("optiscaler/OptiScaler.dll")).unwrap();
@@ -2307,7 +2785,7 @@ mod tests {
                 dynamic[offset..offset + 8].copy_from_slice(b"test.dll");
                 fs::write(&exe, dynamic).unwrap();
                 let failure = install_dlss5_to_game_dir(&paths, &req).unwrap_err();
-                assert!(failure.contains("No DXGI import"), "{failure}");
+                assert!(failure.contains("DXGI import"), "{failure}");
                 assert!(!game.join(MANIFEST_FILE).exists());
                 fs::write(&exe, original_pe).unwrap();
                 let fallback = install_dlss5_to_game_dir(&paths, &req).unwrap();
@@ -2368,6 +2846,14 @@ mod tests {
         assert!(check.installed);
         assert_eq!(check.install_status, "external_detected");
 
+        assert!(!check.original_state_backed_up);
+        assert!(uninstall_dlss5_from_game_dir(
+            &paths,
+            "game_alan_wake_2",
+            &game_dir.to_string_lossy()
+        )
+        .is_err());
+        assert!(game_dir.join("renodx-dlss5.addon64").exists());
         let _ = fs::remove_dir_all(&tmp);
     }
 }

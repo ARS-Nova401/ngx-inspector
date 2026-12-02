@@ -310,7 +310,7 @@ const VALID_PERF_PROFILES = new Set<GameDlss5Settings['nexus222PerfProfile']>([
 ]);
 const VALID_INSTALL_STATUSES = new Set<Dlss5InstallStatus>([
   'verified',
-  'external_detected',
+  'external_detected', 'recovery_blocked',
   'incomplete',
   'not_installed',
 ]);
@@ -507,7 +507,7 @@ export function sanitizeGameProfile(raw: unknown): GameProfile | null {
         : true,
     multiplayerOverrideUnlocked,
     installedFiles: filterStringArray(rawDlss5.installedFiles),
-    originalStateBackedUp: Boolean(rawDlss5.originalStateBackedUp),
+    originalStateBackedUp: false, // Revalidate restoration evidence on disk after restart.
     restoredToOriginalAt:
       typeof rawDlss5.restoredToOriginalAt === 'string'
         ? rawDlss5.restoredToOriginalAt

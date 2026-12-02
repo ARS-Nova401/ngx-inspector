@@ -580,6 +580,7 @@ export function updateGamesDlssVersionsNonDestructively(
   let replacedCount = 0;
 
   const updatedGames = games.map((game) => {
+    if (game.dlss5.installStatus === 'external_detected' || game.dlss5.installStatus === 'recovery_blocked') return game;
     if (options.targetGameId && game.id !== options.targetGameId) {
       return game;
     }

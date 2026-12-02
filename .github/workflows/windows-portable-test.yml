@@ -40,7 +40,7 @@ jobs:
           if ($react -notmatch '^19\.\d+\.\d+$') { throw "Unexpected React version: $react" }
           npm.cmd install --no-save --legacy-peer-deps --no-audit --no-fund "react-is@$react"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npx.cmd --no-install tsx --test src/state/appStore.test.ts
+          npx.cmd --no-install tsx --test src/state/appStore.test.ts src/components/Dlss5StudioTab.test.tsx
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm.cmd run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,3 +1,4 @@
+import runtimePair from '../data/installer-runtimes.json';
 import React from 'react';
 import {
   AlertTriangle,
@@ -27,7 +28,6 @@ import type {
   UpscalerMode,
 } from '../types/domain';
 import {
-  compareVersionStrings,
   DLSS5_MOD_STACKS,
   evaluateGpuForDlss5,
   getApiStackGuidance,
@@ -132,7 +132,6 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
   onUninstallDlss5,
   onVerifyDiskStatus,
   onLaunchGame,
-  onUpdateGameDlssVersionsOnly,
   onApplyGpuOptimal,
   onSetGpuPresetOptional,
   onInstallAllDependencies,
@@ -151,7 +150,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
       (game.hasNativeDlss && game.exeArchitecture === 'x64')) &&
     (game.api !== 'OpenGL' || game.exeArchitecture === 'x86');
 
-  const canDeploy = isDesktop && !game.isMultiplayer && (expert ? supportsStack(activeStackSpec) : Boolean(planned));
+  const canDeploy = isDesktop && !game.isMultiplayer && Boolean(planned) && (!expert || supportsStack(activeStackSpec));
   const installedFiles = Array.isArray(game.dlss5.installedFiles)
     ? game.dlss5.installedFiles
     : [];
@@ -170,9 +169,9 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
     dependencies,
   ).filter(dep => requiredDeps.some(item => item.id === dep.id));
 
-  const srVersions = dlssCatalog.filter((v) => v.kind === 'dlss_sr');
+
   const fgVersions = dlssCatalog.filter((v) => v.kind === 'dlss_fg');
-  const neuralRuntimes = dlssCatalog.filter((v) => v.kind === 'dlss5_neural');
+
   const cachedDlssCount = dlssCatalog.filter(
     (v) => v.cachedLocally && (v.kind === 'dlss_sr' || v.kind === 'dlss5_neural'),
   ).length;
@@ -180,7 +179,10 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
   const installStatus =
     game.dlss5.installStatus ?? (game.dlss5.installed ? 'verified' : 'not_installed');
   const isExternalInstall = installStatus === 'external_detected';
-  const isIncompleteInstall = installStatus === 'incomplete';
+  const blockedRecovery = installStatus === 'recovery_blocked';
+  const isIncompleteInstall = installStatus === 'incomplete' || blockedRecovery;
+  const canRestore = game.dlss5.originalStateBackedUp && (installStatus === 'verified' || installStatus === 'incomplete');
+  const readOnly = blockedRecovery || isExternalInstall;
   const exeArchLabel =
     game.exeArchitecture === 'x86'
       ? '32-bit x86 (Uses 64-bit Neural Host Companion)'
@@ -195,26 +197,6 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
             ? []
             : ['Insert — Toggle OptiScaler Upscaler & Neural Menu']),
         ];
-
-  // Check if a newer DLSS SR or Neural version exists in the catalog than currently selected on this game
-  const newestCatalogSr = [...dlssCatalog]
-    .filter((v) => v.kind === 'dlss_sr')
-    .sort((a, b) => compareVersionStrings(b.version, a.version))[0];
-  const newestCatalogNeural = [...dlssCatalog]
-    .filter((v) => v.kind === 'dlss5_neural')
-    .sort((a, b) => compareVersionStrings(b.version, a.version))[0];
-
-  const hasNewerDlssAvailable =
-    (newestCatalogSr &&
-      compareVersionStrings(
-        newestCatalogSr.version,
-        game.dlss5.selectedDlssSrVersion,
-      ) > 0) ||
-    (newestCatalogNeural &&
-      compareVersionStrings(
-        newestCatalogNeural.version,
-        game.dlss5.selectedDlssNeuralVersion,
-      ) > 0);
 
   const activeMatrixRowKey =
     game.api === 'DX12' && game.hasNativeDlss
@@ -241,15 +223,15 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
         aria-label="DLSS 5 Neural Rendering Installation and Restoration"
         className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4"
       >
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="flex flex-col gap-4">
           <div className="space-y-1.5">
             <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-              {isExternalInstall
+              {blockedRecovery ? 'Restoration records could not be verified' : isExternalInstall
                 ? `Pre-Existing DLSS 5 Installation Detected (${game.dlss5.detectedStackLabel ?? activeStackSpec.shortName})`
                 : game.dlss5.installed
                   ? `Files installed · Neural rendering unconfirmed (${game.dlss5.detectedStackLabel ?? activeStackSpec.shortName})`
                   : isIncompleteInstall
-                    ? 'Incomplete DLSS 5 Files Detected — Repair Needed'
+                    ? 'Existing files detected in the game directory'
                     : 'DLSS 5 files not installed'}
             </h2>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -267,21 +249,19 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                 }
               >
                 {isExternalInstall
-                  ? 'External DLSS 5 Hooks Active on Disk'
+                  ? 'External stack files detected'
                   : game.dlss5.installed
-                    ? 'All Proxy & Neural Binaries Verified on Disk'
+                    ? 'Managed files found on disk'
                     : isIncompleteInstall
                       ? 'Partial / Missing Runtime Files'
                       : 'No DLSS 5 installation detected'}
               </span>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              {isExternalInstall
-                ? 'ngx-inspector detected an existing DLSS 5 installation in this game folder. You can launch the game directly, re-deploy managed configs, or restore vanilla files.'
+              {readOnly
+                ? 'Restoration records are unavailable or could not be verified. Use the original mod manager. Steam verification can repair distributed files and may leave extra DLLs in place.'
                 : game.dlss5.installed
-                  ? game.dlss5.originalStateBackedUp
-                    ? 'Original game files are safely backed up. Launching the game automatically loads ReShade + DLSS 5 Neural Rendering with DLSS5_Feed.fx enabled.'
-                    : 'Architecture-matched proxy DLLs, shaders, and neural runtimes are staged in the game directory. Uninstalling removes every injected file cleanly.'
+                  ? 'Managed files detected. Runtime operation requires an in-game check.'
                   : isIncompleteInstall
                     ? 'Some runtime files, folders or mods are present. Repair checks the planned files and preserves matching external files.'
                     : game.dlss5.restoredToOriginalAt
@@ -292,7 +272,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             {isDesktop && onVerifyDiskStatus && (
               <button
                 type="button"
@@ -305,27 +285,15 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
               </button>
             )}
 
-            {hasNewerDlssAvailable && game.dlss5.installed && (
-              <button
-                type="button"
-                disabled={locked || isInstalling}
-                onClick={onUpdateGameDlssVersionsOnly}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-lime-600/60 bg-lime-50 dark:bg-lime-950/35 text-lime-800 dark:text-lime-300 hover:bg-lime-100 dark:hover:bg-lime-950/50 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Update DLSS DLLs Only</span>
-              </button>
-            )}
-
-            {!expert && <p className="text-sm" role="status">
+            {!expert && !readOnly && <p className="text-sm" role="status">
               {planned ? `Automatic: ${activeStackSpec.name}. ` : 'Automatic installation unavailable. '}
               {game.dlss5.automaticDescription ?? 'Refresh the game directory status to check the available route.'}
             </p>}
-            <label className="flex items-center gap-2 text-xs">
+            {!readOnly && <label className="flex items-center gap-2 text-xs">
               <input type="checkbox" checked={expert} onChange={e => setExpert(e.target.checked)} />
               Use expert stack and version selections
-            </label>
-            {!game.dlss5.installed ? (
+            </label>}
+            {!game.dlss5.installed && !readOnly ? (
               <button
                 type="button"
                 disabled={locked || isInstalling || !canDeploy}
@@ -356,33 +324,14 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                   </button>
                 )}
 
-                {isExternalInstall && (
-                  <button
-                    type="button"
-                    disabled={locked || isInstalling || !canDeploy}
-                    onClick={() => onInstallDlss5(expert)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Re-Deploy Managed Config</span>
-                  </button>
-                )}
 
-                <button
-                  type="button"
-                  disabled={locked || isInstalling}
-                  aria-pressed={game.dlss5.enabled}
-                  onClick={() => onUpdateDlss5({ enabled: !game.dlss5.enabled })}
-                  className={`px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap shrink-0 ${
-                    game.dlss5.enabled
-                      ? 'bg-slate-900 dark:bg-slate-100 border-slate-900 dark:border-slate-100 text-white dark:text-slate-950'
-                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200'
-                  }`}
-                >
-                  {game.dlss5.enabled ? 'Override Active' : 'Override Paused'}
-                </button>
-
-                <button
+              </>
+            )}
+            {canRestore && installStatus === 'verified' && (
+              <button type="button" disabled={locked || isInstalling} onClick={() => onInstallDlss5(false)}
+                className="rounded-lg border px-3 py-2 text-xs font-semibold">Verify &amp; repair managed files</button>
+            )}
+            {canRestore && (<button
                   type="button"
                   disabled={isInstalling}
                   onClick={() => onUninstallDlss5(false)}
@@ -390,9 +339,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                 >
                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Uninstall &amp; Restore Original Game</span>
-                </button>
-              </>
-            )}
+                </button>)}
           </div>
         </div>
 
@@ -419,8 +366,8 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
               </span>
             ) : (
               <span className="text-slate-500 dark:text-slate-400">
-                {game.dlss5.installed
-                  ? 'All 6 workflow stages verified'
+                {readOnly ? 'External files or unverifiable restoration records' : canRestore
+                  ? 'Managed restoration records verified'
                   : 'Missing GitHub packages are fetched automatically during Step 2'}
               </span>
             )}
@@ -429,7 +376,6 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-2 text-xs">
             {INSTALL_WORKFLOW_STEPS.map((item) => {
               const stepDone =
-                game.dlss5.installed ||
                 (isInstalling &&
                   installProgress !== null &&
                   (installProgress.stepIndex > item.step ||
@@ -473,7 +419,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
           <div className="space-y-1.5">
             <div className="font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
               {game.dlss5.installed
-                ? `Verified Files in ${game.executable} Folder (${installedFiles.length})`
+                ? `Detected Files in ${game.executable} Folder (${installedFiles.length})`
                 : isIncompleteInstall
                   ? `Partial Files Found (${installedFiles.length})`
                   : 'Game Directory Status'}
@@ -484,8 +430,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
               </div>
             ) : (
               <div className="text-slate-500 dark:text-slate-400">
-                No custom DLLs, ReShade hooks, or shaders injected. Game folder matches unmodified
-                distribution.
+                No tracked stack files were found in this inspection.
               </div>
             )}
           </div>
@@ -567,7 +512,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <button
               type="button"
               aria-pressed={gpuPresetOptionalEnabled}
@@ -643,7 +588,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
             </button>
           </div>
 
-          {expert && <div className="space-y-3">
+          {expert && !readOnly && <div className="space-y-3">
             <div>
               <label
                 htmlFor="dlss-sr-version-select"
@@ -651,19 +596,8 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
               >
                 DLSS Super Resolution DLL (github.com/NVIDIA/DLSS)
               </label>
-              <select
-                id="dlss-sr-version-select"
-                disabled={locked}
-                value={game.dlss5.selectedDlssSrVersion}
-                onChange={(e) => onUpdateDlss5({ selectedDlssSrVersion: e.target.value })}
-                style={{ minHeight: `${controlHeightPx}px` }}
-                className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
-              >
-                {srVersions.map((v) => (
-                  <option key={v.id} value={v.version}>
-                    v{v.version} — {v.architectureLabel} ({v.cachedLocally ? 'Cached' : 'Auto-Downloads'})
-                  </option>
-                ))}
+              <select id="dlss-sr-version-select" value={runtimePair.sr} disabled className="rounded-lg border px-3 py-2">
+                <option value={runtimePair.sr}>{runtimePair.sr} · verified for this recipe</option>
               </select>
             </div>
 
@@ -674,19 +608,8 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
               >
                 DLSS 5 Neural Rendering Runtime (nvngx_dlssnr.dll)
               </label>
-              <select
-                id="dlss5-neural-version-select"
-                disabled={locked}
-                value={game.dlss5.selectedDlssNeuralVersion}
-                onChange={(e) => onUpdateDlss5({ selectedDlssNeuralVersion: e.target.value })}
-                style={{ minHeight: `${controlHeightPx}px` }}
-                className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
-              >
-                {neuralRuntimes.map((v) => (
-                  <option key={v.id} value={v.version}>
-                    {v.version === '5.1.0.2' ? 'NR 310.9.16 (legacy catalog selection)' : 'v' + v.version} — {v.architectureLabel} ({v.cachedLocally ? 'Cached' : 'Auto-Downloads'})
-                  </option>
-                ))}
+              <select id="dlss5-neural-version-select" value={runtimePair.nr} disabled className="rounded-lg border px-3 py-2">
+                <option value={runtimePair.nr}>{runtimePair.nr} · verified for this recipe</option>
               </select>
             </div>
 
