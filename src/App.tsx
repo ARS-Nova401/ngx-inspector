@@ -837,8 +837,8 @@ export default function App() {
             gameId: game.id,
             api: insp?.detectedApi,
             automaticStack: insp?.automaticStack,
-          automaticDescription: insp?.automaticDescription,
-          directNative: insp?.directNative,
+            automaticDescription: insp?.automaticDescription,
+            directNative: insp?.directNative,
             installed: true,
             installedFiles: insp?.presentFiles?.length ? insp.presentFiles : res.installedFiles,
             originalStateBackedUp:

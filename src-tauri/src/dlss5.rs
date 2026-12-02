@@ -265,9 +265,23 @@ fn cyberpunk_steam_profile(
     exe.eq_ignore_ascii_case("Cyberpunk2077.exe")
         && pe.is_valid_pe
         && pe.architecture == "x64"
+        && !pe.imported_dlls.is_empty()
         && steam_id.map_or(true, |id| id == "1091500")
         && crate::scanner::matches_steam_install(game_dir, "1091500")
-        && game_dir.ends_with(Path::new("bin").join("x64"))
+        && game_dir
+            .ancestors()
+            .zip(["x64", "bin"])
+            .all(|(part, name)| {
+                part.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            })
+        && game_dir
+            .ancestors()
+            .nth(3)
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("common"))
         && game_dir.join("nvngx_dlss.dll").is_file()
         && !pe
             .imported_dlls
@@ -331,7 +345,7 @@ pub fn infer_api_from_pe_and_dir(
 }
 
 fn automatic_stack(api: &str, pe: &PeInspection, dir: &Path, cyberpunk: bool) -> Option<String> {
-    if !pe.is_valid_pe {
+    if !pe.is_valid_pe || !matches!(pe.architecture.as_str(), "x86" | "x64") {
         return None;
     }
     if !matches!(api, "DX9_10" | "DX11" | "DX12") && !(api == "OpenGL" && pe.architecture == "x86")
@@ -393,29 +407,27 @@ pub fn inspect_game_dlss5_on_disk(
     let detected_api = infer_api_from_pe_and_dir(&pe, &game_dir, executable, steam_id)
         .unwrap_or_else(|| "Unknown".to_string());
 
-    let automatic_stack = automatic_stack(
-        &detected_api,
-        &pe,
-        &game_dir,
-        cyberpunk_steam_profile(&pe, &game_dir, executable, steam_id),
-    );
+    let cyberpunk = cyberpunk_steam_profile(&pe, &game_dir, executable, steam_id);
+    let automatic_stack = automatic_stack(&detected_api, &pe, &game_dir, cyberpunk);
     let direct_native = automatic_stack.as_deref() == Some("optiscaler_native")
-        && cyberpunk_steam_profile(&pe, &game_dir, executable, steam_id)
+        && cyberpunk
         && !game_dir.join("dxgi.dll").exists();
     let automatic_description = match (automatic_stack.as_deref(), detected_api.as_str()) {
         (Some("optiscaler_native"), _) if direct_native =>
-            "Steam DX12 / native NGX via dbghelp.dll. A new installation can fall back to RenoDX if the pinned OptiScaler package is unavailable.",
+            "Steam DX12 / native NGX via dbghelp.dll. If OptiScaler is unavailable, the RenoDX fallback requires a DXGI import.",
         (Some("renodx"), _) => "DX12 with a local NGX runtime. New installations may use native OptiScaler if RenoDX is unavailable and an imported proxy is free.",
         (Some(_), "DX9_10") if pe.imported_dlls.iter().any(|d| d == "d3d9.dll") => "DX9 requires the matching dgVoodoo wrapper before Feeder can use D3D11.",
         (Some(_), "DX9_10") => "DX10 uses ReShade DXGI and the Feeder relay.",
         (Some(_), _) if pe.architecture == "x86" => "The x86 Feeder and its x64 helper come from the same release.",
         (Some(_), _) => "Selected for this renderer and executable architecture.",
         (None, "DXVK" | "Vulkan") => "ReShade needs a Vulkan layer. The pinned installer has no verified per-game ReShade registration and launch route.",
+        (None, _) if cyberpunk && game_dir.join("dbghelp.dll").exists() =>
+            "An existing dbghelp.dll occupies the Cyberpunk loader. Preserve it and use its original mod manager to review the installation.",
         (None, "Unknown") => "The game executable has no unambiguous renderer signature or matching verified profile.",
         (None, _) => "No verified route with an available loader for this renderer and architecture.",
     }.to_string();
     let direct_opti = detected_api == "DX12"
-        && cyberpunk_steam_profile(&pe, &game_dir, executable, steam_id)
+        && cyberpunk
         && !game_dir.join("dxgi.dll").is_file()
         && verify_pinned(&game_dir.join("dbghelp.dll"), OPTISCALER).is_ok();
     let proxy_dll_name = if direct_opti {
@@ -919,6 +931,9 @@ where
                     )
                 },
             ) {
+                if !pe.imported_dlls.iter().any(|dll| dll == "dxgi.dll") {
+                    return Err(format!("OptiScaler unavailable ({reason}). No DXGI import verifies the RenoDX fallback."));
+                }
                 emit(2, "Preparing native RenoDX fallback", &reason, "running");
                 automatic.override_stack = "renodx".into();
             }
@@ -2285,6 +2300,16 @@ mod tests {
                 prepare_cache(&paths, |_| {}).unwrap();
                 fs::remove_file(paths.deps_cache_dir.join("optiscaler/OptiScaler.dll")).unwrap();
                 req.auto_download_missing = false;
+                let exe = game.join(&req.executable);
+                let original_pe = fs::read(&exe).unwrap();
+                let mut dynamic = original_pe.clone();
+                let offset = dynamic.windows(8).position(|w| w == b"dxgi.dll").unwrap();
+                dynamic[offset..offset + 8].copy_from_slice(b"test.dll");
+                fs::write(&exe, dynamic).unwrap();
+                let failure = install_dlss5_to_game_dir(&paths, &req).unwrap_err();
+                assert!(failure.contains("No DXGI import"), "{failure}");
+                assert!(!game.join(MANIFEST_FILE).exists());
+                fs::write(&exe, original_pe).unwrap();
                 let fallback = install_dlss5_to_game_dir(&paths, &req).unwrap();
                 assert_eq!(
                     fallback.inspection.unwrap().automatic_stack.as_deref(),

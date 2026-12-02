@@ -1369,8 +1369,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
                     action.installStatus ??
                     (action.installed ? 'verified' : 'not_installed'),
                   automaticStack: action.automaticStack,
-          automaticDescription: action.automaticDescription,
-          directNative: action.directNative,
+                  automaticDescription: action.automaticDescription,
+                  directNative: action.directNative,
                   detectedStackLabel: action.detectedStackLabel,
                   missingFiles: action.missingFiles ?? [],
                   inGameHotkeys: action.inGameHotkeys ?? g.dlss5.inGameHotkeys,
