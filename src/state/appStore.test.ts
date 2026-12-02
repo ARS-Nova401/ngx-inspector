@@ -529,3 +529,89 @@ test('APPLY_DISK_CACHE_INVENTORY accurately marks missing dependencies false, an
   assert.equal(state.games[0].dlss5.neuralModelScale, 75, 'User custom scale preserved across scan');
 });
 
+test('HYDRATE_PERSISTED_STATE sanitizes legacy installed ngx_state.json schemas, normalizes Linux binary names, and persists layout & real VRAM capacity', () => {
+  let state = createInitialAppState();
+
+  // Simulate legacy v0.2-v0.4 %LOCALAPPDATA%\ngx-inspector\ngx_state.json missing artworkPalette, dlss5 fields, and containing stale Linux zip asset names
+  const legacyCorruptPayload = {
+    games: [
+      {
+        id: 'legacy_witcher3',
+        title: 'The Witcher 3',
+        executable: 'witcher3.exe',
+        installPath: 'C:\\Games\\Witcher 3',
+        // Missing artworkPalette, missing dlss5.overrideStack, invalid titleAccent
+        titleAccent: 'invalid_accent',
+        dlss5: {
+          enabled: true,
+          installed: true,
+          overrideStack: 'non_existent_stack',
+        },
+      },
+      null,
+    ],
+    dlssCatalog: [
+      {
+        version: '310.9.16.0',
+        label: 'v310.9.16.0 — Official NVIDIA/DLSS GitHub Release',
+        releaseDate: '2026-10-16',
+        family: 'DLSS Super Resolution',
+        binaryName: 'ngx_dlss_demo_linux.zip',
+        sizeMb: 92.4,
+        sha256Short: 'github-live',
+        cachedLocally: true,
+        source: 'NVIDIA/DLSS GitHub Releases',
+        notes: 'Official GitHub Release',
+      },
+    ],
+    dpiMode: 999,
+    gridDensity: 'invalid_density',
+    workspaceWidth: 'invalid_width',
+    detectedGpuVramGb: -5,
+  } as unknown as Partial<ReturnType<typeof createInitialAppState>>;
+
+  state = appReducer(state, {
+    type: 'HYDRATE_PERSISTED_STATE',
+    payload: legacyCorruptPayload,
+  });
+
+  assert.equal(state.games.length, 1);
+  assert.equal(state.games[0].artworkPalette.length, 3);
+  assert.equal(state.games[0].titleAccent, 'default');
+  assert.equal(state.games[0].dlss5.overrideStack, 'dlss5_feeder_lumenite');
+  assert.equal(state.dpiMode, 'auto');
+  assert.equal(state.gridDensity, 'comfortable');
+  assert.equal(state.workspaceWidth, 'wide');
+  assert.equal(state.detectedGpuVramGb, null);
+
+  const sanitizedEntry = state.dlssCatalog.find((v) => v.version === '310.9.16.0');
+  assert.ok(sanitizedEntry);
+  assert.equal(
+    sanitizedEntry.binaryName,
+    'nvngx_dlss.dll',
+    'Stale ngx_dlss_demo_linux.zip label must be normalized to Windows nvngx_dlss.dll',
+  );
+
+  // Verify layout customization & real GPU VRAM capacity updates (e.g., 32 GB RTX 5090 and 8 GB RTX 4060)
+  state = appReducer(state, { type: 'SET_GRID_DENSITY', density: 'dense' });
+  state = appReducer(state, { type: 'SET_WORKSPACE_WIDTH', width: 'full' });
+  state = appReducer(state, {
+    type: 'SET_SELECTED_GPU',
+    gpuId: 'rtx_50_series',
+    detectedAdapterName: 'NVIDIA GeForce RTX 5090',
+    detectedVramGb: 32,
+  });
+  assert.equal(state.gridDensity, 'dense');
+  assert.equal(state.workspaceWidth, 'full');
+  assert.equal(state.detectedGpuVramGb, 32);
+
+  state = appReducer(state, {
+    type: 'SET_SELECTED_GPU',
+    gpuId: 'rtx_40_series',
+    detectedAdapterName: 'NVIDIA GeForce RTX 4060',
+    detectedVramGb: 8,
+  });
+  assert.equal(state.detectedGpuVramGb, 8);
+});
+
+

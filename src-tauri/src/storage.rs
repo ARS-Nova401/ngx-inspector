@@ -37,23 +37,31 @@ impl AppPaths {
 
         let sibling_portable_dir = exe_dir.join("portable_data");
         let sibling_portable_flag = exe_dir.join("portable.flag");
+        let has_installed_marker = exe_dir.join("installed.mode").exists()
+            || exe_dir.join("Uninstall.exe").exists();
 
-        let in_installed_programs = exe_dir
-            .to_string_lossy()
-            .to_lowercase()
-            .contains("\\programs\\ngx-inspector");
+        let exe_dir_lower = exe_dir.to_string_lossy().to_lowercase();
+        let in_installed_programs = exe_dir_lower.contains("\\programs\\ngx-inspector")
+            || exe_dir_lower.contains("\\program files\\")
+            || exe_dir_lower.contains("\\program files (x86)\\");
 
-        let is_portable = exe_name_lower.contains("portable")
-            || sibling_portable_dir.exists()
-            || sibling_portable_flag.exists()
-            || !in_installed_programs;
+        let explicitly_portable = exe_name_lower.contains("portable")
+            || sibling_portable_flag.exists();
 
-        let data_dir = if is_portable {
-            sibling_portable_dir
+        let is_installed = (has_installed_marker || in_installed_programs) && !explicitly_portable;
+        let can_use_sibling_portable = !is_installed
+            && (explicitly_portable
+                || sibling_portable_dir.exists()
+                || is_dir_writable(&exe_dir));
+
+        let (is_portable, data_dir) = if can_use_sibling_portable
+            && fs::create_dir_all(&sibling_portable_dir).is_ok()
+        {
+            (true, sibling_portable_dir)
         } else if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            PathBuf::from(local_app_data).join("ngx-inspector")
+            (false, PathBuf::from(local_app_data).join("ngx-inspector"))
         } else {
-            exe_dir.join("ngx-inspector-data")
+            (false, exe_dir.join("ngx-inspector-data"))
         };
 
         let cache_dir = data_dir.join("cache");
@@ -337,3 +345,23 @@ pub fn dir_has_any_extension(dir: &Path, exts: &[&str], max_depth: usize) -> boo
     }
     false
 }
+
+fn is_dir_writable(dir: &Path) -> bool {
+    if !dir.exists() || !dir.is_dir() {
+        return false;
+    }
+    let probe = dir.join(format!(".ngx_write_probe_{}", std::process::id()));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+

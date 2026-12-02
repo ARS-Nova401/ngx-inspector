@@ -11,6 +11,7 @@ interface StatusOverlaysProps {
   selectedGame: GameProfile | null;
   games: GameProfile[];
   activeGpu: RtxGpuSpec;
+  effectiveVramGb?: number;
   telemetrySamples: GpuTelemetrySample[];
   onOpenOverlaySettings: () => void;
   onOpenMonitor: () => void;
@@ -25,6 +26,7 @@ export const StatusOverlays: React.FC<StatusOverlaysProps> = ({
   selectedGame,
   games,
   activeGpu,
+  effectiveVramGb,
   telemetrySamples,
   onOpenOverlaySettings,
   onOpenMonitor,
@@ -36,14 +38,19 @@ export const StatusOverlays: React.FC<StatusOverlaysProps> = ({
 
   const activeDlssGames = games.filter((g) => g.dlss5.enabled && g.dlss5.installed);
   const latestSample = telemetrySamples[telemetrySamples.length - 1];
+  const totalVram = effectiveVramGb && effectiveVramGb > 0 ? effectiveVramGb : activeGpu.vramGb;
 
   const isTargetOverrideActive = selectedGame
     ? selectedGame.dlss5.enabled && selectedGame.dlss5.installed
     : activeDlssGames.length > 0;
 
+  const stackShortName = selectedGame
+    ? DLSS5_MOD_STACKS[selectedGame.dlss5.overrideStack]?.shortName ?? 'DLSS 5'
+    : 'DLSS 5';
+
   const targetSubtitle = selectedGame
     ? selectedGame.dlss5.enabled && selectedGame.dlss5.installed
-      ? `${selectedGame.title} · ${DLSS5_MOD_STACKS[selectedGame.dlss5.overrideStack].shortName} · v${selectedGame.dlss5.selectedDlssSrVersion}`
+      ? `${selectedGame.title} · ${stackShortName} · v${selectedGame.dlss5.selectedDlssSrVersion}`
       : `${selectedGame.title} · Original Game State (Override Off)`
     : activeDlssGames.length > 0
       ? `${activeDlssGames.length} of ${games.length} profiles active · Latest DLL v${activeDlssGames[0].dlss5.selectedDlssSrVersion}`
@@ -91,7 +98,7 @@ export const StatusOverlays: React.FC<StatusOverlaysProps> = ({
             </div>
             <div>
               <span className="block text-[10px] font-sans text-slate-500 dark:text-slate-400">VRAM</span>
-              {latestSample.vramUsedGb} GB
+              {latestSample.vramUsedGb} / {totalVram} GB
             </div>
           </div>
 

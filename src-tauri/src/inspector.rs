@@ -3,7 +3,7 @@ use crate::models::{ApplyNipResult, NipFileImportResult};
 use crate::scanner::slugify;
 use crate::storage::AppPaths;
 use std::fs;
-use std::process::Command;
+use std::path::Path;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -11,9 +11,115 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(windows)]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn is_current_process_elevated() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut return_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut _ as *mut _,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut return_len,
+        );
+        let _ = CloseHandle(token);
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+}
+
+#[cfg(windows)]
+enum ElevatedRunOutcome {
+    Success,
+    UserCancelledUac,
+    FailedExitCode(u32),
+    LaunchError(String),
+}
+
+/// Launches `nvidiaProfileInspector.exe "<nip_path>" -silentImport` with native Windows UAC
+/// Administrator elevation (`runas`) when ngx-inspector itself is running as standard user,
+/// because NVIDIA's global DRS database (`C:\ProgramData\NVIDIA Corporation\Drs\nvdrsdb0.bin`)
+/// requires Administrator write permissions.
+#[cfg(windows)]
+fn run_inspector_with_uac_if_needed(exe: &Path, nip_path: &Path) -> ElevatedRunOutcome {
+    if is_current_process_elevated() {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg(nip_path)
+            .arg("-silentImport")
+            .creation_flags(CREATE_NO_WINDOW);
+        return match cmd.output() {
+            Ok(out) if out.status.success() => ElevatedRunOutcome::Success,
+            Ok(out) => ElevatedRunOutcome::FailedExitCode(out.status.code().unwrap_or(1) as u32),
+            Err(e) => ElevatedRunOutcome::LaunchError(e.to_string()),
+        };
+    }
+
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let verb_w = to_wide_null("runas");
+    let file_w = to_wide_null(&exe.to_string_lossy());
+    let params_str = format!("\"{}\" -silentImport", nip_path.display());
+    let params_w = to_wide_null(&params_str);
+    let dir_w = exe
+        .parent()
+        .map(|p| to_wide_null(&p.to_string_lossy()))
+        .unwrap_or_else(|| to_wide_null("."));
+
+    unsafe {
+        let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
+        sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb = verb_w.as_ptr();
+        sei.lpFile = file_w.as_ptr();
+        sei.lpParameters = params_w.as_ptr();
+        sei.lpDirectory = dir_w.as_ptr();
+        sei.nShow = SW_HIDE;
+
+        if ShellExecuteExW(&mut sei) == 0 {
+            let err = GetLastError();
+            if err == ERROR_CANCELLED {
+                return ElevatedRunOutcome::UserCancelledUac;
+            }
+            return ElevatedRunOutcome::LaunchError(format!("Win32 error code {err}"));
+        }
+
+        if !sei.hProcess.is_null() {
+            let _ = WaitForSingleObject(sei.hProcess, 30_000);
+            let mut exit_code: u32 = 0;
+            let got_code = GetExitCodeProcess(sei.hProcess, &mut exit_code);
+            let _ = CloseHandle(sei.hProcess);
+            if got_code != 0 && exit_code != 0 {
+                return ElevatedRunOutcome::FailedExitCode(exit_code);
+            }
+        }
+
+        ElevatedRunOutcome::Success
+    }
+}
+
 /// Saves the generated Orbmu2k .nip XML profile to disk and applies it live to the NVIDIA
-/// Windows driver via official `nvidiaProfileInspector.exe -silentImport` (auto-fetched from
-/// https://github.com/Orbmu2k/nvidiaProfileInspector/releases if not yet cached).
+/// Windows driver via official `nvidiaProfileInspector.exe -silentImport` with UAC Administrator
+/// consent (auto-fetched from https://github.com/Orbmu2k/nvidiaProfileInspector/releases if not yet cached).
 pub fn apply_nip_profile_to_driver(
     paths: &AppPaths,
     game_title: &str,
@@ -45,56 +151,51 @@ pub fn apply_nip_profile_to_driver(
 
     #[cfg(windows)]
     if let Some(exe) = inspector_exe {
-        let mut cmd = Command::new(&exe);
-        cmd.arg(&nip_path)
-            .arg("-silentImport")
-            .creation_flags(CREATE_NO_WINDOW);
-
-        match cmd.output() {
-            Ok(out) if out.status.success() => {
-                return Ok(ApplyNipResult {
-                    success: true,
-                    nip_path: nip_path.to_string_lossy().to_string(),
-                    applied_to_driver: true,
-                    used_inspector_tool: true,
-                    message: format!(
-                        "Applied {} directly to NVIDIA DRS driver via nvidiaProfileInspector.exe (-silentImport).",
-                        file_name
-                    ),
-                });
-            }
-            Ok(out) => {
-                let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                return Ok(ApplyNipResult {
-                    success: true,
-                    nip_path: nip_path.to_string_lossy().to_string(),
-                    applied_to_driver: false,
-                    used_inspector_tool: true,
-                    message: format!(
-                        "Saved {} to disk, but nvidiaProfileInspector returned exit code {:?} ({}).",
-                        file_name,
-                        out.status.code(),
-                        if err_txt.is_empty() { "driver profile locked or unsupported" } else { &err_txt }
-                    ),
-                });
-            }
-            Err(e) => {
-                return Ok(ApplyNipResult {
-                    success: true,
-                    nip_path: nip_path.to_string_lossy().to_string(),
-                    applied_to_driver: false,
-                    used_inspector_tool: false,
-                    message: format!(
-                        "Saved {} to disk. Could not launch nvidiaProfileInspector.exe: {e}",
-                        file_name
-                    ),
-                });
-            }
-        }
+        return match run_inspector_with_uac_if_needed(&exe, &nip_path) {
+            ElevatedRunOutcome::Success => Ok(ApplyNipResult {
+                success: true,
+                nip_path: nip_path.to_string_lossy().to_string(),
+                applied_to_driver: true,
+                used_inspector_tool: true,
+                message: format!(
+                    "Applied {file_name} directly to NVIDIA DRS driver with Administrator privileges (-silentImport)."
+                ),
+            }),
+            ElevatedRunOutcome::UserCancelledUac => Ok(ApplyNipResult {
+                success: true,
+                nip_path: nip_path.to_string_lossy().to_string(),
+                applied_to_driver: false,
+                used_inspector_tool: true,
+                message: format!(
+                    "Windows UAC Administrator prompt was declined — saved {file_name} to disk without modifying NVIDIA driver settings."
+                ),
+            }),
+            ElevatedRunOutcome::FailedExitCode(code) => Ok(ApplyNipResult {
+                success: true,
+                nip_path: nip_path.to_string_lossy().to_string(),
+                applied_to_driver: false,
+                used_inspector_tool: true,
+                message: format!(
+                    "Saved {file_name} to disk, but nvidiaProfileInspector returned exit code {code} (driver profile locked or unsupported)."
+                ),
+            }),
+            ElevatedRunOutcome::LaunchError(err) => Ok(ApplyNipResult {
+                success: true,
+                nip_path: nip_path.to_string_lossy().to_string(),
+                applied_to_driver: false,
+                used_inspector_tool: false,
+                message: format!(
+                    "Saved {file_name} to disk. Could not elevate nvidiaProfileInspector.exe ({err})."
+                ),
+            }),
+        };
     }
 
     #[cfg(not(windows))]
-    let _ = inspector_exe;
+    {
+        let _ = inspector_exe;
+        let _ = Path::new("");
+    }
 
     Ok(ApplyNipResult {
         success: true,

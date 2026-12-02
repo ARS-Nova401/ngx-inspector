@@ -9,6 +9,8 @@ export type LauncherName =
   | 'Custom';
 
 export type LibraryLayoutMode = 'grid' | 'list' | 'detailed';
+export type GridDensity = 'comfortable' | 'compact' | 'dense';
+export type WorkspaceWidth = 'contained' | 'wide' | 'full';
 export type ViewComplexity = 'basic' | 'advanced';
 export type ThemeMode = 'light' | 'dark';
 export type DarkThemeVariant = 'obsidian' | 'slate' | 'graphite';

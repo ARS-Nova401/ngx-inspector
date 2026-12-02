@@ -3,6 +3,7 @@ import type {
   GameProfile,
   InspectorParameter,
   ScanFolderEntry,
+  WorkspaceWidth,
 } from '../types/domain';
 
 export interface DisplayEnvironment {
@@ -22,6 +23,18 @@ export interface ComputedDpiLayout {
   controlHeightPx: number;
   containerPaddingPx: number;
   detectionReason: string;
+}
+
+export function getWorkspaceWidthClass(width: WorkspaceWidth): string {
+  switch (width) {
+    case 'full':
+      return 'max-w-none';
+    case 'wide':
+      return 'max-w-[1800px]';
+    case 'contained':
+    default:
+      return 'max-w-[1440px]';
+  }
 }
 
 /**

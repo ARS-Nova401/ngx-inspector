@@ -14,8 +14,10 @@ function formatElapsedLabel(secondsAgo: number): string {
 function createInitialSamples(
   gpu: RtxGpuSpec,
   activeNeuralCount: number,
+  vramCapGb?: number,
 ): GpuTelemetrySample[] {
   const count = 24;
+  const totalVram = vramCapGb && vramCapGb > 0 ? vramCapGb : gpu.vramGb;
   const neuralVramBoost = activeNeuralCount > 0 ? 1.4 : 0;
   return Array.from({ length: count }, (_, idx) => {
     const secondsAgo = Math.round((count - 1 - idx) * 1.5);
@@ -27,8 +29,8 @@ function createInitialSamples(
     const memoryClockMhz = Math.round(gpu.memoryClockMhz - 80 + secondary * 120);
     const tempC = Math.round(59 + wave * 8 + (activeNeuralCount > 0 ? 3 : 0));
     const hotspotTempC = tempC + 9 + (idx % 3);
-    const rawVram = gpu.vramGb * 0.52 + neuralVramBoost + wave * 0.85;
-    const vramUsedGb = Number(Math.min(gpu.vramGb - 0.5, Math.max(3.6, rawVram)).toFixed(1));
+    const rawVram = totalVram * 0.52 + neuralVramBoost + wave * 0.85;
+    const vramUsedGb = Number(Math.min(totalVram - 0.5, Math.max(3.6, rawVram)).toFixed(1));
     const gpuUtilPct = Math.round(81 + wave * 15);
     const powerW = Math.round(gpu.tdpWatts * (0.74 + wave * 0.16));
     const frameTimeMs = Number((6.6 + (1 - wave) * 1.6).toFixed(2));
@@ -81,20 +83,22 @@ export function useGpuTelemetry(
   activeGpu: RtxGpuSpec,
   activeNeuralCount: number,
   polling: boolean,
+  effectiveVramGb?: number,
   onHardwareDetected?: (hw: LiveGpuTelemetry) => void,
 ): GpuTelemetryHookResult {
   const desktop = isDesktopRuntime();
+  const totalVram = effectiveVramGb && effectiveVramGb > 0 ? effectiveVramGb : activeGpu.vramGb;
   const [liveHardware, setLiveHardware] = useState<LiveGpuTelemetry | null>(null);
   const [samples, setSamples] = useState<GpuTelemetrySample[]>(() =>
-    desktop ? [] : createInitialSamples(activeGpu, activeNeuralCount),
+    desktop ? [] : createInitialSamples(activeGpu, activeNeuralCount, totalVram),
   );
 
   // Reset web preview baseline when GPU series changes (desktop uses real live nvidia-smi samples)
   useEffect(() => {
     if (!desktop) {
-      setSamples(createInitialSamples(activeGpu, activeNeuralCount));
+      setSamples(createInitialSamples(activeGpu, activeNeuralCount, totalVram));
     }
-  }, [desktop, activeGpu.id, activeNeuralCount]);
+  }, [desktop, activeGpu.id, activeNeuralCount, totalVram]);
 
   useEffect(() => {
     if (!polling) return;
@@ -134,7 +138,8 @@ export function useGpuTelemetry(
 
       tick += 1;
       setSamples((prev) => {
-        const seed = prev.length > 0 ? prev : createInitialSamples(activeGpu, activeNeuralCount);
+        const seed =
+          prev.length > 0 ? prev : createInitialSamples(activeGpu, activeNeuralCount, totalVram);
         const t = Date.now() / 1100 + tick * 0.35;
         const wave = Math.sin(t) * 0.5 + 0.5;
         const secondary = Math.cos(t * 0.65) * 0.5 + 0.5;
@@ -144,9 +149,9 @@ export function useGpuTelemetry(
         const memoryClockMhz = Math.round(activeGpu.memoryClockMhz - 70 + secondary * 110);
         const tempC = Math.round(59 + wave * 8 + (activeNeuralCount > 0 ? 3 : 0));
         const hotspotTempC = tempC + 9 + Math.round(secondary * 3);
-        const rawVram = activeGpu.vramGb * 0.52 + neuralVramBoost + wave * 0.9;
+        const rawVram = totalVram * 0.52 + neuralVramBoost + wave * 0.9;
         const vramUsedGb = Number(
-          Math.min(activeGpu.vramGb - 0.5, Math.max(3.6, rawVram)).toFixed(1),
+          Math.min(totalVram - 0.5, Math.max(3.6, rawVram)).toFixed(1),
         );
         const gpuUtilPct = Math.round(82 + wave * 14);
         const powerW = Math.round(activeGpu.tdpWatts * (0.75 + wave * 0.16));
@@ -174,7 +179,7 @@ export function useGpuTelemetry(
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [desktop, polling, activeGpu, activeNeuralCount]);
+  }, [desktop, polling, activeGpu, activeNeuralCount, totalVram, onHardwareDetected]);
 
   return { samples, liveHardware };
 }

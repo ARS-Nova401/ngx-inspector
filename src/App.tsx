@@ -17,6 +17,7 @@ import {
   type AppState,
   appReducer,
   createInitialAppState,
+  sanitizeHydratedState,
 } from './state/appStore';
 import type {
   DlssVersionRecord,
@@ -110,8 +111,11 @@ function serializePersistedState(state: AppState): string {
     dpiMode: state.dpiMode,
     viewComplexity: state.viewComplexity,
     libraryLayout: state.libraryLayout,
+    gridDensity: state.gridDensity,
+    workspaceWidth: state.workspaceWidth,
     selectedGpuId: state.selectedGpuId,
     detectedGpuAdapterName: state.detectedGpuAdapterName,
+    detectedGpuVramGb: state.detectedGpuVramGb,
     gpuPresetOptionalEnabled: state.gpuPresetOptionalEnabled,
     distributionMode: state.distributionMode,
     showDlssOverlay: state.showDlssOverlay,
@@ -145,73 +149,9 @@ export default function App() {
         const raw = window.localStorage.getItem(STORAGE_KEY);
         if (!raw) return defaults;
         const parsed = JSON.parse(raw);
-        return {
-          ...defaults,
-          onboardingCompleted:
-            skipOnboarding || Boolean(parsed.onboardingCompleted),
-          theme: parsed.theme === 'light' ? 'light' : 'dark',
-          darkVariant: ['obsidian', 'slate', 'graphite'].includes(parsed.darkVariant)
-            ? parsed.darkVariant
-            : defaults.darkVariant,
-          aeroEffect: ['off', 'subtle', 'mica', 'acrylic'].includes(parsed.aeroEffect)
-            ? parsed.aeroEffect
-            : defaults.aeroEffect,
-          dpiMode:
-            parsed.dpiMode === 'auto' || [100, 125, 150, 175, 200].includes(parsed.dpiMode)
-              ? parsed.dpiMode
-              : 'auto',
-          viewComplexity: parsed.viewComplexity === 'advanced' ? 'advanced' : 'basic',
-          libraryLayout: ['grid', 'list', 'detailed'].includes(parsed.libraryLayout)
-            ? parsed.libraryLayout
-            : 'grid',
-          selectedGpuId:
-            RTX_GPU_DATABASE.find((g) => g.id === parsed.selectedGpuId)?.id ??
-            defaults.selectedGpuId,
-          detectedGpuAdapterName:
-            typeof parsed.detectedGpuAdapterName === 'string' && parsed.detectedGpuAdapterName
-              ? parsed.detectedGpuAdapterName
-              : defaults.detectedGpuAdapterName,
-          gpuPresetOptionalEnabled:
-            typeof parsed.gpuPresetOptionalEnabled === 'boolean'
-              ? parsed.gpuPresetOptionalEnabled
-              : defaults.gpuPresetOptionalEnabled,
-          distributionMode: parsed.distributionMode === 'installer' ? 'installer' : 'portable',
-          showDlssOverlay:
-            typeof parsed.showDlssOverlay === 'boolean'
-              ? parsed.showDlssOverlay
-              : defaults.showDlssOverlay,
-          showPerfOverlay:
-            typeof parsed.showPerfOverlay === 'boolean'
-              ? parsed.showPerfOverlay
-              : defaults.showPerfOverlay,
-          weeklyDlssAutoUpdate:
-            typeof parsed.weeklyDlssAutoUpdate === 'boolean'
-              ? parsed.weeklyDlssAutoUpdate
-              : defaults.weeklyDlssAutoUpdate,
-          lastDlssCheckEpochMs:
-            typeof parsed.lastDlssCheckEpochMs === 'number'
-              ? parsed.lastDlssCheckEpochMs
-              : defaults.lastDlssCheckEpochMs,
-          lastDlssRepoCheck:
-            typeof parsed.lastDlssRepoCheck === 'string'
-              ? parsed.lastDlssRepoCheck
-              : defaults.lastDlssRepoCheck,
-          games: Array.isArray(parsed.games) ? parsed.games : defaults.games,
-          dlssCatalog:
-            Array.isArray(parsed.dlssCatalog) && parsed.dlssCatalog.length > 0
-              ? parsed.dlssCatalog
-              : defaults.dlssCatalog,
-          dependencies:
-            Array.isArray(parsed.dependencies) &&
-            parsed.dependencies.length >= defaults.dependencies.length &&
-            parsed.dependencies.every((d: { githubRepo?: unknown }) => typeof d?.githubRepo === 'string')
-              ? parsed.dependencies
-              : defaults.dependencies,
-          scanFolders:
-            Array.isArray(parsed.scanFolders) && parsed.scanFolders.length > 0
-              ? parsed.scanFolders
-              : defaults.scanFolders,
-        };
+        return sanitizeHydratedState(parsed, defaults, {
+          forceSkipOnboarding: skipOnboarding,
+        });
       } catch {
         return defaults;
       }
@@ -481,8 +421,11 @@ export default function App() {
     state.dpiMode,
     state.viewComplexity,
     state.libraryLayout,
+    state.gridDensity,
+    state.workspaceWidth,
     state.selectedGpuId,
     state.detectedGpuAdapterName,
+    state.detectedGpuVramGb,
     state.gpuPresetOptionalEnabled,
     state.distributionMode,
     state.showDlssOverlay,
@@ -508,9 +451,17 @@ export default function App() {
     activeGpu,
     activeNeuralCount,
     telemetryPolling,
+    state.detectedGpuVramGb ?? undefined,
   );
 
-  // Sync detected NVIDIA hardware from live nvidia-smi once on startup
+  const effectiveVramGb =
+    liveHardware?.available && liveHardware.vramTotalGb > 0
+      ? Number(liveHardware.vramTotalGb.toFixed(1))
+      : state.detectedGpuVramGb && state.detectedGpuVramGb > 0
+        ? state.detectedGpuVramGb
+        : activeGpu.vramGb;
+
+  // Sync detected NVIDIA hardware & real VRAM capacity from live nvidia-smi once on startup
   useEffect(() => {
     if (!isDesktop || hardwareSyncedRef.current || !liveHardware?.available) return;
     hardwareSyncedRef.current = true;
@@ -518,6 +469,10 @@ export default function App() {
       type: 'SET_SELECTED_GPU',
       gpuId: liveHardware.seriesId,
       detectedAdapterName: liveHardware.gpuName,
+      detectedVramGb:
+        liveHardware.vramTotalGb > 0
+          ? Number(liveHardware.vramTotalGb.toFixed(1))
+          : null,
     });
   }, [isDesktop, liveHardware]);
 
@@ -919,6 +874,8 @@ export default function App() {
             type: 'SET_SELECTED_GPU',
             gpuId: live.seriesId,
             detectedAdapterName: live.gpuName,
+            detectedVramGb:
+              live.vramTotalGb > 0 ? Number(live.vramTotalGb.toFixed(1)) : null,
           });
           return;
         }
@@ -931,6 +888,7 @@ export default function App() {
       type: 'SET_SELECTED_GPU',
       gpuId: detected.gpuId,
       detectedAdapterName: detected.detectedAdapterName,
+      detectedVramGb: null,
     });
   }, [isDesktop]);
 
@@ -967,10 +925,14 @@ export default function App() {
           <GameLibraryView
             games={state.games}
             layout={state.libraryLayout}
+            gridDensity={state.gridDensity}
+            workspaceWidth={state.workspaceWidth}
             searchQuery={state.librarySearch}
             launcherFilter={state.libraryLauncherFilter}
             apiFilter={state.libraryApiFilter}
             activeGpu={activeGpu}
+            effectiveVramGb={effectiveVramGb}
+            detectedAdapterName={state.detectedGpuAdapterName}
             dpi={dpi}
             lastScanAddedCount={state.lastScanAddedCount}
             isDesktop={isDesktop}
@@ -978,6 +940,10 @@ export default function App() {
             scanStatusNote={scanStatusNote}
             launchStatusNote={launchStatusNote}
             onSetLayout={(layout) => dispatch({ type: 'SET_LIBRARY_LAYOUT', layout })}
+            onSetGridDensity={(density) => dispatch({ type: 'SET_GRID_DENSITY', density })}
+            onSetWorkspaceWidth={(width) =>
+              dispatch({ type: 'SET_WORKSPACE_WIDTH', width })
+            }
             onSetSearch={(query) => dispatch({ type: 'SET_LIBRARY_SEARCH', query })}
             onSetLauncher={(launcher) =>
               dispatch({ type: 'SET_LIBRARY_LAUNCHER', launcher })
@@ -1013,6 +979,7 @@ export default function App() {
             dlssCatalog={state.dlssCatalog}
             dependencies={state.dependencies}
             dpi={dpi}
+            workspaceWidth={state.workspaceWidth}
             isDesktop={isDesktop}
             isInstallingDlss5={isInstallingDlss5}
             dlss5InstallProgress={dlss5InstallProgress}
@@ -1122,6 +1089,7 @@ export default function App() {
           <OnlinePresetsView
             games={state.games}
             dpi={dpi}
+            workspaceWidth={state.workspaceWidth}
             onSyncPreset={(preset) =>
               dispatch({
                 type: 'SYNC_ONLINE_PRESET',
@@ -1138,6 +1106,8 @@ export default function App() {
         {state.activeNav === 'monitor' && (
           <GpuMonitorView
             activeGpu={activeGpu}
+            effectiveVramGb={effectiveVramGb}
+            detectedAdapterName={state.detectedGpuAdapterName}
             gpuPresetOptionalEnabled={state.gpuPresetOptionalEnabled}
             games={state.games}
             samples={telemetrySamples}
@@ -1145,6 +1115,7 @@ export default function App() {
             showDlssOverlay={state.showDlssOverlay}
             showPerfOverlay={state.showPerfOverlay}
             dpi={dpi}
+            workspaceWidth={state.workspaceWidth}
             onTogglePolling={() => setTelemetryPolling((v) => !v)}
             onToggleDlssOverlay={(visible) =>
               dispatch({ type: 'SET_SHOW_DLSS_OVERLAY', visible })
@@ -1170,11 +1141,14 @@ export default function App() {
             theme={state.theme}
             darkVariant={state.darkVariant}
             aeroEffect={state.aeroEffect}
+            gridDensity={state.gridDensity}
+            workspaceWidth={state.workspaceWidth}
             dpi={dpi}
             displayEnv={displayEnv}
             scanFolders={state.scanFolders}
             selectedGpuId={state.selectedGpuId}
             detectedGpuAdapterName={state.detectedGpuAdapterName}
+            effectiveVramGb={effectiveVramGb}
             gpuPresetOptionalEnabled={state.gpuPresetOptionalEnabled}
             distributionMode={state.distributionMode}
             showDlssOverlay={state.showDlssOverlay}
@@ -1237,6 +1211,10 @@ export default function App() {
               dispatch({ type: 'SET_AERO_EFFECT', effect })
             }
             onSetDpiMode={(dpiMode) => dispatch({ type: 'SET_DPI_MODE', dpiMode })}
+            onSetGridDensity={(density) => dispatch({ type: 'SET_GRID_DENSITY', density })}
+            onSetWorkspaceWidth={(width) =>
+              dispatch({ type: 'SET_WORKSPACE_WIDTH', width })
+            }
             onAddScanFolder={(path, launcher) =>
               dispatch({ type: 'ADD_SCAN_FOLDER', path, launcher })
             }
@@ -1249,7 +1227,11 @@ export default function App() {
             }
             onRunScanner={() => void runDiskScan()}
             onSetSelectedGpu={(gpuId) =>
-              dispatch({ type: 'SET_SELECTED_GPU', gpuId })
+              dispatch({
+                type: 'SET_SELECTED_GPU',
+                gpuId,
+                detectedVramGb: liveHardware?.available ? state.detectedGpuVramGb : null,
+              })
             }
             onAutoDetectGpu={() => void handleAutoDetectGpu()}
             onSetGpuPresetOptional={(enabled) =>
@@ -1278,6 +1260,7 @@ export default function App() {
         selectedGame={state.activeNav === 'library' ? selectedGame : null}
         games={state.games}
         activeGpu={activeGpu}
+        effectiveVramGb={effectiveVramGb}
         telemetrySamples={telemetrySamples}
         onOpenOverlaySettings={() =>
           dispatch({ type: 'SET_SETTINGS_CATEGORY', category: 'hardware_setup' })

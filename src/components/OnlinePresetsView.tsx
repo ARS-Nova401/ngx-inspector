@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { Check, CloudDownload, Search } from 'lucide-react';
 import { ONLINE_PROFILE_PRESETS } from '../data/catalog';
-import type { GameProfile, GpuSeries, OnlinePreset } from '../types/domain';
-import type { ComputedDpiLayout } from '../utils/dpiAndNip';
+import type { GameProfile, GpuSeries, OnlinePreset, WorkspaceWidth } from '../types/domain';
+import { type ComputedDpiLayout, getWorkspaceWidthClass } from '../utils/dpiAndNip';
 
 interface OnlinePresetsViewProps {
   games: GameProfile[];
   dpi: ComputedDpiLayout;
+  workspaceWidth: WorkspaceWidth;
   onSyncPreset: (preset: OnlinePreset) => void;
   onOpenSyncedGame: (gameId: string) => void;
 }
@@ -14,6 +15,7 @@ interface OnlinePresetsViewProps {
 export const OnlinePresetsView: React.FC<OnlinePresetsViewProps> = ({
   games,
   dpi,
+  workspaceWidth,
   onSyncPreset,
   onOpenSyncedGame,
 }) => {
@@ -35,7 +37,7 @@ export const OnlinePresetsView: React.FC<OnlinePresetsViewProps> = ({
 
   return (
     <div
-      className="max-w-[1440px] mx-auto w-full space-y-6"
+      className={`${getWorkspaceWidthClass(workspaceWidth)} mx-auto w-full space-y-6`}
       style={{ padding: `${dpi.containerPaddingPx}px` }}
     >
       <div className="space-y-1.5 pb-4 border-b border-slate-200 dark:border-slate-800">

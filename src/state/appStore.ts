@@ -12,6 +12,8 @@ import type {
   DarkThemeVariant,
   DependencyId,
   Dlss5InstallStatus,
+  Dlss5StackId,
+  DlssDllKind,
   DlssVersionRecord,
   DpiMode,
   DistributionMode,
@@ -19,19 +21,26 @@ import type {
   GameDetailTab,
   GameDlss5Settings,
   GameProfile,
+  GraphicsApi,
+  GridDensity,
   LauncherName,
   LibraryLayoutMode,
   MainNavTab,
   ModDependencyRecord,
+  NeuralModelScale,
+  Nexus222FgMode,
   OnlinePreset,
   RtxGpuSpec,
   ScanFolderEntry,
   SettingsCategory,
   ThemeMode,
   TitleThemeAccent,
+  UpscalerMode,
   ViewComplexity,
+  WorkspaceWidth,
 } from '../types/domain';
 import {
+  DLSS5_MOD_STACKS,
   applyUpstreamGithubReleaseTags,
   buildInstalledFilesManifest,
   getApiStackGuidance,
@@ -50,8 +59,10 @@ export interface AppState {
   // First-start onboarding walkthrough & quick setup
   onboardingCompleted: boolean;
 
-  // Library controls
+  // Library & workspace layout controls
   libraryLayout: LibraryLayoutMode;
+  gridDensity: GridDensity;
+  workspaceWidth: WorkspaceWidth;
   librarySearch: string;
   libraryLauncherFilter: LauncherName | 'All';
   libraryApiFilter: GameProfile['api'] | 'All';
@@ -63,9 +74,10 @@ export interface AppState {
   dpiMode: DpiMode;
   viewComplexity: ViewComplexity;
 
-  // Broad RTX GPU Series (auto-detected) + Optional Preset Toggle
+  // Broad RTX GPU Series (auto-detected) + Real Detected VRAM + Optional Preset Toggle
   selectedGpuId: RtxGpuSpec['id'];
   detectedGpuAdapterName: string;
+  detectedGpuVramGb: number | null;
   gpuPresetOptionalEnabled: boolean;
   distributionMode: DistributionMode;
 
@@ -97,6 +109,8 @@ export type AppAction =
   | { type: 'COMPLETE_ONBOARDING' }
   | { type: 'OPEN_ONBOARDING' }
   | { type: 'SET_LIBRARY_LAYOUT'; layout: LibraryLayoutMode }
+  | { type: 'SET_GRID_DENSITY'; density: GridDensity }
+  | { type: 'SET_WORKSPACE_WIDTH'; width: WorkspaceWidth }
   | { type: 'SET_LIBRARY_SEARCH'; query: string }
   | { type: 'SET_LIBRARY_LAUNCHER'; launcher: LauncherName | 'All' }
   | { type: 'SET_LIBRARY_API'; api: GameProfile['api'] | 'All' }
@@ -105,7 +119,12 @@ export type AppAction =
   | { type: 'SET_AERO_EFFECT'; effect: AeroEffectLevel }
   | { type: 'SET_DPI_MODE'; dpiMode: DpiMode }
   | { type: 'SET_VIEW_COMPLEXITY'; complexity: ViewComplexity }
-  | { type: 'SET_SELECTED_GPU'; gpuId: RtxGpuSpec['id']; detectedAdapterName?: string }
+  | {
+      type: 'SET_SELECTED_GPU';
+      gpuId: RtxGpuSpec['id'];
+      detectedAdapterName?: string;
+      detectedVramGb?: number | null;
+    }
   | { type: 'SET_GPU_PRESET_OPTIONAL'; enabled: boolean }
   | { type: 'SET_DISTRIBUTION_MODE'; mode: DistributionMode }
   | { type: 'SET_SHOW_DLSS_OVERLAY'; visible: boolean }
@@ -201,6 +220,7 @@ export type AppAction =
 export function createInitialAppState(options?: {
   detectedGpuId?: RtxGpuSpec['id'];
   detectedAdapterName?: string;
+  detectedVramGb?: number | null;
   skipOnboarding?: boolean;
   includeDemoGames?: boolean;
 }): AppState {
@@ -213,6 +233,8 @@ export function createInitialAppState(options?: {
     onboardingCompleted: options?.skipOnboarding ?? false,
 
     libraryLayout: 'grid',
+    gridDensity: 'comfortable',
+    workspaceWidth: 'wide',
     librarySearch: '',
     libraryLauncherFilter: 'All',
     libraryApiFilter: 'All',
@@ -226,6 +248,7 @@ export function createInitialAppState(options?: {
     selectedGpuId: options?.detectedGpuId ?? 'rtx_40_series',
     detectedGpuAdapterName:
       options?.detectedAdapterName ?? 'Auto-Matched RTX 40 Series (Ada Lovelace)',
+    detectedGpuVramGb: options?.detectedVramGb ?? null,
     gpuPresetOptionalEnabled: true,
     distributionMode: 'portable',
 
@@ -244,6 +267,472 @@ export function createInitialAppState(options?: {
     dependencies: INITIAL_DEPENDENCIES,
     scanFolders: INITIAL_SCAN_FOLDERS,
     lastScanAddedCount: null,
+  };
+}
+
+const VALID_LAUNCHERS = new Set<LauncherName>([
+  'Steam',
+  'Epic Games',
+  'Xbox',
+  'Battle.net',
+  'GOG',
+  'Custom',
+]);
+const VALID_APIS = new Set<GraphicsApi>(['DX12', 'DX11', 'Vulkan', 'DX9_10']);
+const VALID_ACCENTS = new Set<TitleThemeAccent>([
+  'default',
+  'emerald',
+  'sky',
+  'amber',
+  'rose',
+  'violet',
+]);
+const VALID_UPSCALERS = new Set<UpscalerMode>([
+  'DLSS Performance',
+  'DLSS Balanced',
+  'DLSS Quality',
+  'DLAA',
+]);
+const VALID_NEURAL_SCALES = new Set<NeuralModelScale>([50, 67, 75, 85, 100]);
+const VALID_FG_MODES = new Set<Nexus222FgMode>([
+  'off',
+  'native_2x',
+  'nexus222_fsr3_bridge',
+  'nexus222_low_latency',
+  'blackwell_mfg_3x',
+  'blackwell_mfg_4x',
+]);
+const VALID_PERF_PROFILES = new Set<GameDlss5Settings['nexus222PerfProfile']>([
+  'Throughput Priority',
+  'Balanced Pacing',
+  'Visual Fidelity',
+]);
+const VALID_INSTALL_STATUSES = new Set<Dlss5InstallStatus>([
+  'verified',
+  'external_detected',
+  'incomplete',
+  'not_installed',
+]);
+const VALID_DLSS_KINDS = new Set<DlssDllKind>([
+  'dlss_sr',
+  'dlss_fg',
+  'dlss_rr',
+  'dlss5_neural',
+]);
+
+function filterStringArray(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  return input.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+}
+
+/**
+ * Sanitizes a raw or legacy persisted GameProfile from %LOCALAPPDATA%\ngx-inspector\ngx_state.json
+ * or localStorage so missing fields (artworkPalette, dlss5, overrideStack, driverOverrides) can
+ * never throw a runtime TypeError on hydration.
+ */
+export function sanitizeGameProfile(raw: unknown): GameProfile | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const g = raw as Record<string, unknown>;
+
+  const title = typeof g.title === 'string' ? g.title.trim() : '';
+  const executable = typeof g.executable === 'string' ? g.executable.trim() : '';
+  const installPath = typeof g.installPath === 'string' ? g.installPath.trim() : '';
+  if (!title || !executable) return null;
+
+  const id =
+    typeof g.id === 'string' && g.id.trim().length > 0
+      ? g.id.trim()
+      : `${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${executable.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+
+  const launcher: LauncherName =
+    typeof g.launcher === 'string' && VALID_LAUNCHERS.has(g.launcher as LauncherName)
+      ? (g.launcher as LauncherName)
+      : 'Custom';
+
+  const api: GraphicsApi =
+    typeof g.api === 'string' && VALID_APIS.has(g.api as GraphicsApi)
+      ? (g.api as GraphicsApi)
+      : 'DX12';
+
+  const hasNativeDlss = Boolean(g.hasNativeDlss);
+  const isMultiplayer = Boolean(g.isMultiplayer);
+
+  const artworkPalette: [string, string, string] =
+    Array.isArray(g.artworkPalette) &&
+    g.artworkPalette.length === 3 &&
+    typeof g.artworkPalette[0] === 'string' &&
+    typeof g.artworkPalette[1] === 'string' &&
+    typeof g.artworkPalette[2] === 'string' &&
+    g.artworkPalette[0].trim().length > 0 &&
+    g.artworkPalette[1].trim().length > 0 &&
+    g.artworkPalette[2].trim().length > 0
+      ? [g.artworkPalette[0], g.artworkPalette[1], g.artworkPalette[2]]
+      : ['#0f172a', '#1e293b', '#65a30d'];
+
+  const titleAccent: TitleThemeAccent =
+    typeof g.titleAccent === 'string' && VALID_ACCENTS.has(g.titleAccent as TitleThemeAccent)
+      ? (g.titleAccent as TitleThemeAccent)
+      : 'default';
+
+  const driverOverrides: Record<string, string> = {};
+  if (g.driverOverrides && typeof g.driverOverrides === 'object' && !Array.isArray(g.driverOverrides)) {
+    for (const [k, v] of Object.entries(g.driverOverrides as Record<string, unknown>)) {
+      if (typeof k === 'string' && typeof v === 'string') {
+        driverOverrides[k] = v;
+      }
+    }
+  }
+
+  const guidance = getApiStackGuidance(api, hasNativeDlss);
+  const rawDlss5 =
+    g.dlss5 && typeof g.dlss5 === 'object' && !Array.isArray(g.dlss5)
+      ? (g.dlss5 as Record<string, unknown>)
+      : {};
+
+  const overrideStack: Dlss5StackId =
+    typeof rawDlss5.overrideStack === 'string' &&
+    Object.prototype.hasOwnProperty.call(DLSS5_MOD_STACKS, rawDlss5.overrideStack)
+      ? (rawDlss5.overrideStack as Dlss5StackId)
+      : guidance.recommendedStacks[0];
+
+  const upscalerMode: UpscalerMode =
+    typeof rawDlss5.upscalerMode === 'string' &&
+    VALID_UPSCALERS.has(rawDlss5.upscalerMode as UpscalerMode)
+      ? (rawDlss5.upscalerMode as UpscalerMode)
+      : 'DLSS Balanced';
+
+  const neuralModelScale: NeuralModelScale =
+    typeof rawDlss5.neuralModelScale === 'number' &&
+    VALID_NEURAL_SCALES.has(rawDlss5.neuralModelScale as NeuralModelScale)
+      ? (rawDlss5.neuralModelScale as NeuralModelScale)
+      : 85;
+
+  const nexus222FgMode: Nexus222FgMode =
+    typeof rawDlss5.nexus222FgMode === 'string' &&
+    VALID_FG_MODES.has(rawDlss5.nexus222FgMode as Nexus222FgMode)
+      ? (rawDlss5.nexus222FgMode as Nexus222FgMode)
+      : 'off';
+
+  const nexus222PerfProfile: GameDlss5Settings['nexus222PerfProfile'] =
+    typeof rawDlss5.nexus222PerfProfile === 'string' &&
+    VALID_PERF_PROFILES.has(
+      rawDlss5.nexus222PerfProfile as GameDlss5Settings['nexus222PerfProfile'],
+    )
+      ? (rawDlss5.nexus222PerfProfile as GameDlss5Settings['nexus222PerfProfile'])
+      : 'Balanced Pacing';
+
+  const multiplayerOverrideUnlocked = Boolean(rawDlss5.multiplayerOverrideUnlocked);
+  const installed = Boolean(rawDlss5.installed) && (!isMultiplayer || multiplayerOverrideUnlocked);
+  const enabled = Boolean(rawDlss5.enabled) && (!isMultiplayer || multiplayerOverrideUnlocked);
+
+  const installStatus =
+    typeof rawDlss5.installStatus === 'string' &&
+    VALID_INSTALL_STATUSES.has(rawDlss5.installStatus as Dlss5InstallStatus)
+      ? (rawDlss5.installStatus as Dlss5InstallStatus)
+      : undefined;
+
+  const dlss5: GameDlss5Settings = {
+    enabled,
+    installed,
+    selectedDlssSrVersion:
+      typeof rawDlss5.selectedDlssSrVersion === 'string' && rawDlss5.selectedDlssSrVersion.trim()
+        ? rawDlss5.selectedDlssSrVersion.trim()
+        : '310.9.1.0',
+    selectedDlssFgVersion:
+      typeof rawDlss5.selectedDlssFgVersion === 'string' && rawDlss5.selectedDlssFgVersion.trim()
+        ? rawDlss5.selectedDlssFgVersion.trim()
+        : '310.9.1.0',
+    selectedDlssNeuralVersion:
+      typeof rawDlss5.selectedDlssNeuralVersion === 'string' &&
+      rawDlss5.selectedDlssNeuralVersion.trim()
+        ? rawDlss5.selectedDlssNeuralVersion.trim()
+        : '5.1.0.2',
+    overrideStack,
+    upscalerMode,
+    neuralModelScale,
+    nexus222FgMode,
+    nexus222PerfProfile,
+    disableInGameMsaaConfirmed:
+      typeof rawDlss5.disableInGameMsaaConfirmed === 'boolean'
+        ? rawDlss5.disableInGameMsaaConfirmed
+        : true,
+    multiplayerOverrideUnlocked,
+    installedFiles: filterStringArray(rawDlss5.installedFiles),
+    originalStateBackedUp: Boolean(rawDlss5.originalStateBackedUp),
+    restoredToOriginalAt:
+      typeof rawDlss5.restoredToOriginalAt === 'string'
+        ? rawDlss5.restoredToOriginalAt
+        : undefined,
+    installStatus,
+    detectedStackLabel:
+      typeof rawDlss5.detectedStackLabel === 'string'
+        ? rawDlss5.detectedStackLabel
+        : undefined,
+    missingFiles: filterStringArray(rawDlss5.missingFiles),
+    inGameHotkeys: filterStringArray(rawDlss5.inGameHotkeys),
+  };
+
+  return {
+    id,
+    title,
+    executable,
+    installPath: installPath || '.',
+    launcher,
+    steamAppId:
+      typeof g.steamAppId === 'string' && g.steamAppId.trim() ? g.steamAppId.trim() : undefined,
+    customArtworkUrl:
+      typeof g.customArtworkUrl === 'string' && g.customArtworkUrl.trim()
+        ? g.customArtworkUrl.trim()
+        : undefined,
+    artworkPalette,
+    titleAccent,
+    api,
+    exeArchitecture:
+      g.exeArchitecture === 'x64' || g.exeArchitecture === 'x86'
+        ? g.exeArchitecture
+        : undefined,
+    hasNativeDlss,
+    isMultiplayer,
+    antiCheatName:
+      typeof g.antiCheatName === 'string' && g.antiCheatName.trim()
+        ? g.antiCheatName.trim()
+        : undefined,
+    genre:
+      typeof g.genre === 'string' && g.genre.trim() ? g.genre.trim() : 'PC Game',
+    driverOverrides,
+    dlss5,
+    lastModified:
+      typeof g.lastModified === 'string' && g.lastModified.trim()
+        ? g.lastModified.trim()
+        : '2026-12-01 00:00',
+  };
+}
+
+function sanitizeDlssCatalog(
+  raw: unknown,
+  defaults: DlssVersionRecord[],
+): DlssVersionRecord[] {
+  if (!Array.isArray(raw) || raw.length === 0) return defaults;
+  const valid: DlssVersionRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.version !== 'string' || !rec.version.trim()) continue;
+    const kind: DlssDllKind =
+      typeof rec.kind === 'string' && VALID_DLSS_KINDS.has(rec.kind as DlssDllKind)
+        ? (rec.kind as DlssDllKind)
+        : 'dlss_sr';
+    const entryId =
+      typeof rec.id === 'string' && rec.id.trim()
+        ? rec.id
+        : `dlss_${kind}_${rec.version.replace(/[^a-z0-9]/gi, '_')}`;
+    const rawBin = typeof rec.binaryName === 'string' ? rec.binaryName.trim() : '';
+    // Normalize any stale Linux demo archive names from pre-v0.5.0 cache entries
+    const binaryName =
+      !rawBin || rawBin.toLowerCase().includes('linux')
+        ? kind === 'dlss5_neural'
+          ? 'nvngx_dlssnr.dll'
+          : kind === 'dlss_fg'
+            ? 'nvngx_dlssg.dll'
+            : kind === 'dlss_rr'
+              ? 'nvngx_dlssd.dll'
+              : 'nvngx_dlss.dll'
+        : rawBin;
+
+    valid.push({
+      id: entryId,
+      kind,
+      binaryName,
+      version: rec.version,
+      architectureLabel:
+        typeof rec.architectureLabel === 'string' && rec.architectureLabel.trim()
+          ? rec.architectureLabel
+          : 'NVIDIA DLSS SDK Release',
+      releaseDate:
+        typeof rec.releaseDate === 'string' && rec.releaseDate.trim()
+          ? rec.releaseDate
+          : '2026-10-16',
+      sizeMb:
+        typeof rec.sizeMb === 'number' && Number.isFinite(rec.sizeMb) && rec.sizeMb > 0
+          ? rec.sizeMb
+          : 48.0,
+      sha256Prefix:
+        typeof rec.sha256Prefix === 'string' && rec.sha256Prefix.trim()
+          ? rec.sha256Prefix
+          : 'verified',
+      sourceUrl: typeof rec.sourceUrl === 'string' ? rec.sourceUrl : undefined,
+      cachedLocally: Boolean(rec.cachedLocally),
+      isLatestOnline: Boolean(rec.isLatestOnline),
+      isNewRelease: Boolean(rec.isNewRelease),
+      changelog: typeof rec.changelog === 'string' ? rec.changelog : '',
+    });
+  }
+  return valid.length > 0 ? valid : defaults;
+}
+
+export function sanitizeHydratedState(
+  raw: unknown,
+  defaults: AppState,
+  options?: { forceSkipOnboarding?: boolean },
+): AppState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return options?.forceSkipOnboarding
+      ? { ...defaults, onboardingCompleted: true }
+      : defaults;
+  }
+
+  const parsed = raw as Record<string, unknown>;
+
+  const sanitizedGames = Array.isArray(parsed.games)
+    ? parsed.games
+        .map((item) => sanitizeGameProfile(item))
+        .filter((item): item is GameProfile => item !== null)
+    : defaults.games;
+
+  const sanitizedFolders: ScanFolderEntry[] =
+    Array.isArray(parsed.scanFolders) && parsed.scanFolders.length > 0
+      ? parsed.scanFolders
+          .filter(
+            (f): f is Record<string, unknown> =>
+              Boolean(f && typeof f === 'object' && typeof (f as { path?: unknown }).path === 'string'),
+          )
+          .map((f, idx) => ({
+            id: typeof f.id === 'string' && f.id ? f.id : `scan_folder_${idx}`,
+            launcher:
+              typeof f.launcher === 'string' && VALID_LAUNCHERS.has(f.launcher as LauncherName)
+                ? (f.launcher as LauncherName)
+                : 'Custom',
+            path: String(f.path).trim(),
+            enabled: typeof f.enabled === 'boolean' ? f.enabled : true,
+            detectedTitles:
+              typeof f.detectedTitles === 'number' && Number.isFinite(f.detectedTitles)
+                ? f.detectedTitles
+                : 0,
+            existsOnDisk: typeof f.existsOnDisk === 'boolean' ? f.existsOnDisk : undefined,
+          }))
+          .filter((f) => f.path.length > 0)
+      : defaults.scanFolders;
+
+  const sanitizedDeps: ModDependencyRecord[] =
+    Array.isArray(parsed.dependencies) &&
+    parsed.dependencies.length >= INITIAL_DEPENDENCIES.length &&
+    parsed.dependencies.every(
+      (d) =>
+        d &&
+        typeof d === 'object' &&
+        typeof (d as { id?: unknown }).id === 'string' &&
+        typeof (d as { githubRepo?: unknown }).githubRepo === 'string',
+    )
+      ? (parsed.dependencies as ModDependencyRecord[])
+      : defaults.dependencies;
+
+  const nextSelectedGameId =
+    defaults.selectedGameId && sanitizedGames.some((g) => g.id === defaults.selectedGameId)
+      ? defaults.selectedGameId
+      : null;
+
+  return {
+    ...defaults,
+    selectedGameId: nextSelectedGameId,
+    onboardingCompleted:
+      Boolean(options?.forceSkipOnboarding) ||
+      (typeof parsed.onboardingCompleted === 'boolean'
+        ? parsed.onboardingCompleted
+        : defaults.onboardingCompleted),
+    theme: parsed.theme === 'light' ? 'light' : parsed.theme === 'dark' ? 'dark' : defaults.theme,
+    darkVariant:
+      parsed.darkVariant === 'obsidian' ||
+      parsed.darkVariant === 'slate' ||
+      parsed.darkVariant === 'graphite'
+        ? parsed.darkVariant
+        : defaults.darkVariant,
+    aeroEffect:
+      parsed.aeroEffect === 'off' ||
+      parsed.aeroEffect === 'subtle' ||
+      parsed.aeroEffect === 'mica' ||
+      parsed.aeroEffect === 'acrylic'
+        ? parsed.aeroEffect
+        : defaults.aeroEffect,
+    dpiMode:
+      parsed.dpiMode === 'auto' ||
+      parsed.dpiMode === 100 ||
+      parsed.dpiMode === 125 ||
+      parsed.dpiMode === 150 ||
+      parsed.dpiMode === 175 ||
+      parsed.dpiMode === 200
+        ? parsed.dpiMode
+        : defaults.dpiMode,
+    viewComplexity:
+      parsed.viewComplexity === 'advanced'
+        ? 'advanced'
+        : parsed.viewComplexity === 'basic'
+          ? 'basic'
+          : defaults.viewComplexity,
+    libraryLayout:
+      parsed.libraryLayout === 'grid' ||
+      parsed.libraryLayout === 'list' ||
+      parsed.libraryLayout === 'detailed'
+        ? parsed.libraryLayout
+        : defaults.libraryLayout,
+    gridDensity:
+      parsed.gridDensity === 'comfortable' ||
+      parsed.gridDensity === 'compact' ||
+      parsed.gridDensity === 'dense'
+        ? parsed.gridDensity
+        : defaults.gridDensity,
+    workspaceWidth:
+      parsed.workspaceWidth === 'contained' ||
+      parsed.workspaceWidth === 'wide' ||
+      parsed.workspaceWidth === 'full'
+        ? parsed.workspaceWidth
+        : defaults.workspaceWidth,
+    selectedGpuId:
+      RTX_GPU_DATABASE.find((g) => g.id === parsed.selectedGpuId)?.id ?? defaults.selectedGpuId,
+    detectedGpuAdapterName:
+      typeof parsed.detectedGpuAdapterName === 'string' && parsed.detectedGpuAdapterName.trim()
+        ? parsed.detectedGpuAdapterName.trim()
+        : defaults.detectedGpuAdapterName,
+    detectedGpuVramGb:
+      typeof parsed.detectedGpuVramGb === 'number' &&
+      Number.isFinite(parsed.detectedGpuVramGb) &&
+      parsed.detectedGpuVramGb > 0
+        ? Math.round(parsed.detectedGpuVramGb * 10) / 10
+        : defaults.detectedGpuVramGb,
+    gpuPresetOptionalEnabled:
+      typeof parsed.gpuPresetOptionalEnabled === 'boolean'
+        ? parsed.gpuPresetOptionalEnabled
+        : defaults.gpuPresetOptionalEnabled,
+    distributionMode:
+      parsed.distributionMode === 'installer'
+        ? 'installer'
+        : parsed.distributionMode === 'portable'
+          ? 'portable'
+          : defaults.distributionMode,
+    showDlssOverlay:
+      typeof parsed.showDlssOverlay === 'boolean'
+        ? parsed.showDlssOverlay
+        : defaults.showDlssOverlay,
+    showPerfOverlay:
+      typeof parsed.showPerfOverlay === 'boolean'
+        ? parsed.showPerfOverlay
+        : defaults.showPerfOverlay,
+    weeklyDlssAutoUpdate:
+      typeof parsed.weeklyDlssAutoUpdate === 'boolean'
+        ? parsed.weeklyDlssAutoUpdate
+        : defaults.weeklyDlssAutoUpdate,
+    lastDlssCheckEpochMs:
+      typeof parsed.lastDlssCheckEpochMs === 'number' &&
+      Number.isFinite(parsed.lastDlssCheckEpochMs)
+        ? parsed.lastDlssCheckEpochMs
+        : defaults.lastDlssCheckEpochMs,
+    lastDlssRepoCheck:
+      typeof parsed.lastDlssRepoCheck === 'string' && parsed.lastDlssRepoCheck.trim()
+        ? parsed.lastDlssRepoCheck
+        : defaults.lastDlssRepoCheck,
+    games: sanitizedGames,
+    dlssCatalog: sanitizeDlssCatalog(parsed.dlssCatalog, defaults.dlssCatalog),
+    dependencies: sanitizedDeps,
+    scanFolders: sanitizedFolders.length > 0 ? sanitizedFolders : defaults.scanFolders,
   };
 }
 
@@ -297,6 +786,12 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case 'SET_LIBRARY_LAYOUT':
       return { ...state, libraryLayout: action.layout };
 
+    case 'SET_GRID_DENSITY':
+      return { ...state, gridDensity: action.density };
+
+    case 'SET_WORKSPACE_WIDTH':
+      return { ...state, workspaceWidth: action.width };
+
     case 'SET_LIBRARY_SEARCH':
       return { ...state, librarySearch: action.query };
 
@@ -327,6 +822,10 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         selectedGpuId: action.gpuId,
         detectedGpuAdapterName:
           action.detectedAdapterName ?? state.detectedGpuAdapterName,
+        detectedGpuVramGb:
+          action.detectedVramGb !== undefined
+            ? action.detectedVramGb
+            : state.detectedGpuVramGb,
       };
 
     case 'SET_GPU_PRESET_OPTIONAL':
@@ -799,10 +1298,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
 
     case 'HYDRATE_PERSISTED_STATE': {
-      return {
-        ...state,
-        ...action.payload,
-      };
+      return sanitizeHydratedState(action.payload, state);
     }
 
     case 'APPLY_DISK_CACHE_INVENTORY': {

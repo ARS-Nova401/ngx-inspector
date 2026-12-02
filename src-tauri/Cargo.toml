@@ -1,6 +1,6 @@
 [package]
 name = "ngx-inspector"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Native Windows desktop frontend for NVIDIA Profile Inspector, NVIDIA Smooth Motion, NGX/DLSS management, and DLSS 5 Neural Rendering"
 authors = ["ARS-Nova401"]
@@ -32,7 +32,14 @@ rfd = "0.15"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Security",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 # Unpacked standard PE binary (no UPX, no stripping) for clean Defender heuristics and lean size

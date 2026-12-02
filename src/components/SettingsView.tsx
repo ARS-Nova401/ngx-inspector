@@ -27,12 +27,14 @@ import type {
   DlssVersionRecord,
   DpiMode,
   DistributionMode,
+  GridDensity,
   LauncherName,
   ModDependencyRecord,
   RtxGpuSpec,
   ScanFolderEntry,
   SettingsCategory,
   ThemeMode,
+  WorkspaceWidth,
 } from '../types/domain';
 import {
   fetchUpstreamGithubDependencies,
@@ -41,6 +43,7 @@ import {
 import {
   type ComputedDpiLayout,
   type DisplayEnvironment,
+  getWorkspaceWidthClass,
   validateWindowsScanFolder,
 } from '../utils/dpiAndNip';
 import type { DesktopInfo } from '../utils/desktopBridge';
@@ -57,11 +60,14 @@ interface SettingsViewProps {
   theme: ThemeMode;
   darkVariant: DarkThemeVariant;
   aeroEffect: AeroEffectLevel;
+  gridDensity: GridDensity;
+  workspaceWidth: WorkspaceWidth;
   dpi: ComputedDpiLayout;
   displayEnv: DisplayEnvironment;
   scanFolders: ScanFolderEntry[];
   selectedGpuId: RtxGpuSpec['id'];
   detectedGpuAdapterName: string;
+  effectiveVramGb: number;
   gpuPresetOptionalEnabled: boolean;
   distributionMode: DistributionMode;
   showDlssOverlay: boolean;
@@ -88,6 +94,8 @@ interface SettingsViewProps {
   onSetDarkVariant: (variant: DarkThemeVariant) => void;
   onSetAeroEffect: (effect: AeroEffectLevel) => void;
   onSetDpiMode: (mode: DpiMode) => void;
+  onSetGridDensity: (density: GridDensity) => void;
+  onSetWorkspaceWidth: (width: WorkspaceWidth) => void;
   onAddScanFolder: (path: string, launcher: LauncherName) => void;
   onBrowseScanFolder: () => void;
   onRemoveScanFolder: (folderId: string) => void;
@@ -152,11 +160,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   theme,
   darkVariant,
   aeroEffect,
+  gridDensity,
+  workspaceWidth,
   dpi,
   displayEnv,
   scanFolders,
   selectedGpuId,
   detectedGpuAdapterName,
+  effectiveVramGb,
   gpuPresetOptionalEnabled,
   distributionMode,
   showDlssOverlay,
@@ -183,6 +194,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSetDarkVariant,
   onSetAeroEffect,
   onSetDpiMode,
+  onSetGridDensity,
+  onSetWorkspaceWidth,
   onAddScanFolder,
   onBrowseScanFolder,
   onRemoveScanFolder,
@@ -311,7 +324,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div
-      className="max-w-[1440px] mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-6"
+      className={`${getWorkspaceWidthClass(workspaceWidth)} mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-6`}
       style={{ padding: `${dpi.containerPaddingPx}px` }}
     >
       {/* Categorized Settings Navigation Sidebar */}
@@ -380,10 +393,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {activeCategory === 'dlss_downloads' && (
           <section className="space-y-6" aria-label="DLSS Repository and Required Dependencies">
             {/* Official NVIDIA/DLSS Releases & Weekly Schedule */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4">
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4 overflow-hidden">
+              <div className="space-y-3.5 min-w-0">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
                       Official NVIDIA/DLSS Releases &amp; Binary Updater
                     </h2>
@@ -391,7 +404,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       href="https://github.com/NVIDIA/DLSS/releases"
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-medium text-lime-700 dark:text-lime-400 hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-lime-700 dark:text-lime-400 hover:underline whitespace-nowrap"
                     >
                       <span>github.com/NVIDIA/DLSS/releases</span>
                       <ExternalLink className="w-3 h-3" aria-hidden="true" />
@@ -422,15 +435,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={checkingRepo}
                     onClick={handleFetchNvidiaDlssReleases}
-                    className="inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                   >
                     <RefreshCw
-                      className={`w-3.5 h-3.5 ${checkingRepo ? 'animate-spin' : ''}`}
+                      className={`w-3.5 h-3.5 shrink-0 ${checkingRepo ? 'animate-spin' : ''}`}
                       aria-hidden="true"
                     />
                     <span>{checkingRepo ? 'Checking NVIDIA/DLSS...' : 'Check NVIDIA/DLSS Releases'}</span>
@@ -440,9 +453,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenDiskPath(desktopInfo.cacheDir)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2.5 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                     >
-                      <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                      <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                       <span>Open Cache</span>
                     </button>
                   )}
@@ -450,9 +463,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <button
                     type="button"
                     onClick={handleNonDestructiveUpgradeAll}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 text-white dark:text-slate-950 hover:bg-lime-800 dark:hover:bg-lime-500 cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 text-white dark:text-slate-950 hover:bg-lime-800 dark:hover:bg-lime-500 cursor-pointer whitespace-nowrap"
                   >
-                    <ArrowUpCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                    <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Update All Profiles to Newest DLSS</span>
                   </button>
                 </div>
@@ -612,10 +625,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {/* Required Ecosystem Dependencies Manager (GitHub ToS Zero-DLL Upstream Fetcher) */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass overflow-hidden">
-              <div className="p-5 border-b border-slate-200/80 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div className="space-y-1">
+              <div className="p-5 border-b border-slate-200/80 dark:border-slate-800 space-y-3.5 min-w-0">
+                <div className="space-y-1 min-w-0">
                   <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <PackageCheck className="w-4 h-4 text-lime-700 dark:text-lime-400" aria-hidden="true" />
+                    <PackageCheck className="w-4 h-4 text-lime-700 dark:text-lime-400 shrink-0" aria-hidden="true" />
                     <span>Upstream GitHub Dependency Checker (Zero Bundled DLLs)</span>
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -623,7 +636,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={syncingUpstreamDeps}
@@ -631,7 +644,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 text-white dark:text-slate-950 hover:bg-lime-800 dark:hover:bg-lime-500 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                   >
                     <RefreshCw
-                      className={`w-3.5 h-3.5 ${syncingUpstreamDeps ? 'animate-spin' : ''}`}
+                      className={`w-3.5 h-3.5 shrink-0 ${syncingUpstreamDeps ? 'animate-spin' : ''}`}
                       aria-hidden="true"
                     />
                     <span>
@@ -735,8 +748,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
                     Installed GPU Series &amp; Optional Scaling Profile
                   </h2>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                    Automatically selects your broad RTX series from installed hardware ({detectedGpuAdapterName}
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 tabular-nums">
+                    Automatically selects your broad RTX series from installed hardware ({detectedGpuAdapterName} · {effectiveVramGb} GB VRAM
                     {liveDriverVersion ? ` · NVIDIA Driver ${liveDriverVersion}` : ''}). You can also disable the GPU preset to configure upscaling and neural resolution manually.
                   </p>
                   {isDesktop && desktopInfo && (
@@ -1117,10 +1130,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 space-y-1">
                   <div className="font-semibold text-slate-900 dark:text-slate-100">
-                    asInvoker Manifest + Embedded PE Version Info
+                    asInvoker Launch + On-Demand Driver UAC
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Embeds <code className="font-mono">requestedExecutionLevel=&quot;asInvoker&quot;</code> (no UAC admin elevation prompt) and full <code className="font-mono">VS_VERSION_INFO</code> metadata via <code className="font-mono">winresource</code>.
+                    Runs <code className="font-mono">ngx-inspector.exe</code> as standard user (<code className="font-mono">asInvoker</code>) and prompts Windows UAC elevation only when writing global NVIDIA DRS driver profiles.
                   </p>
                 </div>
 
@@ -1212,6 +1225,84 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* Workspace Width & Library Grid Density Customization */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  Workspace Width &amp; Library Grid Density
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Eliminate unused side margins on 1440p, 4K, and ultrawide monitors and choose how many game cards fit per row in Grid View.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    Workspace Container Width
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'contained', label: 'Standard (1440px)' },
+                        { id: 'wide', label: 'Wide (1800px)' },
+                        { id: 'full', label: 'Full Screen Width' },
+                      ] as const
+                    ).map((opt) => {
+                      const selected = workspaceWidth === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => onSetWorkspaceWidth(opt.id)}
+                          className={`px-2.5 py-2.5 min-h-[40px] text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap truncate ${
+                            selected
+                              ? 'bg-lime-700 dark:bg-lime-600 border-lime-700 dark:border-lime-500 text-white dark:text-slate-950 font-semibold'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    Game Library Grid Density
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'comfortable', label: 'Comfortable' },
+                        { id: 'compact', label: 'Compact' },
+                        { id: 'dense', label: 'Dense (Max Cards)' },
+                      ] as const
+                    ).map((opt) => {
+                      const selected = gridDensity === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => onSetGridDensity(opt.id)}
+                          className={`px-2.5 py-2.5 min-h-[40px] text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap truncate ${
+                            selected
+                              ? 'bg-lime-700 dark:bg-lime-600 border-lime-700 dark:border-lime-500 text-white dark:text-slate-950 font-semibold'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
 

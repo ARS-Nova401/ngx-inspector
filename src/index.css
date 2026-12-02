@@ -11,12 +11,40 @@
     --aero-blur: 20px;
     --aero-surface-light: rgba(255, 255, 255, 0.78);
     --aero-surface-dark: rgba(17, 23, 33, 0.78);
+    --scrollbar-track: #e4eaf2;
+    --scrollbar-thumb: rgba(100, 116, 139, 0.36);
+    --scrollbar-thumb-hover: rgba(94, 154, 0, 0.68);
   }
 
   html {
     font-family: var(--font-sans);
+    color-scheme: light;
+    background-color: #eef2f6;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    background-color: #0d131d;
+    --scrollbar-track: #090e16;
+    --scrollbar-thumb: rgba(148, 163, 184, 0.22);
+    --scrollbar-thumb-hover: rgba(132, 204, 22, 0.58);
+  }
+
+  html.dark.theme-obsidian {
+    background-color: #080a0e;
+    --scrollbar-track: #06080c;
+  }
+
+  html.dark.theme-graphite {
+    background-color: #141619;
+    --scrollbar-track: #101215;
+  }
+
+  body {
+    background-color: inherit;
+    min-height: 100vh;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -74,23 +102,28 @@
     radial-gradient(at 82% 88%, rgba(118, 185, 0, 0.06) 0px, transparent 45%);
 }
 
-/* Custom sleek Windows scrollbar */
+/* Integrated theme-matched scrollbar (eliminates bright white WebView2 OS scrollbar) */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: var(--scrollbar-track);
+}
+
+::-webkit-scrollbar-corner {
+  background: var(--scrollbar-track);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.28);
+  background-color: var(--scrollbar-thumb);
+  border: 2px solid var(--scrollbar-track);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.48);
+  background-color: var(--scrollbar-thumb-hover);
 }
 
 @media (prefers-reduced-motion: reduce) {

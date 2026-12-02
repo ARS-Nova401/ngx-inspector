@@ -23,7 +23,11 @@ export const GameArtwork: React.FC<GameArtworkProps> = ({
     setImgFailed(false);
   }, [targetSrc]);
 
-  const [bgStart, bgMid, accentColor] = game.artworkPalette;
+  const palette =
+    Array.isArray(game.artworkPalette) && game.artworkPalette.length === 3
+      ? game.artworkPalette
+      : (['#0f172a', '#1e293b', '#65a30d'] as const);
+  const [bgStart, bgMid, accentColor] = palette;
 
   return (
     <div

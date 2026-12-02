@@ -1,10 +1,10 @@
-; ngx-inspector v0.5.0 NSIS Clean Windows Installer Script (Tauri v2 Native Rust Desktop App)
-; Produces: ngx-inspector-v0.5.0-win64-setup.exe (User-scope install, zero UAC prompt, custom icon, clean uninstaller)
+; ngx-inspector v0.6.0 NSIS Clean Windows Installer Script (Tauri v2 Native Rust Desktop App)
+; Produces: ngx-inspector-v0.6.0-win64-setup.exe (User-scope install, zero UAC prompt, custom icon, clean uninstaller)
 
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.5.0"
+  !define VERSION "0.6.0"
 !endif
 
 !ifndef BIN_PATH
@@ -36,7 +36,7 @@ Unicode True
 !define MUI_ICON "${ICON_PATH}"
 !define MUI_UNICON "${ICON_PATH}"
 
-VIProductVersion "0.5.0.0"
+VIProductVersion "0.6.0.0"
 VIAddVersionKey "ProductName" "ngx-inspector"
 VIAddVersionKey "CompanyName" "ARS-Nova401"
 VIAddVersionKey "FileDescription" "ngx-inspector Clean Windows Installer"
@@ -58,6 +58,11 @@ Section "Install ngx-inspector" SecMain
   File /nonfatal "${LICENSE_PATH}"
   File /nonfatal "${README_PATH}"
 
+  ; Write explicit installed.mode marker so custom install directories resolve LocalAppData cleanly
+  FileOpen $0 "$INSTDIR\installed.mode" w
+  FileWrite $0 "installed-v${VERSION}"
+  FileClose $0
+
   CreateDirectory "$LOCALAPPDATA\ngx-inspector\cache"
   CreateDirectory "$LOCALAPPDATA\ngx-inspector\profiles"
   CreateDirectory "$LOCALAPPDATA\ngx-inspector\backups"
@@ -77,6 +82,7 @@ SectionEnd
 
 Section "Uninstall"
   Delete "$INSTDIR\ngx-inspector.exe"
+  Delete "$INSTDIR\installed.mode"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\Uninstall.exe"

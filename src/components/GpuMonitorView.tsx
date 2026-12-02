@@ -12,11 +12,18 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { GameProfile, GpuTelemetrySample, RtxGpuSpec } from '../types/domain';
-import type { ComputedDpiLayout } from '../utils/dpiAndNip';
+import type {
+  GameProfile,
+  GpuTelemetrySample,
+  RtxGpuSpec,
+  WorkspaceWidth,
+} from '../types/domain';
+import { type ComputedDpiLayout, getWorkspaceWidthClass } from '../utils/dpiAndNip';
 
 interface GpuMonitorViewProps {
   activeGpu: RtxGpuSpec;
+  effectiveVramGb: number;
+  detectedAdapterName?: string;
   gpuPresetOptionalEnabled: boolean;
   games: GameProfile[];
   samples: GpuTelemetrySample[];
@@ -24,6 +31,7 @@ interface GpuMonitorViewProps {
   showDlssOverlay: boolean;
   showPerfOverlay: boolean;
   dpi: ComputedDpiLayout;
+  workspaceWidth: WorkspaceWidth;
   onTogglePolling: () => void;
   onToggleDlssOverlay: (visible: boolean) => void;
   onTogglePerfOverlay: (visible: boolean) => void;
@@ -34,6 +42,8 @@ type OverlayFocusMetric = 'combined' | 'clocks' | 'temps' | 'vram';
 
 export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
   activeGpu,
+  effectiveVramGb,
+  detectedAdapterName,
   gpuPresetOptionalEnabled,
   games,
   samples,
@@ -41,35 +51,47 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
   showDlssOverlay,
   showPerfOverlay,
   dpi,
+  workspaceWidth,
   onTogglePolling,
   onToggleDlssOverlay,
   onTogglePerfOverlay,
   onOpenOverlaySettings,
 }) => {
   const [focusMetric, setFocusMetric] = useState<OverlayFocusMetric>('combined');
+  const totalVramGb = effectiveVramGb > 0 ? effectiveVramGb : activeGpu.vramGb;
+  const vramAxisMax = Math.max(totalVramGb, Math.ceil((samples[samples.length - 1]?.vramUsedGb ?? 0) + 1));
 
   const latest = samples[samples.length - 1] ?? {
     timestampLabel: 'Now',
     elapsedSec: 0,
     coreClockMhz: activeGpu.boostClockMhz,
     memoryClockMhz: activeGpu.memoryClockMhz,
-    tempC: 63,
-    hotspotTempC: 72,
-    vramUsedGb: 8.2,
-    gpuUtilPct: 89,
-    powerW: Math.round(activeGpu.tdpWatts * 0.8),
-    frameTimeMs: 7.1,
+    tempC: 54,
+    hotspotTempC: 63,
+    vramUsedGb: Number((totalVramGb * 0.28).toFixed(1)),
+    gpuUtilPct: 18,
+    powerW: Math.round(activeGpu.tdpWatts * 0.25),
+    frameTimeMs: 0,
   };
+
+  const peakClockMhz =
+    samples.length > 0
+      ? Math.max(...samples.map((s) => s.coreClockMhz))
+      : latest.coreClockMhz;
 
   const dlss5ActiveGames = games.filter((g) => g.dlss5.enabled && g.dlss5.installed);
   const totalDrsOverrides = games.reduce(
     (sum, g) => sum + Object.keys(g.driverOverrides).length,
     0,
   );
+  const displayAdapterLabel =
+    detectedAdapterName && !detectedAdapterName.startsWith('Auto-Matched')
+      ? detectedAdapterName
+      : activeGpu.name;
 
   return (
     <div
-      className="max-w-[1440px] mx-auto w-full space-y-6"
+      className={`${getWorkspaceWidthClass(workspaceWidth)} mx-auto w-full space-y-6`}
       style={{ padding: `${dpi.containerPaddingPx}px` }}
     >
       {/* Header & Telemetry Controls */}
@@ -79,7 +101,9 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
             Real-Time GPU Hardware Performance Overlay
           </h1>
           <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            <span>{activeGpu.name}</span>
+            <span>{displayAdapterLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span>{totalVramGb} GB VRAM</span>
             <span aria-hidden="true">·</span>
             <span>{activeGpu.architecture} Architecture</span>
             <span aria-hidden="true">·</span>
@@ -166,10 +190,10 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass">
           <div className="text-xs text-slate-500 dark:text-slate-400">VRAM Usage</div>
           <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {latest.vramUsedGb} / {activeGpu.vramGb} GB
+            {latest.vramUsedGb} / {totalVramGb} GB
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            {Math.round((latest.vramUsedGb / activeGpu.vramGb) * 100)}% Allocated · rBAR On
+            {Math.min(100, Math.round((latest.vramUsedGb / totalVramGb) * 100))}% Allocated · Total {totalVramGb} GB
           </div>
         </div>
 
@@ -346,7 +370,7 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
               <AreaChart data={samples} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.22)" />
                 <XAxis dataKey="timestampLabel" tick={{ fontSize: 11, fill: '#64748b' }} minTickGap={24} />
-                <YAxis domain={[40, 95]} tick={{ fontSize: 11, fill: '#64748b' }} width={46} />
+                <YAxis domain={[20, 95]} tick={{ fontSize: 11, fill: '#64748b' }} width={46} />
                 <Tooltip
                   contentStyle={{
                     backgroundColor: '#0f172a',
@@ -380,7 +404,7 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
               <AreaChart data={samples} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.22)" />
                 <XAxis dataKey="timestampLabel" tick={{ fontSize: 11, fill: '#64748b' }} minTickGap={24} />
-                <YAxis domain={[0, activeGpu.vramGb]} tick={{ fontSize: 11, fill: '#64748b' }} width={46} />
+                <YAxis domain={[0, vramAxisMax]} tick={{ fontSize: 11, fill: '#64748b' }} width={46} />
                 <Tooltip
                   contentStyle={{
                     backgroundColor: '#0f172a',
@@ -394,7 +418,7 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
                 <Area
                   type="monotone"
                   dataKey="vramUsedGb"
-                  name={`Allocated VRAM (of ${activeGpu.vramGb} GB)`}
+                  name={`Allocated VRAM (of ${totalVramGb} GB)`}
                   stroke="#0284c7"
                   fill="rgba(2, 132, 199, 0.2)"
                   strokeWidth={2}
@@ -409,12 +433,12 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
       {/* Dedicated 3-Chart Breakdown + Active Driver & Neural Summary */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
               Synchronized Subsystem Telemetry (VRAM &amp; Thermal Stability)
             </h2>
             <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              Peak {Math.max(...samples.map((s) => s.coreClockMhz))} MHz
+              Peak {peakClockMhz} MHz
             </span>
           </div>
 
@@ -427,7 +451,7 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
                 <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                   <AreaChart data={samples}>
                     <XAxis dataKey="timestampLabel" hide />
-                    <YAxis domain={[45, 90]} hide />
+                    <YAxis domain={[20, 95]} hide />
                     <Area
                       type="monotone"
                       dataKey="tempC"
@@ -443,13 +467,13 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
 
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums">
-                VRAM Allocation Trend ({latest.vramUsedGb} / {activeGpu.vramGb} GB)
+                VRAM Allocation Trend ({latest.vramUsedGb} / {totalVramGb} GB)
               </div>
               <div className="h-36 w-full min-w-0 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2">
                 <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                   <AreaChart data={samples}>
                     <XAxis dataKey="timestampLabel" hide />
-                    <YAxis domain={[0, activeGpu.vramGb]} hide />
+                    <YAxis domain={[0, vramAxisMax]} hide />
                     <Area
                       type="monotone"
                       dataKey="vramUsedGb"

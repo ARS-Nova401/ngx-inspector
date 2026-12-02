@@ -8,6 +8,7 @@ import {
   Play,
   RotateCcw,
   Search,
+  ShieldCheck,
   Upload,
 } from 'lucide-react';
 import { INSPECTOR_CATEGORIES, INSPECTOR_PARAMETERS } from '../data/catalog';
@@ -21,11 +22,13 @@ import type {
   RtxGpuSpec,
   TitleThemeAccent,
   ViewComplexity,
+  WorkspaceWidth,
 } from '../types/domain';
 import type { Dlss5InstallProgressEvent } from '../utils/desktopBridge';
 import {
   type ComputedDpiLayout,
   exportGameToNipXml,
+  getWorkspaceWidthClass,
   importNipXmlOverrides,
 } from '../utils/dpiAndNip';
 import { Dlss5StudioTab } from './Dlss5StudioTab';
@@ -41,6 +44,7 @@ interface GameDetailPageProps {
   dlssCatalog: DlssVersionRecord[];
   dependencies: ModDependencyRecord[];
   dpi: ComputedDpiLayout;
+  workspaceWidth: WorkspaceWidth;
   isDesktop: boolean;
   isInstallingDlss5?: boolean;
   dlss5InstallProgress?: Dlss5InstallProgressEvent | null;
@@ -93,6 +97,7 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
   dlssCatalog,
   dependencies,
   dpi,
+  workspaceWidth,
   isDesktop,
   isInstallingDlss5 = false,
   dlss5InstallProgress = null,
@@ -252,7 +257,7 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
 
   return (
     <div
-      className="max-w-[1440px] mx-auto w-full space-y-6"
+      className={`${getWorkspaceWidthClass(workspaceWidth)} mx-auto w-full space-y-6`}
       style={{ padding: `${dpi.containerPaddingPx}px` }}
     >
       {/* Navigation Breadcrumb + Quick Game Switcher */}
@@ -298,7 +303,7 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
 
       {/* Dedicated Game Banner Header */}
       <div
-        className={`rounded-xl border ${ACCENT_BORDER_CLASSES[game.titleAccent]} aero-glass p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center`}
+        className={`rounded-xl border ${ACCENT_BORDER_CLASSES[game.titleAccent] ?? ACCENT_BORDER_CLASSES.default} aero-glass p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center`}
       >
         <div className="lg:col-span-3">
           <GameArtwork
@@ -510,10 +515,27 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
                   type="button"
                   disabled={applyingDriver}
                   onClick={handleApplyToNvidiaDriver}
+                  title={
+                    isDesktop
+                      ? 'Writes NVIDIA DRS settings to C:\\ProgramData\\NVIDIA Corporation\\Drs (prompts Windows UAC administrator permission if needed)'
+                      : 'Generate .nip profile for NVIDIA Driver'
+                  }
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 disabled:opacity-60 text-white dark:text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{applyingDriver ? 'Applying to Driver...' : 'Apply to NVIDIA Driver'}</span>
+                  {isDesktop ? (
+                    <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {applyingDriver
+                      ? isDesktop
+                        ? 'Applying via UAC...'
+                        : 'Applying to Driver...'
+                      : isDesktop
+                        ? 'Apply to NVIDIA Driver (Admin)'
+                        : 'Apply to NVIDIA Driver'}
+                  </span>
                 </button>
                 <button
                   type="button"
