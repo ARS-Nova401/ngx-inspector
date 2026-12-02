@@ -914,14 +914,14 @@ fn parse_steam_library_folders(steam_root: &Path) -> Vec<PathBuf> {
 }
 
 /// Recover Steam identity for a manually added executable inside its manifest's install directory.
-pub(crate) fn is_bioshock_steam_install(dir: &Path) -> bool {
+pub(crate) fn matches_steam_install(dir: &Path, id: &str) -> bool {
     for folder in dir.ancestors() {
         let Some(common) = folder.parent() else { continue };
         if !common.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("common")) { continue; }
         let Some(steamapps) = common.parent() else { continue };
         if !steamapps.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("steamapps")) { continue; }
-        let Ok(acf) = fs::read_to_string(steamapps.join("appmanifest_409710.acf")) else { continue };
-        return extract_vdf_value(&acf, "appid").as_deref() == Some("409710")
+        let Ok(acf) = fs::read_to_string(steamapps.join(format!("appmanifest_{id}.acf"))) else { continue };
+        return extract_vdf_value(&acf, "appid").as_deref() == Some(id)
             && extract_vdf_value(&acf, "installdir").is_some_and(|install| folder.file_name()
                 .and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(&install)));
     }
@@ -1224,18 +1224,12 @@ pub fn build_profile_from_exe(
             || has_file_recursive(&exe_dir, "nvngx_dlss.dll", 1)
     };
 
-    let api = crate::dlss5::infer_api_from_pe_and_dir(&pe, &exe_dir, &exe_name, steam_app_id.as_deref()).unwrap_or_else(|| "Unknown".into());
+    let api = disk_inspection.detected_api.clone();
 
     let (is_multiplayer, anti_cheat_name) =
         detect_multiplayer_and_anticheat(&inspect_root, steam_app_id.as_deref());
 
-    let default_stack = match (api.as_str(), has_native_dlss) {
-        ("DX12", true) if pe.architecture == "x64" => "renodx",
-        ("DX12", _) => "dlss5_dx11_bridge",
-        ("DX11", _) => "optiscaler_dx12_bridge",
-        ("OpenGL" | "Vulkan" | "Unknown", _) => "dlss5_dx11_bridge",
-        _ => "dxvk_dlss5_feeder",
-    };
+    let default_stack = disk_inspection.automatic_stack.as_deref().unwrap_or("dlss5_dx11_bridge");
 
     let is_active_dlss5 = disk_inspection.installed && !is_multiplayer;
 
@@ -1274,6 +1268,9 @@ pub fn build_profile_from_exe(
             restored_to_original_at: None,
             install_status: Some(disk_inspection.install_status),
             detected_stack_label: disk_inspection.detected_stack_label,
+            automatic_stack: disk_inspection.automatic_stack,
+            automatic_description: disk_inspection.automatic_description,
+            direct_native: disk_inspection.direct_native,
         },
     })
 }

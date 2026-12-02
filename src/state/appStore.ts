@@ -209,6 +209,9 @@ export type AppAction =
       restoredToOriginalAt?: string;
       exeArchitecture?: ExeArchitecture;
       installStatus?: Dlss5InstallStatus;
+      automaticStack?: Dlss5StackId;
+      automaticDescription?: string;
+      directNative?: boolean;
       detectedStackLabel?: string;
       missingFiles?: string[];
       inGameHotkeys?: string[];
@@ -510,6 +513,10 @@ export function sanitizeGameProfile(raw: unknown): GameProfile | null {
         ? rawDlss5.restoredToOriginalAt
         : undefined,
     installStatus,
+    directNative: rawDlss5.directNative === true,
+    automaticDescription: typeof rawDlss5.automaticDescription === 'string' ? rawDlss5.automaticDescription : undefined,
+    automaticStack: typeof rawDlss5.automaticStack === 'string' && Object.prototype.hasOwnProperty.call(DLSS5_MOD_STACKS, rawDlss5.automaticStack)
+      ? rawDlss5.automaticStack as Dlss5StackId : undefined,
     detectedStackLabel:
       typeof rawDlss5.detectedStackLabel === 'string'
         ? rawDlss5.detectedStackLabel
@@ -687,7 +694,7 @@ export function sanitizeHydratedState(
       (typeof parsed.onboardingCompleted === 'boolean'
         ? parsed.onboardingCompleted
         : defaults.onboardingCompleted),
-    theme: parsed.theme === 'aero' ? 'aero' : parsed.theme === 'light' ? 'light' : parsed.theme === 'dark' ? 'dark' : defaults.theme,
+    theme: parsed.theme === 'dark-aero' ? 'dark-aero' : parsed.theme === 'aero' ? 'aero' : parsed.theme === 'light' ? 'light' : parsed.theme === 'dark' ? 'dark' : defaults.theme,
     darkVariant:
       parsed.darkVariant === 'obsidian' ||
       parsed.darkVariant === 'slate' ||
@@ -1188,6 +1195,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         const nextInstalled = fresh.dlss5.installed;
         return {
           ...existing,
+          api: fresh.api,
+          hasNativeDlss: fresh.hasNativeDlss,
           exeArchitecture: fresh.exeArchitecture ?? existing.exeArchitecture,
           steamAppId: existing.steamAppId ?? fresh.steamAppId,
           dlss5: {
@@ -1197,6 +1206,9 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             installedFiles: fresh.dlss5.installedFiles,
             originalStateBackedUp: fresh.dlss5.originalStateBackedUp,
             installStatus: fresh.dlss5.installStatus,
+            automaticStack: fresh.dlss5.automaticStack,
+            automaticDescription: fresh.dlss5.automaticDescription,
+            directNative: fresh.dlss5.directNative,
             detectedStackLabel: fresh.dlss5.detectedStackLabel,
           },
         };
@@ -1241,6 +1253,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         const nextInstalled = action.game.dlss5.installed;
         const updated: GameProfile = {
           ...existing,
+          api: action.game.api,
+          hasNativeDlss: action.game.hasNativeDlss,
           exeArchitecture: action.game.exeArchitecture ?? existing.exeArchitecture,
           steamAppId: existing.steamAppId ?? action.game.steamAppId,
           dlss5: {
@@ -1250,6 +1264,9 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             installedFiles: action.game.dlss5.installedFiles,
             originalStateBackedUp: action.game.dlss5.originalStateBackedUp,
             installStatus: action.game.dlss5.installStatus,
+            automaticStack: action.game.dlss5.automaticStack,
+            automaticDescription: action.game.dlss5.automaticDescription,
+            directNative: action.game.dlss5.directNative,
             detectedStackLabel: action.game.dlss5.detectedStackLabel,
           },
         };
@@ -1351,6 +1368,9 @@ export function appReducer(state: AppState, action: AppAction): AppState {
                   installStatus:
                     action.installStatus ??
                     (action.installed ? 'verified' : 'not_installed'),
+                  automaticStack: action.automaticStack,
+          automaticDescription: action.automaticDescription,
+          directNative: action.directNative,
                   detectedStackLabel: action.detectedStackLabel,
                   missingFiles: action.missingFiles ?? [],
                   inGameHotkeys: action.inGameHotkeys ?? g.dlss5.inGameHotkeys,

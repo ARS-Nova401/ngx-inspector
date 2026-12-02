@@ -513,8 +513,10 @@ export default function App() {
   // Sync Light / Customizable Dark Mode, Windows Aero translucency, High-DPI root font size, and native Windows 11 DWM backdrops
   useEffect(() => {
     const root = document.documentElement;
+    root.classList.toggle('theme-dark-aero', state.theme === 'dark-aero');
     root.classList.toggle('theme-aero', state.theme === 'aero');
     root.classList.remove('dark', 'theme-obsidian', 'theme-slate', 'theme-graphite');
+    if (state.theme === 'dark-aero') root.classList.add('dark');
     if (state.theme === 'dark') {
       root.classList.add('dark', `theme-${state.darkVariant}`);
     }
@@ -536,7 +538,7 @@ export default function App() {
 
     if (isDesktop) {
       desktopApplyWindowAppearance(
-        state.theme === 'aero' ? 'light' : state.theme,
+        state.theme === 'dark-aero' ? 'dark' : state.theme === 'aero' ? 'light' : state.theme,
         state.aeroEffect,
         dpi.effectiveScalePercent,
       ).catch(() => {
@@ -645,6 +647,9 @@ export default function App() {
           type: 'SET_GAME_DLSS5_DISK_STATE',
           gameId: game.id,
           api: inspection.detectedApi,
+          automaticStack: inspection.automaticStack,
+          automaticDescription: inspection.automaticDescription,
+          directNative: inspection.directNative,
           installed: inspection.installed && (!game.isMultiplayer || game.dlss5.multiplayerOverrideUnlocked),
           installedFiles: inspection.presentFiles,
           originalStateBackedUp: inspection.originalStateBackedUp,
@@ -831,6 +836,9 @@ export default function App() {
             type: 'SET_GAME_DLSS5_DISK_STATE',
             gameId: game.id,
             api: insp?.detectedApi,
+            automaticStack: insp?.automaticStack,
+          automaticDescription: insp?.automaticDescription,
+          directNative: insp?.directNative,
             installed: true,
             installedFiles: insp?.presentFiles?.length ? insp.presentFiles : res.installedFiles,
             originalStateBackedUp:

@@ -281,3 +281,23 @@ html.theme-aero {
     background: Canvas; color: CanvasText; border-color: ButtonText; box-shadow: none;
   }
 }
+
+html.theme-dark-aero { color-scheme: dark; background: #101b28; }
+.theme-dark-aero .aero-mica-bg {
+  background: radial-gradient(ellipse at top left, #3d546b, transparent 62%), linear-gradient(125deg,#17283b,#101822 75%);
+}
+.theme-dark-aero :is(.aero-glass, header, aside, nav, [role="dialog"] > div, [role="tablist"]) {
+  background: linear-gradient(130deg,rgba(62,82,101,.72),rgba(18,30,46,.85));
+  color: #f2f7fc; border-color: #738a9e85;
+  box-shadow: inset 0 1px 0 #d7ecff36, 0 6px 20px #040a122e;
+  backdrop-filter: blur(24px) saturate(140%);
+}
+.theme-dark-aero :is(select,input:not([type="checkbox"]),button[aria-pressed], [role="tab"]) {
+  background-color: #223748; color: #ebf5fc; border-color: #758da0;
+}
+.theme-dark-aero :is(button[aria-pressed="true"],[role="tab"][aria-selected="true"]) { background: #345a74; }
+.theme-dark-aero :focus-visible { outline: 2px solid #96dcff; outline-offset: 2px; }
+.theme-dark-aero[data-aero="off"] :is(.aero-glass,header,aside,nav,[role="dialog"] > div,[role="tablist"]) { background: #233445; backdrop-filter:none; }
+@media (prefers-reduced-transparency: reduce) {
+  .theme-dark-aero :is(.aero-glass,header,aside,nav,[role="dialog"] > div,[role="tablist"]) {background:#233445; backdrop-filter:none;}
+}

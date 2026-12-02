@@ -141,15 +141,17 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
 }) => {
   const locked = game.isMultiplayer;
   const guidance = getApiStackGuidance(game.api, game.hasNativeDlss);
+  const [expert, setExpert] = React.useState(false);
+  const planned = game.dlss5.automaticStack;
   const activeStackSpec =
-    DLSS5_MOD_STACKS[game.dlss5.overrideStack] ?? DLSS5_MOD_STACKS.dlss5_feeder_lumenite;
+    DLSS5_MOD_STACKS[(expert ? game.dlss5.overrideStack : planned) ?? 'dlss5_dx11_bridge'] ?? DLSS5_MOD_STACKS.dlss5_feeder_lumenite;
   const supportsStack = (stack: typeof activeStackSpec) =>
     stack.supportedApis.includes(game.api) &&
     (!(stack.id === 'renodx' || stack.id === 'optiscaler_native') ||
       (game.hasNativeDlss && game.exeArchitecture === 'x64')) &&
     (game.api !== 'OpenGL' || game.exeArchitecture === 'x86');
-  const [expert, setExpert] = React.useState(false);
-  const canDeploy = isDesktop && !game.isMultiplayer && (!expert || supportsStack(activeStackSpec));
+
+  const canDeploy = isDesktop && !game.isMultiplayer && (expert ? supportsStack(activeStackSpec) : Boolean(planned));
   const installedFiles = Array.isArray(game.dlss5.installedFiles)
     ? game.dlss5.installedFiles
     : [];
@@ -159,13 +161,14 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
     gpuPresetOptionalEnabled,
   );
 
+  const directCyberpunk = !expert && planned === 'optiscaler_native' && game.dlss5.directNative;
   const requiredDeps = dependencies.filter((d) =>
-    activeStackSpec.requiredDependencies.includes(d.id),
+    (expert || planned) && !(directCyberpunk && d.id === 'reshade_addon') && activeStackSpec.requiredDependencies.includes(d.id),
   );
-  const missingDeps = getMissingStackDependencies(
-    game.dlss5.overrideStack,
+  const missingDeps = !expert && !planned ? [] : getMissingStackDependencies(
+    activeStackSpec.id,
     dependencies,
-  );
+  ).filter(dep => requiredDeps.some(item => item.id === dep.id));
 
   const srVersions = dlssCatalog.filter((v) => v.kind === 'dlss_sr');
   const fgVersions = dlssCatalog.filter((v) => v.kind === 'dlss_fg');
@@ -314,6 +317,10 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
               </button>
             )}
 
+            {!expert && <p className="text-sm" role="status">
+              {planned ? `Automatic: ${activeStackSpec.name}. ` : 'Automatic installation unavailable. '}
+              {game.dlss5.automaticDescription ?? 'Refresh the game directory status to check the available route.'}
+            </p>}
             <label className="flex items-center gap-2 text-xs">
               <input type="checkbox" checked={expert} onChange={e => setExpert(e.target.checked)} />
               Use expert stack and version selections
@@ -636,7 +643,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
             </button>
           </div>
 
-          <div className="space-y-3">
+          {expert && <div className="space-y-3">
             <div>
               <label
                 htmlFor="dlss-sr-version-select"
@@ -734,7 +741,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                 </button>
               </div>
             )}
-          </div>
+          </div>}
         </section>
 
         {/* Right Card: Tame the FPS Hit + Nexus Mods #222 Frame Gen */}

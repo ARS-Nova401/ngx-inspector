@@ -12,7 +12,7 @@ export type LibraryLayoutMode = 'grid' | 'list' | 'detailed';
 export type GridDensity = 'comfortable' | 'compact' | 'dense';
 export type WorkspaceWidth = 'contained' | 'wide' | 'full';
 export type ViewComplexity = 'basic' | 'advanced';
-export type ThemeMode = 'light' | 'dark' | 'aero';
+export type ThemeMode = 'light' | 'dark' | 'aero' | 'dark-aero';
 export type DarkThemeVariant = 'obsidian' | 'slate' | 'graphite';
 export type AeroEffectLevel = 'off' | 'subtle' | 'mica' | 'acrylic';
 export type DpiMode = 'auto' | 100 | 125 | 150 | 175 | 200;
@@ -139,6 +139,9 @@ export interface GameDlss5Settings {
   originalStateBackedUp: boolean;
   restoredToOriginalAt?: string;
   installStatus?: Dlss5InstallStatus;
+  automaticStack?: Dlss5StackId;
+  automaticDescription?: string;
+  directNative?: boolean;
   detectedStackLabel?: string;
   missingFiles?: string[];
   inGameHotkeys?: string[];

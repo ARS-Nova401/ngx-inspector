@@ -80,6 +80,9 @@ export interface Dlss5DiskInspection {
   detectedApi: GraphicsApi;
   proxyDllName: string;
   consumerDllName?: string;
+  automaticStack?: Dlss5StackId;
+  automaticDescription?: string;
+  directNative?: boolean;
   detectedStackLabel?: string;
   presentFiles: string[];
   missingFiles: string[];
@@ -205,6 +208,9 @@ interface RawScannedGame {
     originalStateBackedUp: boolean;
     restoredToOriginalAt?: string;
     installStatus?: string;
+    automaticStack?: Dlss5StackId;
+    automaticDescription?: string;
+    directNative?: boolean;
     detectedStackLabel?: string;
   };
 }
@@ -309,6 +315,9 @@ function normalizeScannedGame(raw: RawScannedGame): GameProfile {
       originalStateBackedUp: Boolean(raw.dlss5.originalStateBackedUp),
       restoredToOriginalAt: raw.dlss5.restoredToOriginalAt,
       installStatus: normalizeInstallStatus(raw.dlss5.installStatus),
+      automaticStack: raw.dlss5.automaticStack,
+      automaticDescription: raw.dlss5.automaticDescription,
+      directNative: raw.dlss5.directNative,
       detectedStackLabel: raw.dlss5.detectedStackLabel,
     },
     lastModified: raw.lastModified,
@@ -498,6 +507,9 @@ export async function desktopInspectGameDlss5(
     detectedApi: string;
     proxyDllName: string;
     consumerDllName?: string;
+    automaticStack?: Dlss5StackId;
+    automaticDescription?: string;
+    directNative?: boolean;
     detectedStackLabel?: string;
     presentFiles: string[];
     missingFiles: string[];

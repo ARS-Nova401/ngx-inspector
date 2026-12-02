@@ -1200,6 +1200,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </button>
                   <button type="button" aria-pressed={theme === 'aero'} onClick={() => onSetTheme('aero')}
                     className="min-h-[40px] rounded-lg border px-2 text-xs font-semibold">Windows Aero</button>
+                  <button type="button" aria-pressed={theme === 'dark-aero'} onClick={() => onSetTheme('dark-aero')}
+                    className="min-h-[40px] rounded-lg border px-2 text-xs font-semibold">Dark Aero Acrylic</button>
                 </div>
 
                 {theme === 'dark' && (

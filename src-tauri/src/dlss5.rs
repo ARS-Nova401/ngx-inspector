@@ -255,6 +255,26 @@ fn infer_arch_from_folder(dir: &Path) -> String {
     "x64".to_string()
 }
 
+// CD PROJEKT RED requires DX12. OptiScaler 0.8.93 documents bin/x64/dbghelp.dll.
+fn cyberpunk_steam_profile(
+    pe: &PeInspection,
+    game_dir: &Path,
+    exe: &str,
+    steam_id: Option<&str>,
+) -> bool {
+    exe.eq_ignore_ascii_case("Cyberpunk2077.exe")
+        && pe.is_valid_pe
+        && pe.architecture == "x64"
+        && steam_id.map_or(true, |id| id == "1091500")
+        && crate::scanner::matches_steam_install(game_dir, "1091500")
+        && game_dir.ends_with(Path::new("bin").join("x64"))
+        && game_dir.join("nvngx_dlss.dll").is_file()
+        && !pe
+            .imported_dlls
+            .iter()
+            .any(|d| matches!(d.as_str(), "vulkan-1.dll" | "opengl32.dll" | "d3d9.dll"))
+}
+
 pub fn infer_api_from_pe_and_dir(
     pe: &PeInspection,
     game_dir: &Path,
@@ -269,9 +289,12 @@ pub fn infer_api_from_pe_and_dir(
     {
         return Some("DXVK".into());
     }
+    if cyberpunk_steam_profile(pe, game_dir, exe, steam_id) {
+        return Some("DX12".into());
+    }
     if exe.eq_ignore_ascii_case("BioshockHD.exe")
         && (steam_id == Some("409710")
-            || (steam_id.is_none() && crate::scanner::is_bioshock_steam_install(game_dir)))
+            || (steam_id.is_none() && crate::scanner::matches_steam_install(game_dir, "409710")))
         && pe.architecture == "x86"
         && pe.profile_imports == [true; 3]
         && !pe.imported_dlls.iter().any(|d| {
@@ -307,6 +330,46 @@ pub fn infer_api_from_pe_and_dir(
     matches.next().is_none().then(|| api.to_owned())
 }
 
+fn automatic_stack(api: &str, pe: &PeInspection, dir: &Path, cyberpunk: bool) -> Option<String> {
+    if !pe.is_valid_pe {
+        return None;
+    }
+    if !matches!(api, "DX9_10" | "DX11" | "DX12") && !(api == "OpenGL" && pe.architecture == "x86")
+    {
+        return None;
+    }
+    if let Some(previous) = fs::read(dir.join(MANIFEST_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<StagedManifest>(&raw).ok())
+    {
+        return Some(previous.override_stack);
+    }
+    if api == "DX12" && pe.architecture == "x64" && dir.join("nvngx_dlss.dll").is_file() {
+        if cyberpunk && dir.join("dbghelp.dll").exists() {
+            return None;
+        }
+        return Some(
+            if cyberpunk {
+                "optiscaler_native"
+            } else {
+                "renodx"
+            }
+            .into(),
+        );
+    }
+    if pe.architecture == "x64" && pick_secondary_proxy_dll(pe, dir, &HashSet::new()).is_none() {
+        return None;
+    }
+    Some(
+        if api == "DX9_10" {
+            "dxvk_dlss5_feeder"
+        } else {
+            "dlss5_dx11_bridge"
+        }
+        .into(),
+    )
+}
+
 /// Inspects a game directory on disk to detect whether DLSS 5 Neural Rendering is:
 /// - `"verified"`: Complete ngx-inspector installation with matching PE architecture & neural runtimes
 /// - `"external_detected"`: Pre-existing external DLSS 5 installation (e.g. DLSS5-Feeder / RenoDX-DLSS5 / OptiScaler-NR)
@@ -330,7 +393,34 @@ pub fn inspect_game_dlss5_on_disk(
     let detected_api = infer_api_from_pe_and_dir(&pe, &game_dir, executable, steam_id)
         .unwrap_or_else(|| "Unknown".to_string());
 
-    let proxy_dll_name = if pe.imported_dlls.iter().any(|d| d == "opengl32.dll") {
+    let automatic_stack = automatic_stack(
+        &detected_api,
+        &pe,
+        &game_dir,
+        cyberpunk_steam_profile(&pe, &game_dir, executable, steam_id),
+    );
+    let direct_native = automatic_stack.as_deref() == Some("optiscaler_native")
+        && cyberpunk_steam_profile(&pe, &game_dir, executable, steam_id)
+        && !game_dir.join("dxgi.dll").exists();
+    let automatic_description = match (automatic_stack.as_deref(), detected_api.as_str()) {
+        (Some("optiscaler_native"), _) if direct_native =>
+            "Steam DX12 / native NGX via dbghelp.dll. A new installation can fall back to RenoDX if the pinned OptiScaler package is unavailable.",
+        (Some("renodx"), _) => "DX12 with a local NGX runtime. New installations may use native OptiScaler if RenoDX is unavailable and an imported proxy is free.",
+        (Some(_), "DX9_10") if pe.imported_dlls.iter().any(|d| d == "d3d9.dll") => "DX9 requires the matching dgVoodoo wrapper before Feeder can use D3D11.",
+        (Some(_), "DX9_10") => "DX10 uses ReShade DXGI and the Feeder relay.",
+        (Some(_), _) if pe.architecture == "x86" => "The x86 Feeder and its x64 helper come from the same release.",
+        (Some(_), _) => "Selected for this renderer and executable architecture.",
+        (None, "DXVK" | "Vulkan") => "ReShade needs a Vulkan layer. The pinned installer has no verified per-game ReShade registration and launch route.",
+        (None, "Unknown") => "The game executable has no unambiguous renderer signature or matching verified profile.",
+        (None, _) => "No verified route with an available loader for this renderer and architecture.",
+    }.to_string();
+    let direct_opti = detected_api == "DX12"
+        && cyberpunk_steam_profile(&pe, &game_dir, executable, steam_id)
+        && !game_dir.join("dxgi.dll").is_file()
+        && verify_pinned(&game_dir.join("dbghelp.dll"), OPTISCALER).is_ok();
+    let proxy_dll_name = if direct_opti {
+        "dbghelp.dll".to_owned()
+    } else if pe.imported_dlls.iter().any(|d| d == "opengl32.dll") {
         "opengl32.dll".to_string()
     } else {
         "dxgi.dll".to_string()
@@ -348,6 +438,9 @@ pub fn inspect_game_dlss5_on_disk(
             install_status: "not_installed".to_string(),
             installed: false,
             exe_architecture: pe.architecture,
+            automatic_stack,
+            automatic_description,
+            direct_native,
             detected_api,
             proxy_dll_name,
             consumer_dll_name: None,
@@ -366,7 +459,7 @@ pub fn inspect_game_dlss5_on_disk(
     let has_dxgi = game_dir.join("dxgi.dll").is_file();
     let has_opengl = game_dir.join("opengl32.dll").is_file();
     let has_d3d11 = game_dir.join("d3d11.dll").is_file();
-    let has_proxy = has_dxgi || has_opengl || has_d3d11;
+    let has_proxy = direct_opti || has_dxgi || has_opengl || has_d3d11;
 
     // Check proxy PE architecture match if both exe and dxgi.dll are real PE binaries
     let proxy_bitness_mismatch = if has_dxgi {
@@ -558,10 +651,14 @@ pub fn inspect_game_dlss5_on_disk(
                 secondary_consumer
                     .clone()
                     .or_else(|| Some("dxgi.dll".to_string())),
-                vec![
-                    "Insert — Open OptiScaler DLSS 5 Neural Rendering Menu".to_string(),
-                    "Home — Open ReShade Overlay".to_string(),
-                ],
+                if direct_opti {
+                    vec!["Insert — Open OptiScaler Neural Rendering Menu".into()]
+                } else {
+                    vec![
+                        "Insert — Open OptiScaler DLSS 5 Neural Rendering Menu".to_string(),
+                        "Home — Open ReShade Overlay".to_string(),
+                    ]
+                },
             )
         };
 
@@ -575,6 +672,9 @@ pub fn inspect_game_dlss5_on_disk(
             install_status: status.to_string(),
             installed: true,
             exe_architecture: pe.architecture,
+            automatic_stack,
+            automatic_description,
+            direct_native,
             detected_api,
             proxy_dll_name,
             consumer_dll_name: consumer_label,
@@ -653,6 +753,9 @@ pub fn inspect_game_dlss5_on_disk(
             install_status: "incomplete".to_string(),
             installed: false,
             exe_architecture: pe.architecture.clone(),
+            automatic_stack,
+            automatic_description,
+            direct_native,
             detected_api,
             proxy_dll_name,
             consumer_dll_name: secondary_consumer,
@@ -673,6 +776,9 @@ pub fn inspect_game_dlss5_on_disk(
         install_status: "not_installed".to_string(),
         installed: false,
         exe_architecture: pe.architecture,
+        automatic_stack,
+        automatic_description,
+        direct_native,
         detected_api,
         proxy_dll_name,
         consumer_dll_name: None,
@@ -779,26 +885,72 @@ where
         1,
         "Inspecting Game Executable & Folder",
         &format!(
-            "Detected {} executable ({}) -> proxy hook `{}`.",
-            pe.architecture, effective_api, primary_proxy
+            "Detected {} executable ({}). Checking compatible loaders.",
+            pe.architecture, effective_api
         ),
         "done",
     );
 
+    let cyberpunk = effective_api == "DX12"
+        && cyberpunk_steam_profile(&pe, &game_dir, &req.executable, req.steam_app_id.as_deref());
     let mut automatic;
     let req = if req.override_stack == "auto" {
         automatic = req.clone();
-        let previous = fs::read(game_dir.join(MANIFEST_FILE))
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<StagedManifest>(&raw).ok());
-        automatic.override_stack = previous.map(|m| m.override_stack).unwrap_or_else(|| {
-            match effective_api.as_str() {
-                "DX12" if !is_32bit && game_dir.join("nvngx_dlss.dll").is_file() => "renodx",
-                "DX9_10" => "dxvk_dlss5_feeder",
-                _ => "dlss5_dx11_bridge",
+        automatic.override_stack = automatic_stack(&effective_api, &pe, &game_dir, cyberpunk)
+            .ok_or("No compatible automatic stack with a free imported proxy was found.")?;
+        if cyberpunk
+            && automatic.override_stack == "optiscaler_native"
+            && !game_dir.join(MANIFEST_FILE).exists()
+        {
+            let mut pins = OPTI_SUPPORT.to_vec();
+            pins.push(("OptiScaler.dll", OPTISCALER));
+            if let Err(reason) = ensure_package(
+                paths,
+                "optiscaler",
+                "jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass",
+                &pins,
+                req.auto_download_missing,
+                || {
+                    emit(
+                        2,
+                        "Preparing native OptiScaler",
+                        "Checking the Cyberpunk dbghelp.dll route.",
+                        "running",
+                    )
+                },
+            ) {
+                emit(2, "Preparing native RenoDX fallback", &reason, "running");
+                automatic.override_stack = "renodx".into();
             }
-            .into()
-        });
+        } else if !cyberpunk
+            && automatic.override_stack == "renodx"
+            && !game_dir.join(MANIFEST_FILE).exists()
+            && pick_secondary_proxy_dll(&pe, &game_dir, &HashSet::new()).is_some()
+        {
+            if let Err(reason) = ensure_package(
+                paths,
+                "renodx",
+                "RankFTW/rhi-repo",
+                &[("renodx-dlss5.addon64", RENODX)],
+                req.auto_download_missing,
+                || {
+                    emit(
+                        2,
+                        "Preparing RenoDX",
+                        "Checking the preferred native route.",
+                        "running",
+                    )
+                },
+            ) {
+                emit(
+                    2,
+                    "Preparing native OptiScaler fallback",
+                    &reason,
+                    "running",
+                );
+                automatic.override_stack = "optiscaler_native".into();
+            }
+        }
         automatic.selected_dlss_sr_version = "310.9.1".into();
         automatic.selected_dlss_neural_version = "310.9.16".into();
         &automatic
@@ -890,7 +1042,17 @@ where
                 .to_lowercase()
         })
         .collect();
-    let secondary_proxy = if is_32bit || wants_renodx_only {
+    let direct_opti = cyberpunk
+        && req.override_stack == "optiscaler_native"
+        && !prior_staged_set.contains("dxgi.dll");
+    let secondary_proxy = if direct_opti {
+        if game_dir.join("dbghelp.dll").exists() && !prior_staged_set.contains("dbghelp.dll") {
+            return Err(
+                "Cyberpunk's dbghelp.dll is already occupied. Preserve the existing loader.".into(),
+            );
+        }
+        "dbghelp.dll".into()
+    } else if is_32bit || wants_renodx_only {
         String::new()
     } else {
         pick_secondary_proxy_dll(&pe, &game_dir, &prior_staged_set)
@@ -968,7 +1130,9 @@ where
             RESHADE_HEADER,
         ));
     }
-    package("reshade_addon", "crosire/reshade", &reshade)?;
+    if !direct_opti {
+        package("reshade_addon", "crosire/reshade", &reshade)?;
+    }
     if needs_feeder {
         let mut files = vec![(
             "reshade-shaders/Shaders/DLSS5_Feed.fx",
@@ -1078,10 +1242,12 @@ where
         "done",
     );
 
-    plan.text(
-        game_dir.join("ReShade.ini"),
-        build_reshade_ini(needs_feeder),
-    )?;
+    if !direct_opti {
+        plan.text(
+            game_dir.join("ReShade.ini"),
+            build_reshade_ini(needs_feeder),
+        )?;
+    }
     if needs_feeder {
         plan.text(
             game_dir.join("ReShadePreset.ini"),
@@ -1520,10 +1686,10 @@ fn build_optiscaler_nr_ini(req: &InstallDlss5Request) -> String {
         _ => "2.0",
     };
     format!(
-        "; Generated by ngx-inspector v{}\n; Game: {}\n\n[DlssNr]\nEnabled=true\nRenderScalePercent={}\n\n[DLSS]\nEnabled=true\nRenderPresetOverride=true\n\n[Upscalers]\nDx12Upscaler=dlss\nDx11Upscaler=dlss\nVulkanUpscaler=dlss\nOverrideMode={}\nQualityRatio={}\n\n[Log]\nLogToFile=true\nLogLevel=2\n\n[Spoofing]\nDxgi=false\nStreamlineSpoofing=false\n\n[Menu]\nOverlayMenu=true\nShortcutKey=45\n\n[DLSS5Neural]\nStack={}\nNeuralVersion={}\nNeuralModelScalePercent={}\nNexus222FrameGenMode={}\nNexus222Profile={}\n",
+        "; Generated by ngx-inspector v{}\n; Game: {}\n\n[DlssNr]\nEnabled=true\nWorkingScale={:.2}\n\n[DLSS]\nEnabled=true\nRenderPresetOverride=true\n\n[Upscalers]\nDx12Upscaler=dlss\nDx11Upscaler=dlss\nVulkanUpscaler=dlss\nOverrideMode={}\nQualityRatio={}\n\n[Log]\nLogToFile=true\nLogLevel=2\n\n[Spoofing]\nDxgi=false\nStreamlineSpoofing=false\n\n[Menu]\nOverlayMenu=true\nShortcutKey=45\n\n[DLSS5Neural]\nStack={}\nNeuralVersion={}\nNeuralModelScalePercent={}\nNexus222FrameGenMode={}\nNexus222Profile={}\n",
         env!("CARGO_PKG_VERSION"),
         req.game_title,
-        req.neural_model_scale,
+        f64::from(req.neural_model_scale.clamp(25, 200)) / 100.0,
         req.upscaler_mode,
         quality_ratio,
         req.override_stack,
@@ -1921,11 +2087,38 @@ mod tests {
     }
 
     #[test]
+    fn vulkan_and_dxvk_are_recognized_without_deployment() {
+        for (tag, import) in [("Vulkan", "vulkan-1.dll"), ("DXVK", "d3d11.dll")] {
+            let (tmp, paths, req) = game_fixture(tag, 0x8664, import, "auto");
+            let game = Path::new(&req.install_path);
+            if tag == "DXVK" {
+                fs::write(game.join("dxvk.conf"), b"").unwrap();
+                fs::write(game.join("d3d11.dll"), b"existing").unwrap();
+            }
+            let inspection = inspect_game_dlss5_on_disk(
+                &paths,
+                &req.game_id,
+                &req.install_path,
+                &req.executable,
+                None,
+            );
+            assert_eq!(inspection.detected_api, tag);
+            assert!(inspection.automatic_stack.is_none());
+            assert!(install_dlss5_to_game_dir(&paths, &req)
+                .unwrap_err()
+                .contains(tag));
+            assert!(!game.join(MANIFEST_FILE).exists());
+            fs::remove_dir_all(tmp).unwrap();
+        }
+    }
+
+    #[test]
     #[ignore = "Downloads pinned Windows release packages, or uses NGX_TEST_CACHE"]
     fn installer_release_packages_install_repair_and_restore() {
         let clean_cache = tempfile::tempdir().unwrap();
         for (tag, arch, api, stack) in [
             ("dx12-native", 0x8664, "d3d12.dll", "renodx"),
+            ("cyberpunk-steam", 0x8664, "dxgi.dll", "auto"),
             ("dx12-opti", 0x8664, "d3d12.dll", "optiscaler_native"),
             (
                 "bioshock-style-dx11",
@@ -1951,6 +2144,33 @@ mod tests {
                 req.auto_download_missing = true;
                 paths.deps_cache_dir = clean_cache.path().join("deps");
                 paths.dlss_cache_dir = clean_cache.path().join("dlss");
+            }
+            if tag == "cyberpunk-steam" {
+                let steamapps = tmp.join("SteamLibrary/steamapps");
+                let bin = steamapps.join("common/Cyberpunk 2077/bin/x64");
+                fs::create_dir_all(&bin).unwrap();
+                let exe = bin.join("Cyberpunk2077.exe");
+                fs::rename(Path::new(&req.install_path).join("game.exe"), &exe).unwrap();
+                req.install_path = bin.to_str().unwrap().into();
+                req.executable = "Cyberpunk2077.exe".into();
+                req.steam_app_id = Some("1091500".into());
+                let pe = inspect_pe_executable(&exe);
+                fs::write(bin.join("nvngx_dlss.dll"), b"original").unwrap();
+                assert!(
+                    infer_api_from_pe_and_dir(&pe, &bin, &req.executable, Some("1091500"))
+                        .is_none()
+                );
+                fs::write(
+                    steamapps.join("appmanifest_1091500.acf"),
+                    r#""appid" "1091500"
+"installdir" "Cyberpunk 2077""#,
+                )
+                .unwrap();
+                assert!(infer_api_from_pe_and_dir(&pe, &bin, &req.executable, Some("1")).is_none());
+                assert_eq!(
+                    infer_api_from_pe_and_dir(&pe, &bin, &req.executable, None).as_deref(),
+                    Some("DX12")
+                );
             }
             let game_path = PathBuf::from(&req.install_path);
             let game = game_path.as_path();
@@ -1994,6 +2214,19 @@ mod tests {
             }
             let installed = install_dlss5_to_game_dir(&paths, &req).unwrap();
             assert!(installed.success);
+            if tag == "cyberpunk-steam" {
+                assert_eq!(
+                    installed
+                        .inspection
+                        .as_ref()
+                        .unwrap()
+                        .automatic_stack
+                        .as_deref(),
+                    Some("optiscaler_native")
+                );
+                assert!(game.join("dbghelp.dll").is_file());
+                assert!(!game.join("dxgi.dll").exists());
+            }
             if tag == "bioshock-style-dx11" {
                 let inspection = installed.inspection.as_ref().unwrap();
                 assert_eq!(inspection.detected_api, "DX11");
@@ -2006,6 +2239,9 @@ mod tests {
                 assert!(!game.join("dgVoodoo.conf").exists());
             }
             if arch == 0x014c {
+                assert!(fs::read_to_string(game.join("host64/OptiScaler.ini"))
+                    .unwrap()
+                    .contains("WorkingScale=0.85"));
                 assert!(game.join("host64/dlss5-feed-host64.exe").is_file());
                 assert!(fs::read_to_string(game.join("ReShadePreset.ini"))
                     .unwrap()
@@ -2019,7 +2255,9 @@ mod tests {
             if api == "d3d9.dll" {
                 assert!(game.join("d3d9.dll").is_file());
             }
-            let hook = if api == "opengl32.dll" {
+            let hook = if tag == "cyberpunk-steam" {
+                "dbghelp.dll"
+            } else if api == "opengl32.dll" {
                 "opengl32.dll"
             } else {
                 "dxgi.dll"
@@ -2041,6 +2279,23 @@ mod tests {
                 assert!(!game.join("host64/winmm.dll").exists());
             } else {
                 assert!(!game.join("host64").exists());
+            }
+            if tag == "cyberpunk-steam" && paths.deps_cache_dir.starts_with(clean_cache.path()) {
+                // Only mutate the test-owned cache. Prime the fallback as an online user would.
+                prepare_cache(&paths, |_| {}).unwrap();
+                fs::remove_file(paths.deps_cache_dir.join("optiscaler/OptiScaler.dll")).unwrap();
+                req.auto_download_missing = false;
+                let fallback = install_dlss5_to_game_dir(&paths, &req).unwrap();
+                assert_eq!(
+                    fallback.inspection.unwrap().automatic_stack.as_deref(),
+                    Some("renodx")
+                );
+                assert!(game.join("renodx-dlss5.addon64").exists());
+                uninstall_dlss5_from_game_dir(&paths, &req.game_id, &req.install_path).unwrap();
+                fs::remove_file(paths.deps_cache_dir.join("renodx/renodx-dlss5.addon64")).unwrap();
+                assert!(install_dlss5_to_game_dir(&paths, &req).is_err());
+                assert_eq!(fs::read(game.join("nvngx_dlss.dll")).unwrap(), b"original");
+                assert!(!game.join("dxgi.dll").exists());
             }
             if api == "d3d9.dll" && paths.deps_cache_dir.starts_with(clean_cache.path()) {
                 req.auto_download_missing = false;

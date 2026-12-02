@@ -53,6 +53,11 @@ pub struct GameDlss5Payload {
     pub install_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_stack_label: Option<String>,
+    pub automatic_stack: Option<String>,
+    #[serde(default)]
+    pub automatic_description: String,
+    #[serde(default)]
+    pub direct_native: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +168,11 @@ pub struct Dlss5DiskInspection {
     pub consumer_dll_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_stack_label: Option<String>,
+    pub automatic_stack: Option<String>,
+    #[serde(default)]
+    pub automatic_description: String,
+    #[serde(default)]
+    pub direct_native: bool,
     pub present_files: Vec<String>,
     pub missing_files: Vec<String>,
     pub original_state_backed_up: bool,
