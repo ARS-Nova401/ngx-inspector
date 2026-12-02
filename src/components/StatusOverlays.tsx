@@ -1,6 +1,5 @@
 import React from 'react';
 import { Activity, Layers, Settings2, ShieldCheck, X } from 'lucide-react';
-import { Line, LineChart, ResponsiveContainer } from 'recharts';
 import type { GameProfile, GpuTelemetrySample, RtxGpuSpec } from '../types/domain';
 import { DLSS5_MOD_STACKS } from '../utils/dlss5Engine';
 
@@ -17,6 +16,22 @@ interface StatusOverlaysProps {
   onOpenMonitor: () => void;
   onHideDlssOverlay: () => void;
   onHidePerfOverlay: () => void;
+}
+
+function buildSparklinePoints(samples: GpuTelemetrySample[]): string {
+  if (samples.length === 0) return '0,16 120,16';
+  if (samples.length === 1) return '0,16 120,16';
+  const values = samples.map((s) => s.coreClockMhz);
+  const minVal = Math.min(...values);
+  const maxVal = Math.max(...values);
+  const span = Math.max(maxVal - minVal, 40);
+  return values
+    .map((val, idx) => {
+      const x = (idx / (values.length - 1)) * 120;
+      const y = 28 - ((val - minVal) / span) * 24;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
 }
 
 export const StatusOverlays: React.FC<StatusOverlaysProps> = ({
@@ -39,6 +54,7 @@ export const StatusOverlays: React.FC<StatusOverlaysProps> = ({
   const activeDlssGames = games.filter((g) => g.dlss5.enabled && g.dlss5.installed);
   const latestSample = telemetrySamples[telemetrySamples.length - 1];
   const totalVram = effectiveVramGb && effectiveVramGb > 0 ? effectiveVramGb : activeGpu.vramGb;
+  const sparklinePoints = buildSparklinePoints(telemetrySamples.slice(-12));
 
   const isTargetOverrideActive = selectedGame
     ? selectedGame.dlss5.enabled && selectedGame.dlss5.installed
@@ -103,18 +119,21 @@ export const StatusOverlays: React.FC<StatusOverlaysProps> = ({
           </div>
 
           <div className="h-8 w-full min-w-0">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-              <LineChart data={telemetrySamples.slice(-12)}>
-                <Line
-                  type="monotone"
-                  dataKey="coreClockMhz"
-                  stroke="#65a30d"
-                  strokeWidth={1.75}
-                  dot={false}
-                  isAnimationActive={false}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+            <svg
+              viewBox="0 0 120 32"
+              preserveAspectRatio="none"
+              className="w-full h-full overflow-visible"
+              aria-hidden="true"
+            >
+              <polyline
+                fill="none"
+                stroke="#65a30d"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                points={sparklinePoints}
+              />
+            </svg>
           </div>
         </div>
       )}

@@ -614,4 +614,36 @@ test('HYDRATE_PERSISTED_STATE sanitizes legacy installed ngx_state.json schemas,
   assert.equal(state.detectedGpuVramGb, 8);
 });
 
+test('Browser preview runtime error hygiene guards cross-origin subresources and ResizeObserver loops without masking real script errors', () => {
+  const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.ok(
+    indexHtml.includes('crossorigin="anonymous"'),
+    'Cross-origin stylesheet link in index.html must include crossorigin="anonymous"',
+  );
+  assert.ok(
+    indexHtml.includes('ResizeObserver loop') && indexHtml.includes("msg === 'Script error.'"),
+    'index.html must include early capture-phase guard for benign subresource/ResizeObserver/opaque cross-frame Script error events',
+  );
+
+  const statusOverlays = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/StatusOverlays.tsx'),
+    'utf8',
+  );
+  assert.equal(
+    statusOverlays.includes('ResponsiveContainer'),
+    false,
+    'Mini floating HUD should use lightweight SVG polyline rather than ResponsiveContainer ResizeObserver',
+  );
+
+  const gpuMonitor = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/GpuMonitorView.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    gpuMonitor.includes('debounce={100}'),
+    'GpuMonitorView ResponsiveContainer charts must debounce ResizeObserver notifications',
+  );
+});
+
+
 

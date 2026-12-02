@@ -178,7 +178,11 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
   );
 
   const guidance = getApiStackGuidance(game.api, game.hasNativeDlss);
-  const activeStackSpec = DLSS5_MOD_STACKS[game.dlss5.overrideStack];
+  const activeStackSpec =
+    DLSS5_MOD_STACKS[game.dlss5.overrideStack] ?? DLSS5_MOD_STACKS.dlss5_feeder_lumenite;
+  const installedFiles = Array.isArray(game.dlss5.installedFiles)
+    ? game.dlss5.installedFiles
+    : [];
   const gpuAssessment = evaluateGpuForDlss5(
     activeGpu,
     game.dlss5,
@@ -627,14 +631,14 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
           <div className="space-y-1.5">
             <div className="font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
               {game.dlss5.installed
-                ? `Verified Files in ${game.executable} Folder (${game.dlss5.installedFiles.length})`
+                ? `Verified Files in ${game.executable} Folder (${installedFiles.length})`
                 : isIncompleteInstall
-                  ? `Partial Files Found (${game.dlss5.installedFiles.length})`
+                  ? `Partial Files Found (${installedFiles.length})`
                   : 'Game Directory Status'}
             </div>
-            {game.dlss5.installedFiles.length > 0 ? (
+            {installedFiles.length > 0 ? (
               <div className="font-mono text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                {game.dlss5.installedFiles.join(' · ')}
+                {installedFiles.join(' · ')}
               </div>
             ) : (
               <div className="text-slate-500 dark:text-slate-400">

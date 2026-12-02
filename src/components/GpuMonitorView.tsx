@@ -269,7 +269,7 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
         </div>
 
         <div className="h-72 w-full min-w-0 rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 p-3">
-          <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+          <ResponsiveContainer width="100%" height="100%" minWidth={0} debounce={100}>
             {focusMetric === 'combined' ? (
               <ComposedChart data={samples} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.22)" />
@@ -448,7 +448,7 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
                 Temperature Trend ({latest.tempC} °C)
               </div>
               <div className="h-36 w-full min-w-0 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2">
-                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} debounce={100}>
                   <AreaChart data={samples}>
                     <XAxis dataKey="timestampLabel" hide />
                     <YAxis domain={[20, 95]} hide />
@@ -470,7 +470,7 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
                 VRAM Allocation Trend ({latest.vramUsedGb} / {totalVramGb} GB)
               </div>
               <div className="h-36 w-full min-w-0 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2">
-                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} debounce={100}>
                   <AreaChart data={samples}>
                     <XAxis dataKey="timestampLabel" hide />
                     <YAxis domain={[0, vramAxisMax]} hide />

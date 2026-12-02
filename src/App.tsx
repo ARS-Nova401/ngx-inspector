@@ -172,8 +172,15 @@ export default function App() {
   const [busyDepId, setBusyDepId] = useState<string | null>(null);
 
   const weeklyCheckRanRef = useRef(false);
+  const weeklyAbortRef = useRef<AbortController | null>(null);
   const diskHydratedRef = useRef(!isDesktop);
   const hardwareSyncedRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      weeklyAbortRef.current?.abort();
+    };
+  }, []);
 
   // Listen to live 6-step DLSS 5 installation progress events from the Rust Tauri backend
   useEffect(() => {
@@ -275,11 +282,23 @@ export default function App() {
   useEffect(() => {
     const syncDisplay = () => setDisplayEnv(readDisplayEnvironment());
     window.addEventListener('resize', syncDisplay);
-    const mql = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-    mql.addEventListener?.('change', syncDisplay);
+    let mql: MediaQueryList | null = null;
+    try {
+      const dpr = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+        ? window.devicePixelRatio
+        : 1;
+      mql = window.matchMedia?.(`(resolution: ${dpr}dppx)`) ?? null;
+      mql?.addEventListener?.('change', syncDisplay);
+    } catch {
+      mql = null;
+    }
     return () => {
       window.removeEventListener('resize', syncDisplay);
-      mql.removeEventListener?.('change', syncDisplay);
+      try {
+        mql?.removeEventListener?.('change', syncDisplay);
+      } catch {
+        // Ignore legacy MediaQueryList cleanup quirks
+      }
     };
   }, [displayEnv.devicePixelRatio]);
 
@@ -328,6 +347,7 @@ export default function App() {
     }
 
     const controller = new AbortController();
+    weeklyAbortRef.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), 3500);
 
     fetch('https://api.github.com/repos/NVIDIA/DLSS/releases?per_page=4', {
@@ -354,12 +374,10 @@ export default function App() {
       })
       .finally(() => {
         window.clearTimeout(timeout);
+        if (weeklyAbortRef.current === controller) {
+          weeklyAbortRef.current = null;
+        }
       });
-
-    return () => {
-      controller.abort();
-      window.clearTimeout(timeout);
-    };
   }, [isDesktop, state.weeklyDlssAutoUpdate, state.lastDlssCheckEpochMs]);
 
   const dpi = useMemo(

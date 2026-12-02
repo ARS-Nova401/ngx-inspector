@@ -12,7 +12,30 @@
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" crossorigin="anonymous" />
+    <script>
+      window.addEventListener(
+        'error',
+        function (e) {
+          if (!(e instanceof ErrorEvent)) {
+            var tag = e.target && e.target.tagName;
+            if (tag === 'IMG' || tag === 'LINK') {
+              e.stopImmediatePropagation();
+            }
+            return;
+          }
+          var msg = e.message || '';
+          if (
+            msg.indexOf('ResizeObserver loop') !== -1 ||
+            (msg === 'Script error.' && !e.filename && !e.lineno && !e.error)
+          ) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+          }
+        },
+        true
+      );
+    </script>
   </head>
   <body class="antialiased selection:bg-emerald-500/30">
     <div id="root"></div>
