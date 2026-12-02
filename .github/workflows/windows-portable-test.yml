@@ -1,0 +1,93 @@
+name: Windows portable test build
+
+on:
+  push:
+    branches:
+      - codex/dlss5-installer-compatibility
+    paths:
+      - .github/workflows/windows-portable-test.yml
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build and test frontend
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath 'package-lock.json') {
+            npm.cmd ci --legacy-peer-deps --no-audit --no-fund
+          } else {
+            npm.cmd install --legacy-peer-deps --no-audit --no-fund
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $react = node -p "require('react/package.json').version"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($react -notmatch '^19\.\d+\.\d+$') { throw "Unexpected React version: $react" }
+          npm.cmd install --no-save --legacy-peer-deps --no-audit --no-fund "react-is@$react"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx.cmd --no-install tsx --test src/state/appStore.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Exclude generated UI assets not needed in the portable build
+        shell: pwsh
+        run: |
+          $dist = (Resolve-Path -LiteralPath 'dist').ProviderPath
+          foreach ($relative in @('releases', 'assets\aistudio')) {
+            $item = Get-Item -LiteralPath (Join-Path $dist $relative) -ErrorAction SilentlyContinue
+            if ($item) {
+              $path = (Resolve-Path -LiteralPath $item.FullName).ProviderPath
+              if (-not $path.StartsWith($dist + '\', [StringComparison]::OrdinalIgnoreCase) -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Unexpected generated asset path: $path"
+              }
+              Remove-Item -LiteralPath $path -Recurse -Force
+            }
+          }
+          if (-not (Test-Path -LiteralPath 'dist/index.html')) { throw 'Frontend output missing' }
+
+      - name: Build Windows x64 executable
+        working-directory: src-tauri
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify executable and create checksum
+        shell: pwsh
+        run: |
+          $source = (Resolve-Path -LiteralPath 'src-tauri/target/x86_64-pc-windows-msvc/release/ngx-inspector.exe').ProviderPath
+          $bin = [IO.File]::ReadAllBytes($source)
+          if ($bin.Length -lt 64 -or [BitConverter]::ToUInt16($bin,0) -ne 0x5A4D) { throw 'Not a Windows executable' }
+          $pe = [BitConverter]::ToInt32($bin,60)
+          if ($pe -lt 0 -or $pe -gt ($bin.Length - 6) -or [BitConverter]::ToUInt32($bin,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bin,($pe+4)) -ne 0x8664) { throw 'Not a Windows x64 executable' }
+          if (-not ([Text.Encoding]::Latin1.GetString($bin)).Contains('/assets/index-')) { throw 'Embedded UI assets missing' }
+          New-Item -ItemType Directory -Force -Path test-artifact | Out-Null
+          $out = 'test-artifact/ngx-inspector-dlss5-test-win64-portable.exe'
+          Copy-Item -LiteralPath $source -Destination $out
+          $hash = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $out)" | Set-Content -Encoding ascii 'test-artifact/SHA256SUMS.txt'
+          Get-Content -LiteralPath 'test-artifact/SHA256SUMS.txt'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ngx-inspector-dlss5-test-win64-portable
+          path: test-artifact/
+          if-no-files-found: error
+          retention-days: 14
