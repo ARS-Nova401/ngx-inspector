@@ -119,6 +119,58 @@ export interface CachedDiskInventory {
   hasNvidiaInspector: boolean;
 }
 
+export interface DisplayMetrics {
+  physicalWidth: number;
+  physicalHeight: number;
+  logicalWidth: number;
+  logicalHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  scaleFactor: number;
+  monitorName?: string;
+}
+
+export interface ScanBatchProgressEvent {
+  driveKey: string;
+  scannedPath: string;
+  game: GameProfile | null;
+  totalFoundSoFar: number;
+  activeDrives: string[];
+  completedTasks: number;
+  totalTasks: number;
+}
+
+export interface AppReleaseUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseName: string;
+  publishedAt: string;
+  releaseUrl: string;
+  downloadUrl: string;
+  assetName: string;
+  assetSizeMb: string;
+  notes: string;
+  isPortable: boolean;
+}
+
+export interface AppUpdateActionResult {
+  success: boolean;
+  downloadedPath: string;
+  launchedInstaller: boolean;
+  message: string;
+}
+
+interface RawScanBatchProgressEvent {
+  driveKey: string;
+  scannedPath: string;
+  game?: RawScannedGame | null;
+  totalFoundSoFar: number;
+  activeDrives: string[];
+  completedTasks: number;
+  totalTasks: number;
+}
+
 interface RawScannedGame {
   id: string;
   title: string;
@@ -502,5 +554,228 @@ export async function desktopApplyWindowAppearance(
     theme,
     aeroEffect,
     dpiScalePercent,
+  });
+}
+
+export async function desktopGetDisplayMetrics(): Promise<DisplayMetrics | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<DisplayMetrics>('get_display_metrics');
+}
+
+export async function desktopListenDisplayMetrics(
+  handler: (metrics: DisplayMetrics) => void,
+): Promise<UnlistenFn | null> {
+  if (!isDesktopRuntime()) return null;
+  return listen<DisplayMetrics>('display-metrics-changed', (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function desktopListenGameScanBatch(
+  handler: (evt: ScanBatchProgressEvent) => void,
+): Promise<UnlistenFn | null> {
+  if (!isDesktopRuntime()) return null;
+  return listen<RawScanBatchProgressEvent>('game-scan-batch', (event) => {
+    const p = event.payload;
+    handler({
+      driveKey: p.driveKey,
+      scannedPath: p.scannedPath,
+      game: p.game ? normalizeScannedGame(p.game) : null,
+      totalFoundSoFar: p.totalFoundSoFar,
+      activeDrives: Array.isArray(p.activeDrives) ? p.activeDrives : [],
+      completedTasks: p.completedTasks ?? 0,
+      totalTasks: p.totalTasks ?? 0,
+    });
+  });
+}
+
+export function compareSemverVersions(a: string, b: string): number {
+  const clean = (v: string) =>
+    v
+      .trim()
+      .replace(/^[vV]/, '')
+      .split('-')[0]
+      .split('.')
+      .map((part) => {
+        const n = Number.parseInt(part, 10);
+        return Number.isFinite(n) ? n : 0;
+      });
+  const pa = clean(a);
+  const pb = clean(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+/**
+ * Pure parser for `https://api.github.com/repos/ARS-Nova401/ngx-inspector/releases`
+ * targeting the `main` release branch and selecting Setup vs Portable `.exe` assets.
+ */
+export function parseGithubAppReleaseUpdate(
+  releasesJson: unknown,
+  currentVersion: string,
+  isPortable: boolean,
+): AppReleaseUpdateInfo {
+  const cleanCurrent = currentVersion.trim().replace(/^[vV]/, '');
+  const fallbackUrl = 'https://github.com/ARS-Nova401/ngx-inspector/releases';
+
+  if (!Array.isArray(releasesJson)) {
+    return {
+      currentVersion: cleanCurrent,
+      latestVersion: cleanCurrent,
+      updateAvailable: false,
+      releaseName: `ngx-inspector v${cleanCurrent}`,
+      publishedAt: '',
+      releaseUrl: fallbackUrl,
+      downloadUrl: '',
+      assetName: '',
+      assetSizeMb: '0.0',
+      notes: 'No release feed returned from GitHub.',
+      isPortable,
+    };
+  }
+
+  let bestRel: Record<string, unknown> | null = null;
+  let bestVersion = '0.0.0';
+
+  for (const rawItem of releasesJson) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const rel = rawItem as Record<string, unknown>;
+    if (rel.draft === true || rel.prerelease === true) continue;
+
+    const commitish =
+      typeof rel.target_commitish === 'string' ? rel.target_commitish.trim().toLowerCase() : '';
+    // Keep official main-branch releases (or tag commits whose target_commitish is a 40-char SHA from main)
+    if (
+      commitish &&
+      commitish !== 'main' &&
+      commitish !== 'master' &&
+      !/^[0-9a-f]{7,40}$/.test(commitish)
+    ) {
+      continue;
+    }
+
+    const rawTag = typeof rel.tag_name === 'string' ? rel.tag_name.trim() : '';
+    const candidateVer = rawTag.replace(/^[vV]/, '');
+    if (!candidateVer || !/^\d+\.\d+/.test(candidateVer)) continue;
+
+    if (!bestRel || compareSemverVersions(candidateVer, bestVersion) > 0) {
+      bestRel = rel;
+      bestVersion = candidateVer;
+    }
+  }
+
+  if (!bestRel) {
+    return {
+      currentVersion: cleanCurrent,
+      latestVersion: cleanCurrent,
+      updateAvailable: false,
+      releaseName: `ngx-inspector v${cleanCurrent}`,
+      publishedAt: '',
+      releaseUrl: fallbackUrl,
+      downloadUrl: '',
+      assetName: '',
+      assetSizeMb: '0.0',
+      notes: 'You are running the latest main release.',
+      isPortable,
+    };
+  }
+
+  const assets = Array.isArray(bestRel.assets) ? bestRel.assets : [];
+  let chosenAsset: Record<string, unknown> | null = null;
+
+  for (const a of assets) {
+    if (!a || typeof a !== 'object') continue;
+    const asset = a as Record<string, unknown>;
+    const name = typeof asset.name === 'string' ? asset.name : '';
+    const lower = name.toLowerCase();
+    if (!lower.endsWith('.exe')) continue;
+    if (isPortable && lower.includes('portable')) {
+      chosenAsset = asset;
+      break;
+    }
+    if (!isPortable && (lower.includes('setup') || lower.includes('installer'))) {
+      chosenAsset = asset;
+      break;
+    }
+  }
+
+  if (!chosenAsset) {
+    chosenAsset =
+      (assets.find(
+        (a) =>
+          a &&
+          typeof a === 'object' &&
+          typeof (a as { name?: unknown }).name === 'string' &&
+          String((a as { name: string }).name)
+            .toLowerCase()
+            .endsWith('.exe'),
+      ) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  const assetName = chosenAsset && typeof chosenAsset.name === 'string' ? chosenAsset.name : '';
+  const downloadUrl =
+    chosenAsset && typeof chosenAsset.browser_download_url === 'string'
+      ? chosenAsset.browser_download_url
+      : '';
+  const sizeBytes =
+    chosenAsset && typeof chosenAsset.size === 'number' && Number.isFinite(chosenAsset.size)
+      ? chosenAsset.size
+      : 0;
+  const assetSizeMb = sizeBytes > 0 ? (sizeBytes / (1024 * 1024)).toFixed(1) : '0.0';
+  const publishedRaw = typeof bestRel.published_at === 'string' ? bestRel.published_at : '';
+  const publishedAt = publishedRaw ? publishedRaw.slice(0, 10) : '';
+  const releaseUrl =
+    typeof bestRel.html_url === 'string' && bestRel.html_url ? bestRel.html_url : fallbackUrl;
+  const releaseName =
+    typeof bestRel.name === 'string' && bestRel.name.trim()
+      ? bestRel.name.trim()
+      : `ngx-inspector v${bestVersion}`;
+  const rawBody = typeof bestRel.body === 'string' ? bestRel.body.trim() : '';
+  const firstSummaryLine =
+    rawBody
+      .split(/\r?\n/)
+      .map((l) =>
+        l
+          .replace(/^#+\s*/, '')
+          .replace(/^[-*]\s+/, '')
+          .replace(/\*\*|__|`/g, '')
+          .trim(),
+      )
+      .find((l) => l.length > 0) ?? `Official main branch release v${bestVersion}.`;
+
+  return {
+    currentVersion: cleanCurrent,
+    latestVersion: bestVersion,
+    updateAvailable: compareSemverVersions(bestVersion, cleanCurrent) > 0,
+    releaseName,
+    publishedAt,
+    releaseUrl,
+    downloadUrl,
+    assetName,
+    assetSizeMb,
+    notes: firstSummaryLine.slice(0, 220),
+    isPortable,
+  };
+}
+
+export async function desktopCheckAppUpdate(): Promise<AppReleaseUpdateInfo | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<AppReleaseUpdateInfo>('check_app_update');
+}
+
+export async function desktopDownloadAndApplyAppUpdate(
+  downloadUrl: string,
+  assetName: string,
+): Promise<AppUpdateActionResult | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<AppUpdateActionResult>('download_and_apply_app_update', {
+    downloadUrl,
+    assetName,
   });
 }

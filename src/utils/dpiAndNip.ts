@@ -10,7 +10,11 @@ export interface DisplayEnvironment {
   screenWidth: number;
   screenHeight: number;
   viewportWidth: number;
+  viewportHeight?: number;
   devicePixelRatio: number;
+  physicalWidth?: number;
+  physicalHeight?: number;
+  monitorName?: string;
 }
 
 export interface ComputedDpiLayout {
@@ -18,6 +22,11 @@ export interface ComputedDpiLayout {
   autoDetectedScale: 100 | 125 | 150 | 175 | 200;
   effectiveScalePercent: 100 | 125 | 150 | 175 | 200;
   pixelsPerPoint: number;
+  physicalWidth: number;
+  physicalHeight: number;
+  logicalWidth: number;
+  logicalHeight: number;
+  resolutionTierLabel: string;
   rootFontSizePx: number;
   sidebarWidthPx: number;
   controlHeightPx: number;
@@ -37,61 +46,91 @@ export function getWorkspaceWidthClass(width: WorkspaceWidth): string {
   }
 }
 
+function classifyResolutionTier(physW: number, physH: number): string {
+  if (physW >= 5120 || physH >= 2880) return '5K+ Ultra HD';
+  if (physW >= 3800 || physH >= 2100) return '4K UHD';
+  if (physW >= 3400 && physH >= 1400) return 'Ultrawide QHD';
+  if (physW >= 2500 || physH >= 1400) return '1440p QHD';
+  if (physW >= 1900 || physH >= 1050) return '1080p FHD';
+  return 'HD Display';
+}
+
 /**
- * Automatically determines Windows / monitor High-DPI scaling from screen resolution
- * and OS `devicePixelRatio` scaling settings, while honoring manual preset overrides
- * and clamping safely on small viewports.
+ * Automatically determines Windows / monitor High-DPI scaling from physical monitor pixels
+ * and OS `devicePixelRatio` scaling settings without double-scaling WebView2's native DPI,
+ * while honoring manual preset overrides and clamping safely on narrow viewports.
  */
 export function computeAutoAndEffectiveDpi(
   mode: DpiMode,
   env: DisplayEnvironment,
 ): ComputedDpiLayout {
-  const dpr = Number.isFinite(env.devicePixelRatio) && env.devicePixelRatio > 0 ? env.devicePixelRatio : 1;
-  const physicalWidth = Math.round(env.screenWidth * dpr);
+  const dpr =
+    Number.isFinite(env.devicePixelRatio) && env.devicePixelRatio > 0 ? env.devicePixelRatio : 1;
+  const logicalWidth = Math.max(320, Math.round(env.screenWidth || 1920));
+  const logicalHeight = Math.max(240, Math.round(env.screenHeight || 1080));
+  const physicalWidth =
+    env.physicalWidth && env.physicalWidth > 0
+      ? Math.round(env.physicalWidth)
+      : Math.round(logicalWidth * dpr);
+  const physicalHeight =
+    env.physicalHeight && env.physicalHeight > 0
+      ? Math.round(env.physicalHeight)
+      : Math.round(logicalHeight * dpr);
+  const resolutionTierLabel = classifyResolutionTier(physicalWidth, physicalHeight);
 
   let autoDetectedScale: 100 | 125 | 150 | 175 | 200 = 100;
   let detectionReason = '';
 
   if (dpr >= 1.9) {
     autoDetectedScale = 200;
-    detectionReason = `Windows 200% OS scaling (${dpr.toFixed(2)}x DPR, ${physicalWidth}px physical width)`;
+    detectionReason = `Windows 200% OS scaling (${dpr.toFixed(2)}x DPR · ${physicalWidth}×${physicalHeight} ${resolutionTierLabel})`;
   } else if (dpr >= 1.65) {
     autoDetectedScale = 175;
-    detectionReason = `Windows 175% OS scaling (${dpr.toFixed(2)}x DPR, ${physicalWidth}px physical width)`;
-  } else if (dpr >= 1.4 || env.screenWidth >= 3440) {
+    detectionReason = `Windows 175% OS scaling (${dpr.toFixed(2)}x DPR · ${physicalWidth}×${physicalHeight} ${resolutionTierLabel})`;
+  } else if (dpr >= 1.4 || logicalWidth >= 3440) {
     autoDetectedScale = 150;
     detectionReason =
       dpr >= 1.4
-        ? `Windows 150% OS scaling (${dpr.toFixed(2)}x DPR)`
-        : `Ultra-wide / 4K screen (${env.screenWidth}×${env.screenHeight})`;
-  } else if (dpr >= 1.15 || env.screenWidth >= 2560) {
+        ? `Windows 150% OS scaling (${dpr.toFixed(2)}x DPR · ${physicalWidth}×${physicalHeight} ${resolutionTierLabel})`
+        : `${resolutionTierLabel} screen (${physicalWidth}×${physicalHeight})`;
+  } else if (dpr >= 1.15 || logicalWidth >= 2560) {
     autoDetectedScale = 125;
     detectionReason =
       dpr >= 1.15
-        ? `Windows 125% OS scaling (${dpr.toFixed(2)}x DPR)`
-        : `QHD+ resolution (${env.screenWidth}×${env.screenHeight})`;
+        ? `Windows 125% OS scaling (${dpr.toFixed(2)}x DPR · ${physicalWidth}×${physicalHeight} ${resolutionTierLabel})`
+        : `${resolutionTierLabel} resolution (${physicalWidth}×${physicalHeight})`;
   } else {
     autoDetectedScale = 100;
-    detectionReason = `Standard 100% scaling (${env.screenWidth}×${env.screenHeight} @ ${dpr.toFixed(2)}x DPR)`;
+    detectionReason = `Standard 100% scaling (${physicalWidth}×${physicalHeight} ${resolutionTierLabel} @ ${dpr.toFixed(2)}x DPR)`;
   }
 
   const targetPercent = mode === 'auto' ? autoDetectedScale : mode;
   const rawPpp = targetPercent / 100;
 
-  // Clamp effective layout expansion on narrow viewports so UI never clips horizontally
-  const maxViewportSafePpp =
-    env.viewportWidth < 640 ? 1.1 : env.viewportWidth < 1024 ? 1.25 : 2.0;
-  const clampedPpp = Math.min(rawPpp, maxViewportSafePpp);
+  // WebView2 & Chromium already apply OS DPI scaling (`dpr`) to CSS pixels natively.
+  // In Auto mode we keep root font-size at 16px (1.0x relative to OS DPI) so 150% 4K monitors
+  // never suffer 225% double-scaling; manual presets scale relative to the OS-detected scale.
+  const maxViewportSafeRatio =
+    env.viewportWidth < 640 ? 1.05 : env.viewportWidth < 1024 ? 1.2 : 1.38;
+  const relativeZoom =
+    mode === 'auto'
+      ? 1.0
+      : Math.min(Math.max(mode / autoDetectedScale, 0.75), maxViewportSafeRatio);
 
   return {
     mode,
     autoDetectedScale,
     effectiveScalePercent: targetPercent,
     pixelsPerPoint: Number(rawPpp.toFixed(2)),
-    rootFontSizePx: Math.round(16 * Math.min(clampedPpp, 1.38)),
-    sidebarWidthPx: Math.round(268 * Math.min(clampedPpp, 1.25)),
-    controlHeightPx: Math.max(40, Math.round(38 * Math.min(clampedPpp, 1.35))),
-    containerPaddingPx: Math.max(16, Math.round(20 * Math.min(clampedPpp, 1.3))),
+    physicalWidth,
+    physicalHeight,
+    logicalWidth,
+    logicalHeight,
+    resolutionTierLabel,
+    rootFontSizePx: Math.round(16 * relativeZoom),
+    sidebarWidthPx: Math.round(268 * Math.min(Math.max(relativeZoom, 0.9), 1.2)),
+    controlHeightPx: Math.max(40, Math.round(40 * Math.min(Math.max(relativeZoom, 0.92), 1.25))),
+    containerPaddingPx: Math.max(16, Math.round(20 * Math.min(Math.max(relativeZoom, 0.85), 1.25))),
     detectionReason,
   };
 }

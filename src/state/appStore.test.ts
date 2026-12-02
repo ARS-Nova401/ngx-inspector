@@ -16,6 +16,10 @@ import {
   verifyMultiplayerUnlockGate,
 } from '../utils/dlss5Engine';
 import {
+  compareSemverVersions,
+  parseGithubAppReleaseUpdate,
+} from '../utils/desktopBridge';
+import {
   computeAutoAndEffectiveDpi,
   exportGameToNipXml,
   importNipXmlOverrides,
@@ -53,6 +57,14 @@ test('Auto High-DPI scaling detects Windows scaling & screen resolution while al
   });
   assert.equal(autoWin150.autoDetectedScale, 150);
   assert.equal(autoWin150.pixelsPerPoint, 1.5);
+  assert.equal(autoWin150.physicalWidth, 3840);
+  assert.equal(autoWin150.physicalHeight, 2160);
+  assert.equal(autoWin150.resolutionTierLabel, '4K UHD');
+  assert.equal(
+    autoWin150.rootFontSizePx,
+    16,
+    'Auto mode on 4K @ 150% OS scaling must keep root font-size at 16px so WebView2 does not double-scale to 225%',
+  );
 
   const manualOverride = computeAutoAndEffectiveDpi(125, {
     screenWidth: 3840,
@@ -644,6 +656,164 @@ test('Browser preview runtime error hygiene guards cross-origin subresources and
     'GpuMonitorView ResponsiveContainer charts must debounce ResizeObserver notifications',
   );
 });
+
+test('v0.7.0 streaming scan APPEND_STREAMED_SCAN_GAME & legacy duplicate ID disambiguation prevent Grid key collisions', () => {
+  let state = createInitialAppState();
+
+  const makeGame = (id: string, title: string, installPath: string, exe: string) => ({
+    id,
+    title,
+    executable: exe,
+    installPath,
+    launcher: 'Steam' as const,
+    artworkPalette: ['#0f172a', '#1e293b', '#65a30d'] as [string, string, string],
+    titleAccent: 'default' as const,
+    api: 'DX12' as const,
+    exeArchitecture: 'x64' as const,
+    hasNativeDlss: true,
+    isMultiplayer: false,
+    genre: 'Benchmark',
+    driverOverrides: {},
+    dlss5: {
+      enabled: false,
+      installed: false,
+      selectedDlssSrVersion: '310.9.1.0',
+      selectedDlssFgVersion: '0.110.222',
+      selectedDlssNeuralVersion: '5.1.0.2',
+      overrideStack: 'renodx' as const,
+      upscalerMode: 'DLSS Quality' as const,
+      neuralModelScale: 85 as const,
+      nexus222FgMode: 'off' as const,
+      nexus222PerfProfile: 'Balanced Pacing' as const,
+      disableInGameMsaaConfirmed: true,
+      multiplayerOverrideUnlocked: false,
+      installedFiles: [],
+      originalStateBackedUp: false,
+    },
+    lastModified: '2026-12-02 12:00',
+  });
+
+  // 1. Stream same directory twice (e.g. Steam manifest + Steam common folder) -> deduplicated to 1 entry
+  const g1 = makeGame(
+    'game_3dmark',
+    '3DMark',
+    'F:\\SteamLibrary\\steamapps\\common\\3DMark\\bin\\x64',
+    '3DMark.exe',
+  );
+  state = appReducer(state, {
+    type: 'APPEND_STREAMED_SCAN_GAME',
+    game: g1,
+    timestamp: '2026-12-02 12:01',
+  });
+  state = appReducer(state, {
+    type: 'APPEND_STREAMED_SCAN_GAME',
+    game: { ...g1, installPath: 'f:/steamlibrary/steamapps/common/3dmark/bin/x64/' },
+    timestamp: '2026-12-02 12:01',
+  });
+  assert.equal(state.games.length, 1);
+  assert.equal(state.lastScanAddedCount, 1);
+
+  // 2. Stream a second install on a different drive (G:\) that happens to share a legacy ID -> both kept with distinct IDs!
+  const g2DifferentDrive = makeGame(
+    'game_3dmark',
+    '3DMark',
+    'G:\\SteamLibrary\\steamapps\\common\\3DMark\\bin\\x64',
+    '3DMark.exe',
+  );
+  state = appReducer(state, {
+    type: 'APPEND_STREAMED_SCAN_GAME',
+    game: g2DifferentDrive,
+    timestamp: '2026-12-02 12:02',
+  });
+  assert.equal(state.games.length, 2);
+  assert.notEqual(
+    state.games[0].id,
+    state.games[1].id,
+    'Games installed across separate drives must never share duplicate React keys',
+  );
+});
+
+test('v0.7.0 GitHub main release self-updater parser, NSIS finish/desktop shortcut prompts, UI cleanup, and version sync are verified', () => {
+  assert.equal(compareSemverVersions('0.8.0', '0.7.0'), 1);
+  assert.equal(compareSemverVersions('v0.7.0', '0.7.0'), 0);
+  assert.equal(compareSemverVersions('0.6.0', '0.7.0'), -1);
+
+  const mockReleases = [
+    {
+      tag_name: 'v0.9.0-beta.1',
+      prerelease: true,
+      draft: false,
+      target_commitish: 'main',
+      assets: [],
+    },
+    {
+      tag_name: 'v0.8.0',
+      name: 'ngx-inspector v0.8.0',
+      prerelease: false,
+      draft: false,
+      target_commitish: 'main',
+      published_at: '2026-12-10T18:00:00Z',
+      html_url: 'https://github.com/ARS-Nova401/ngx-inspector/releases/tag/v0.8.0',
+      body: '## Highlights\nFaster multi-drive scanner and OLED deep black.',
+      assets: [
+        {
+          name: 'ngx-inspector_0.8.0_x64-portable.exe',
+          browser_download_url:
+            'https://github.com/ARS-Nova401/ngx-inspector/releases/download/v0.8.0/ngx-inspector_0.8.0_x64-portable.exe',
+          size: 8912896,
+        },
+        {
+          name: 'ngx-inspector_0.8.0_x64-setup.exe',
+          browser_download_url:
+            'https://github.com/ARS-Nova401/ngx-inspector/releases/download/v0.8.0/ngx-inspector_0.8.0_x64-setup.exe',
+          size: 3040870,
+        },
+      ],
+    },
+  ];
+
+  const setupUpdate = parseGithubAppReleaseUpdate(mockReleases, '0.7.0', false);
+  assert.equal(setupUpdate.updateAvailable, true);
+  assert.equal(setupUpdate.latestVersion, '0.8.0');
+  assert.equal(setupUpdate.assetName, 'ngx-inspector_0.8.0_x64-setup.exe');
+
+  const portableUpdate = parseGithubAppReleaseUpdate(mockReleases, '0.7.0', true);
+  assert.equal(portableUpdate.updateAvailable, true);
+  assert.equal(portableUpdate.assetName, 'ngx-inspector_0.8.0_x64-portable.exe');
+
+  const upToDate = parseGithubAppReleaseUpdate(mockReleases, '0.8.0', false);
+  assert.equal(upToDate.updateAvailable, false);
+
+  // Verify NSIS installer includes Desktop Shortcut component & Start Program finish checkbox
+  const nsi = fs.readFileSync(path.resolve(process.cwd(), 'src-tauri/installer.nsi'), 'utf8');
+  assert.ok(nsi.includes('MUI_PAGE_COMPONENTS'), 'NSIS must include Components page for Desktop Shortcut prompt');
+  assert.ok(nsi.includes('Create Desktop Shortcut'), 'NSIS must offer Create Desktop Shortcut option');
+  assert.ok(nsi.includes('$DESKTOP\\ngx-inspector.lnk'), 'NSIS must create and clean up $DESKTOP\\ngx-inspector.lnk');
+  assert.ok(nsi.includes('MUI_FINISHPAGE_RUN'), 'NSIS Finish page must prompt to start ngx-inspector after install');
+
+  // Verify obsolete RustSourcePanel and Windows .exe / Defender clutter are removed
+  assert.equal(
+    fs.existsSync(path.resolve(process.cwd(), 'src/components/RustSourcePanel.tsx')),
+    false,
+    'RustSourcePanel.tsx must be deleted',
+  );
+  const settingsView = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/SettingsView.tsx'),
+    'utf8',
+  );
+  assert.equal(settingsView.includes('Windows Defender &amp; SmartScreen'), false);
+  assert.equal(settingsView.includes('Windows .exe Release: Download Prebuilt'), false);
+  assert.ok(settingsView.includes('ngx-inspector Application Updates'));
+
+  // Verify version sync (0.7.0) across manifests
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
+  const tauriConf = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'src-tauri/tauri.conf.json'), 'utf8'),
+  );
+  assert.equal(pkg.version, BUILD_INFO.version);
+  assert.equal(tauriConf.version, BUILD_INFO.version);
+});
+
 
 
 

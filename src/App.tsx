@@ -12,6 +12,7 @@ import { OnlinePresetsView } from './components/OnlinePresetsView';
 import { SettingsView } from './components/SettingsView';
 import { StatusOverlays } from './components/StatusOverlays';
 import { TopBar } from './components/TopBar';
+import { BUILD_INFO } from './data/buildInfo';
 import { RTX_GPU_DATABASE } from './data/catalog';
 import {
   type AppState,
@@ -26,21 +27,28 @@ import type {
   ScanFolderEntry,
 } from './types/domain';
 import {
+  type AppReleaseUpdateInfo,
   type DesktopInfo,
+  type DisplayMetrics,
   type Dlss5InstallProgressEvent,
   desktopApplyNipProfile,
   desktopApplyWindowAppearance,
+  desktopCheckAppUpdate,
+  desktopDownloadAndApplyAppUpdate,
   desktopDownloadDlssVersion,
   desktopExportNipFile,
   desktopFetchGithubDlssReleases,
   desktopGetDefaultScanFolders,
+  desktopGetDisplayMetrics,
   desktopGetInfo,
   desktopImportNipFile,
   desktopInspectGameDlss5,
   desktopInstallDlss5ToGame,
   desktopLaunchGame,
   desktopListCachedItems,
+  desktopListenDisplayMetrics,
   desktopListenDlss5Progress,
+  desktopListenGameScanBatch,
   desktopLoadPersistedState,
   desktopOpenExternalUrl,
   desktopOpenPathInExplorer,
@@ -52,6 +60,7 @@ import {
   desktopSyncDependency,
   desktopUninstallDlss5FromGame,
   isDesktopRuntime,
+  parseGithubAppReleaseUpdate,
 } from './utils/desktopBridge';
 import {
   isWeeklyDlssCheckDue,
@@ -82,14 +91,43 @@ function readDisplayEnvironment(): DisplayEnvironment {
       screenWidth: 1920,
       screenHeight: 1080,
       viewportWidth: 1440,
+      viewportHeight: 900,
       devicePixelRatio: 1,
+      physicalWidth: 1920,
+      physicalHeight: 1080,
     };
   }
+  const dpr =
+    Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1;
+  const screenWidth = window.screen?.width || window.innerWidth || 1920;
+  const screenHeight = window.screen?.height || window.innerHeight || 1080;
+  const viewportWidth = Math.round(window.visualViewport?.width || window.innerWidth || 1440);
+  const viewportHeight = Math.round(window.visualViewport?.height || window.innerHeight || 900);
   return {
-    screenWidth: window.screen?.width || window.innerWidth || 1920,
-    screenHeight: window.screen?.height || window.innerHeight || 1080,
-    viewportWidth: window.innerWidth || 1440,
-    devicePixelRatio: window.devicePixelRatio || 1,
+    screenWidth,
+    screenHeight,
+    viewportWidth,
+    viewportHeight,
+    devicePixelRatio: dpr,
+    physicalWidth: Math.round(screenWidth * dpr),
+    physicalHeight: Math.round(screenHeight * dpr),
+  };
+}
+
+function mapNativeDisplayMetrics(metrics: DisplayMetrics): DisplayEnvironment {
+  const dpr =
+    Number.isFinite(metrics.scaleFactor) && metrics.scaleFactor > 0 ? metrics.scaleFactor : 1;
+  return {
+    screenWidth: metrics.logicalWidth || Math.round(metrics.physicalWidth / dpr) || 1920,
+    screenHeight: metrics.logicalHeight || Math.round(metrics.physicalHeight / dpr) || 1080,
+    viewportWidth: metrics.viewportWidth || 1440,
+    viewportHeight: metrics.viewportHeight || 900,
+    devicePixelRatio: dpr,
+    physicalWidth: metrics.physicalWidth || undefined,
+    physicalHeight: metrics.physicalHeight || undefined,
+    monitorName: metrics.monitorName,
   };
 }
 
@@ -170,9 +208,14 @@ export default function App() {
     useState<Dlss5InstallProgressEvent | null>(null);
   const [busyDlssId, setBusyDlssId] = useState<string | null>(null);
   const [busyDepId, setBusyDepId] = useState<string | null>(null);
+  const [appUpdateInfo, setAppUpdateInfo] = useState<AppReleaseUpdateInfo | null>(null);
+  const [checkingAppUpdate, setCheckingAppUpdate] = useState(false);
+  const [installingAppUpdate, setInstallingAppUpdate] = useState(false);
+  const [appUpdateStatusNote, setAppUpdateStatusNote] = useState<string | null>(null);
 
   const weeklyCheckRanRef = useRef(false);
   const weeklyAbortRef = useRef<AbortController | null>(null);
+  const appUpdateCheckRanRef = useRef(false);
   const diskHydratedRef = useRef(!isDesktop);
   const hardwareSyncedRef = useRef(false);
 
@@ -182,21 +225,46 @@ export default function App() {
     };
   }, []);
 
-  // Listen to live 6-step DLSS 5 installation progress events from the Rust Tauri backend
+  // Listen to live 6-step DLSS 5 installation progress & streaming multi-drive game scan batches
   useEffect(() => {
     if (!isDesktop) return;
-    let unlisten: (() => void) | null = null;
+    let unlistenDlss: (() => void) | null = null;
+    let unlistenScan: (() => void) | null = null;
+
     desktopListenDlss5Progress((evt) => {
       setDlss5InstallProgress(evt);
     })
       .then((fn) => {
-        unlisten = fn;
+        unlistenDlss = fn;
       })
       .catch(() => {
         // Ignore listener setup errors
       });
+
+    desktopListenGameScanBatch((evt) => {
+      if (evt.game) {
+        dispatch({
+          type: 'APPEND_STREAMED_SCAN_GAME',
+          game: evt.game,
+          timestamp: formatNow(),
+        });
+      }
+      const drivesLabel =
+        evt.activeDrives.length > 0 ? evt.activeDrives.join(', ') : evt.driveKey;
+      setScanStatusNote(
+        `Scanning drives in parallel (${drivesLabel}) — ${evt.totalFoundSoFar} game(s) found (${evt.completedTasks}/${Math.max(evt.totalTasks, 1)} locations)...`,
+      );
+    })
+      .then((fn) => {
+        unlistenScan = fn;
+      })
+      .catch(() => {
+        // Ignore listener setup errors
+      });
+
     return () => {
-      unlisten?.();
+      unlistenDlss?.();
+      unlistenScan?.();
     };
   }, [isDesktop]);
 
@@ -278,29 +346,68 @@ export default function App() {
     return () => document.removeEventListener('click', onDocClick);
   }, [isDesktop]);
 
-  // Listen for window resize & OS DPI scaling changes automatically
+  // Real-time monitor resolution & OS DPI scaling listener (native Tauri monitor events + browser visualViewport/matchMedia)
   useEffect(() => {
-    const syncDisplay = () => setDisplayEnv(readDisplayEnvironment());
-    window.addEventListener('resize', syncDisplay);
+    let unlistenNative: (() => void) | null = null;
+
+    const refreshDisplayMetrics = () => {
+      if (isDesktop) {
+        desktopGetDisplayMetrics()
+          .then((metrics) => {
+            if (metrics) {
+              setDisplayEnv(mapNativeDisplayMetrics(metrics));
+            } else {
+              setDisplayEnv(readDisplayEnvironment());
+            }
+          })
+          .catch(() => {
+            setDisplayEnv(readDisplayEnvironment());
+          });
+      } else {
+        setDisplayEnv(readDisplayEnvironment());
+      }
+    };
+
+    refreshDisplayMetrics();
+
+    if (isDesktop) {
+      desktopListenDisplayMetrics((metrics) => {
+        setDisplayEnv(mapNativeDisplayMetrics(metrics));
+      })
+        .then((fn) => {
+          unlistenNative = fn;
+        })
+        .catch(() => {
+          // Ignore native display event setup errors
+        });
+    }
+
+    window.addEventListener('resize', refreshDisplayMetrics);
+    window.visualViewport?.addEventListener('resize', refreshDisplayMetrics);
+
     let mql: MediaQueryList | null = null;
     try {
-      const dpr = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
-        ? window.devicePixelRatio
-        : 1;
+      const dpr =
+        Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+          ? window.devicePixelRatio
+          : 1;
       mql = window.matchMedia?.(`(resolution: ${dpr}dppx)`) ?? null;
-      mql?.addEventListener?.('change', syncDisplay);
+      mql?.addEventListener?.('change', refreshDisplayMetrics);
     } catch {
       mql = null;
     }
+
     return () => {
-      window.removeEventListener('resize', syncDisplay);
+      unlistenNative?.();
+      window.removeEventListener('resize', refreshDisplayMetrics);
+      window.visualViewport?.removeEventListener('resize', refreshDisplayMetrics);
       try {
-        mql?.removeEventListener?.('change', syncDisplay);
+        mql?.removeEventListener?.('change', refreshDisplayMetrics);
       } catch {
         // Ignore legacy MediaQueryList cleanup quirks
       }
     };
-  }, [displayEnv.devicePixelRatio]);
+  }, [isDesktop, displayEnv.devicePixelRatio]);
 
   // Automatic once-a-week DLSS release check from https://github.com/NVIDIA/DLSS/releases
   useEffect(() => {
@@ -385,7 +492,7 @@ export default function App() {
     [state.dpiMode, displayEnv],
   );
 
-  // Sync Light / Customizable Dark Mode, Windows Aero blur, High-DPI root font size, and native Windows 11 DWM Mica
+  // Sync Light / Customizable Dark Mode, Windows Aero translucency, High-DPI root font size, and native Windows 11 DWM backdrops
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('dark', 'theme-obsidian', 'theme-slate', 'theme-graphite');
@@ -393,13 +500,19 @@ export default function App() {
       root.classList.add('dark', `theme-${state.darkVariant}`);
     }
 
-    const blurMap = {
-      off: '0px',
-      subtle: '8px',
-      mica: '20px',
-      acrylic: '32px',
-    };
-    root.style.setProperty('--aero-blur', blurMap[state.aeroEffect]);
+    root.dataset.aero = state.aeroEffect;
+
+    const aeroTokens = {
+      off: { blur: '0px', saturate: '100%', lightAlpha: '1', darkAlpha: '1' },
+      subtle: { blur: '8px', saturate: '130%', lightAlpha: '0.9', darkAlpha: '0.88' },
+      mica: { blur: '20px', saturate: '165%', lightAlpha: '0.74', darkAlpha: '0.72' },
+      acrylic: { blur: '36px', saturate: '205%', lightAlpha: '0.56', darkAlpha: '0.5' },
+    }[state.aeroEffect];
+
+    root.style.setProperty('--aero-blur', aeroTokens.blur);
+    root.style.setProperty('--aero-saturate', aeroTokens.saturate);
+    root.style.setProperty('--aero-light-alpha', aeroTokens.lightAlpha);
+    root.style.setProperty('--aero-dark-alpha', aeroTokens.darkAlpha);
     root.style.fontSize = `${dpi.rootFontSizePx}px`;
 
     if (isDesktop) {
@@ -920,6 +1033,122 @@ export default function App() {
     [isDesktop],
   );
 
+  const handleCheckAppUpdate = useCallback(
+    async (silent = false) => {
+      setCheckingAppUpdate(true);
+      if (!silent) {
+        setAppUpdateStatusNote(null);
+      }
+
+      if (isDesktop) {
+        try {
+          const info = await desktopCheckAppUpdate();
+          if (info) {
+            setAppUpdateInfo(info);
+            if (!silent) {
+              setAppUpdateStatusNote(
+                info.updateAvailable
+                  ? `Update v${info.latestVersion} is ready to download (${info.assetName || 'Windows .exe'}).`
+                  : `ngx-inspector v${info.currentVersion} is up to date with the latest main release.`,
+              );
+            }
+          }
+        } catch (err) {
+          if (!silent) {
+            setAppUpdateStatusNote(
+              err instanceof Error ? err.message : 'Could not check GitHub releases for updates.',
+            );
+          }
+        } finally {
+          setCheckingAppUpdate(false);
+        }
+        return;
+      }
+
+      try {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 3800);
+        const res = await fetch(
+          `https://api.github.com/repos/${BUILD_INFO.repoOwner}/${BUILD_INFO.repoSlug}/releases?per_page=8`,
+          {
+            headers: { Accept: 'application/vnd.github+json' },
+            signal: controller.signal,
+          },
+        );
+        window.clearTimeout(timeout);
+        const json: unknown = res.ok ? await res.json() : [];
+        const parsed = parseGithubAppReleaseUpdate(
+          json,
+          BUILD_INFO.version,
+          state.distributionMode === 'portable',
+        );
+        setAppUpdateInfo(parsed);
+        if (!silent) {
+          setAppUpdateStatusNote(
+            parsed.updateAvailable
+              ? `Update v${parsed.latestVersion} is available on GitHub Releases.`
+              : `ngx-inspector v${parsed.currentVersion} is up to date with the latest main release.`,
+          );
+        }
+      } catch {
+        const fallback = parseGithubAppReleaseUpdate(
+          [],
+          BUILD_INFO.version,
+          state.distributionMode === 'portable',
+        );
+        setAppUpdateInfo(fallback);
+        if (!silent) {
+          setAppUpdateStatusNote(
+            `ngx-inspector v${BUILD_INFO.version} is up to date (offline fallback).`,
+          );
+        }
+      } finally {
+        setCheckingAppUpdate(false);
+      }
+    },
+    [isDesktop, state.distributionMode],
+  );
+
+  // Quiet non-blocking startup check for newer ngx-inspector releases on main
+  useEffect(() => {
+    if (appUpdateCheckRanRef.current) return;
+    appUpdateCheckRanRef.current = true;
+    void handleCheckAppUpdate(true);
+  }, [handleCheckAppUpdate]);
+
+  const handleInstallAppUpdate = useCallback(async () => {
+    if (!appUpdateInfo?.updateAvailable) return;
+
+    if (!isDesktop) {
+      const targetUrl = appUpdateInfo.downloadUrl || appUpdateInfo.releaseUrl || BUILD_INFO.githubReleasesUrl;
+      window.location.assign(targetUrl);
+      return;
+    }
+
+    if (!appUpdateInfo.downloadUrl || !appUpdateInfo.assetName) {
+      await desktopOpenExternalUrl(appUpdateInfo.releaseUrl || BUILD_INFO.githubReleasesUrl);
+      return;
+    }
+
+    setInstallingAppUpdate(true);
+    setAppUpdateStatusNote(null);
+    try {
+      const res = await desktopDownloadAndApplyAppUpdate(
+        appUpdateInfo.downloadUrl,
+        appUpdateInfo.assetName,
+      );
+      if (res) {
+        setAppUpdateStatusNote(res.message);
+      }
+    } catch (err) {
+      setAppUpdateStatusNote(
+        err instanceof Error ? err.message : 'Failed to download and launch the application update.',
+      );
+    } finally {
+      setInstallingAppUpdate(false);
+    }
+  }, [appUpdateInfo, isDesktop]);
+
   return (
     <div className="min-h-screen flex flex-col aero-mica-bg text-slate-900 dark:text-slate-100 transition-colors">
       <TopBar
@@ -1168,7 +1397,6 @@ export default function App() {
             detectedGpuAdapterName={state.detectedGpuAdapterName}
             effectiveVramGb={effectiveVramGb}
             gpuPresetOptionalEnabled={state.gpuPresetOptionalEnabled}
-            distributionMode={state.distributionMode}
             showDlssOverlay={state.showDlssOverlay}
             showPerfOverlay={state.showPerfOverlay}
             isDesktop={isDesktop}
@@ -1177,9 +1405,15 @@ export default function App() {
             isScanning={isScanning}
             busyDlssId={busyDlssId}
             busyDepId={busyDepId}
+            appUpdateInfo={appUpdateInfo}
+            checkingAppUpdate={checkingAppUpdate}
+            installingAppUpdate={installingAppUpdate}
+            appUpdateStatusNote={appUpdateStatusNote}
             onSelectCategory={(category) =>
               dispatch({ type: 'SET_SETTINGS_CATEGORY', category })
             }
+            onCheckAppUpdate={() => void handleCheckAppUpdate(false)}
+            onInstallAppUpdate={() => void handleInstallAppUpdate()}
             onToggleCacheDlss={(versionId, cached) =>
               dispatch({ type: 'TOGGLE_CACHE_DLSS_VERSION', versionId, cached })
             }
@@ -1254,9 +1488,6 @@ export default function App() {
             onAutoDetectGpu={() => void handleAutoDetectGpu()}
             onSetGpuPresetOptional={(enabled) =>
               dispatch({ type: 'SET_GPU_PRESET_OPTIONAL', enabled })
-            }
-            onSetDistributionMode={(mode) =>
-              dispatch({ type: 'SET_DISTRIBUTION_MODE', mode })
             }
             onSetShowDlssOverlay={(visible) =>
               dispatch({ type: 'SET_SHOW_DLSS_OVERLAY', visible })

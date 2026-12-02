@@ -1,10 +1,7 @@
 import React, { useState } from 'react';
 import {
   ArrowUpCircle,
-  Check,
   CheckCircle2,
-  Code2,
-  Copy,
   Cpu,
   Download,
   ExternalLink,
@@ -26,7 +23,6 @@ import type {
   DlssDllKind,
   DlssVersionRecord,
   DpiMode,
-  DistributionMode,
   GridDensity,
   LauncherName,
   ModDependencyRecord,
@@ -46,8 +42,7 @@ import {
   getWorkspaceWidthClass,
   validateWindowsScanFolder,
 } from '../utils/dpiAndNip';
-import type { DesktopInfo } from '../utils/desktopBridge';
-import { RustSourcePanel } from './RustSourcePanel';
+import type { AppReleaseUpdateInfo, DesktopInfo } from '../utils/desktopBridge';
 
 interface SettingsViewProps {
   activeCategory: SettingsCategory;
@@ -69,7 +64,6 @@ interface SettingsViewProps {
   detectedGpuAdapterName: string;
   effectiveVramGb: number;
   gpuPresetOptionalEnabled: boolean;
-  distributionMode: DistributionMode;
   showDlssOverlay: boolean;
   showPerfOverlay: boolean;
   isDesktop: boolean;
@@ -78,7 +72,13 @@ interface SettingsViewProps {
   isScanning: boolean;
   busyDlssId: string | null;
   busyDepId: string | null;
+  appUpdateInfo: AppReleaseUpdateInfo | null;
+  checkingAppUpdate: boolean;
+  installingAppUpdate: boolean;
+  appUpdateStatusNote: string | null;
   onSelectCategory: (cat: SettingsCategory) => void;
+  onCheckAppUpdate: () => void;
+  onInstallAppUpdate: () => void;
   onToggleCacheDlss: (versionId: string, cached: boolean) => void;
   onDownloadDlssBinary?: (item: DlssVersionRecord) => Promise<string | null>;
   onFetchGithubDlssDesktop?: () => Promise<DlssVersionRecord[] | null>;
@@ -104,7 +104,6 @@ interface SettingsViewProps {
   onSetSelectedGpu: (gpuId: RtxGpuSpec['id']) => void;
   onAutoDetectGpu: () => void;
   onSetGpuPresetOptional: (enabled: boolean) => void;
-  onSetDistributionMode: (mode: DistributionMode) => void;
   onSetShowDlssOverlay: (visible: boolean) => void;
   onSetShowPerfOverlay: (visible: boolean) => void;
   onOpenOnboarding: () => void;
@@ -119,33 +118,27 @@ const CATEGORIES: {
 }[] = [
   {
     id: 'dlss_downloads',
-    label: 'DLSS & Dependencies',
-    description: 'NVIDIA/DLSS releases, weekly sync & mods',
+    label: 'Updates & Dependencies',
+    description: 'App updates, NVIDIA DLSS & mods',
     Icon: Download,
   },
   {
     id: 'hardware_setup',
-    label: 'GPU, Overlays & Mode',
-    description: 'RTX series, HUD overlays & portable .exe',
+    label: 'GPU & Overlays',
+    description: 'RTX series & HUD overlays',
     Icon: Cpu,
   },
   {
     id: 'dpi_theme',
     label: 'DPI, Aero & Theme',
-    description: 'Auto High-DPI, Light/Dark & Mica',
+    description: 'Real-time 4K DPI, OLED & Mica',
     Icon: Monitor,
   },
   {
     id: 'scanner',
     label: 'Game Scanner',
-    description: 'Launcher & custom install paths',
+    description: 'Multi-drive parallel game scan',
     Icon: FolderSearch,
-  },
-  {
-    id: 'eframe_source',
-    label: 'Rust Desktop Source',
-    description: 'Native Rust Tauri v2 backend',
-    Icon: Code2,
   },
 ];
 
@@ -169,7 +162,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   detectedGpuAdapterName,
   effectiveVramGb,
   gpuPresetOptionalEnabled,
-  distributionMode,
   showDlssOverlay,
   showPerfOverlay,
   isDesktop,
@@ -178,7 +170,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   isScanning,
   busyDlssId,
   busyDepId,
+  appUpdateInfo,
+  checkingAppUpdate,
+  installingAppUpdate,
+  appUpdateStatusNote,
   onSelectCategory,
+  onCheckAppUpdate,
+  onInstallAppUpdate,
   onToggleCacheDlss,
   onDownloadDlssBinary,
   onFetchGithubDlssDesktop,
@@ -204,7 +202,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSetSelectedGpu,
   onAutoDetectGpu,
   onSetGpuPresetOptional,
-  onSetDistributionMode,
   onSetShowDlssOverlay,
   onSetShowPerfOverlay,
   onOpenOnboarding,
@@ -218,7 +215,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newScanPath, setNewScanPath] = useState('');
   const [newScanLauncher, setNewScanLauncher] = useState<LauncherName>('Custom');
   const [scanPathError, setScanPathError] = useState<string | null>(null);
-  const [copiedBuildCmd, setCopiedBuildCmd] = useState(false);
 
   const handleFetchUpstreamDependencies = async () => {
     setSyncingUpstreamDeps(true);
@@ -389,9 +385,109 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Settings Content Pane */}
       <div className="lg:col-span-9 min-w-0">
-        {/* CATEGORY 1: OFFICIAL NVIDIA/DLSS RELEASES, NON-DESTRUCTIVE UPDATES & REQUIRED DEPENDENCIES */}
+        {/* CATEGORY 1: APP SELF-UPDATER, OFFICIAL NVIDIA/DLSS RELEASES & REQUIRED DEPENDENCIES */}
         {activeCategory === 'dlss_downloads' && (
-          <section className="space-y-6" aria-label="DLSS Repository and Required Dependencies">
+          <section className="space-y-6" aria-label="Application Updates, DLSS Repository and Dependencies">
+            {/* ngx-inspector Application Updater (Queries GitHub main Releases) */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-3.5 overflow-hidden">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+                  ngx-inspector Application Updates
+                </h2>
+                <a
+                  href={appUpdateInfo?.releaseUrl || BUILD_INFO.githubReleasesUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-lime-700 dark:text-lime-400 hover:underline whitespace-nowrap"
+                >
+                  <span>github.com/{BUILD_INFO.repoOwner}/{BUILD_INFO.repoSlug}/releases</span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                <span>Installed: v{desktopInfo?.version ?? BUILD_INFO.version}</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Channel:{' '}
+                  {isDesktop
+                    ? desktopInfo?.isPortable
+                      ? 'Portable .exe (main)'
+                      : 'Windows Setup (main)'
+                    : 'Main Release Feed'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Latest Release: v{appUpdateInfo?.latestVersion ?? desktopInfo?.version ?? BUILD_INFO.version}
+                  {appUpdateInfo?.publishedAt ? ` (${appUpdateInfo.publishedAt})` : ''}
+                </span>
+                {appUpdateInfo?.updateAvailable ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-lime-700 dark:text-lime-400">
+                      Newer build available
+                      {appUpdateInfo.assetSizeMb && appUpdateInfo.assetSizeMb !== '0.0'
+                        ? ` (${appUpdateInfo.assetSizeMb} MB)`
+                        : ''}
+                    </span>
+                  </>
+                ) : appUpdateInfo ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      Up to date
+                    </span>
+                  </>
+                ) : null}
+              </div>
+
+              {appUpdateInfo?.notes && (
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {appUpdateInfo.notes}
+                </p>
+              )}
+
+              {appUpdateStatusNote && (
+                <div className="px-3.5 py-2.5 rounded-lg border border-lime-600/40 bg-lime-50/70 dark:bg-lime-950/25 flex items-center gap-2 text-xs text-lime-900 dark:text-lime-200">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{appUpdateStatusNote}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={checkingAppUpdate}
+                  onClick={onCheckAppUpdate}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 shrink-0 ${checkingAppUpdate ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {checkingAppUpdate ? 'Checking Releases...' : 'Check for App Updates'}
+                  </span>
+                </button>
+
+                {appUpdateInfo?.updateAvailable && (
+                  <button
+                    type="button"
+                    disabled={installingAppUpdate}
+                    onClick={onInstallAppUpdate}
+                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 text-white dark:text-slate-950 hover:bg-lime-800 dark:hover:bg-lime-500 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {installingAppUpdate
+                        ? 'Downloading Update...'
+                        : `Download & Install v${appUpdateInfo.latestVersion}`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+
             {/* Official NVIDIA/DLSS Releases & Weekly Schedule */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4 overflow-hidden">
               <div className="space-y-3.5 min-w-0">
@@ -905,257 +1001,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
             </div>
-
-            {/* Portable .exe vs Windows Installer Mode + Prebuilt Download or Build From Source */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                <div>
-                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                    Windows .exe Release: Download Prebuilt or Build From Source
-                  </h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                    Users can either download the compiled Windows x64 executables directly (and from GitHub Releases) or audit the clean Rust source and compile both <code className="font-mono">.exe</code> packages locally in one command.
-                  </p>
-                </div>
-
-                <a
-                  href={BUILD_INFO.githubReleasesUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 whitespace-nowrap"
-                >
-                  <span>GitHub Releases</span>
-                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                </a>
-              </div>
-
-              {/* Option 1: Direct Prebuilt Windows x64 .exe Downloads + Footprint Mode */}
-              <div className="space-y-3 pt-1">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">
-                    01. Download Prebuilt Windows x64 Binaries ({BUILD_INFO.displayVersion})
-                  </span>
-                  <a
-                    href={BUILD_INFO.checksumsDownloadPath}
-                    download={BUILD_INFO.checksumsArtifact}
-                    className="font-mono text-lime-700 dark:text-lime-400 hover:underline whitespace-nowrap"
-                  >
-                    Download {BUILD_INFO.checksumsArtifact}
-                  </a>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div
-                    className={`p-4 rounded-xl border transition-colors flex flex-col justify-between gap-3 ${
-                      distributionMode === 'portable'
-                        ? 'border-lime-600 dark:border-lime-500 bg-lime-50/40 dark:bg-lime-950/20'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60'
-                    }`}
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                          Portable .exe (Zero Registry Traces)
-                        </div>
-                        <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                          {BUILD_INFO.portableSizeLabel}
-                        </span>
-                      </div>
-                      <div className="text-xs font-mono text-lime-700 dark:text-lime-400 break-all">
-                        {BUILD_INFO.portableArtifact}
-                      </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                        Standalone GUI executable storing cached upstream DLLs, <code className="font-mono">.nip</code> backups, and state strictly inside <code className="font-mono">./portable_data/</code> without touching the Windows Registry.
-                      </p>
-                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate tabular-nums">
-                        SHA-256: {BUILD_INFO.portableSha256}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <a
-                        href={BUILD_INFO.portableDownloadPath}
-                        download={BUILD_INFO.portableArtifact}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg bg-lime-700 dark:bg-lime-600 hover:bg-lime-800 dark:hover:bg-lime-500 text-white dark:text-slate-950 transition-colors whitespace-nowrap"
-                      >
-                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Download Portable .exe</span>
-                      </a>
-                      <button
-                        type="button"
-                        aria-pressed={distributionMode === 'portable'}
-                        onClick={() => onSetDistributionMode('portable')}
-                        className="px-3 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                      >
-                        {distributionMode === 'portable' ? 'Active Footprint' : 'Use Portable Mode'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div
-                    className={`p-4 rounded-xl border transition-colors flex flex-col justify-between gap-3 ${
-                      distributionMode === 'installer'
-                        ? 'border-lime-600 dark:border-lime-500 bg-lime-50/40 dark:bg-lime-950/20'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60'
-                    }`}
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                          Clean Windows Setup .exe (NSIS)
-                        </div>
-                        <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                          {BUILD_INFO.installerSizeLabel}
-                        </span>
-                      </div>
-                      <div className="text-xs font-mono text-lime-700 dark:text-lime-400 break-all">
-                        {BUILD_INFO.installerArtifact}
-                      </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                        User-scope installer (<code className="font-mono">%LOCALAPPDATA%\Programs\ngx-inspector</code>) with Start Menu shortcut and clean <code className="font-mono">Uninstall.exe</code> — zero UAC admin prompt.
-                      </p>
-                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate tabular-nums">
-                        SHA-256: {BUILD_INFO.installerSha256}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <a
-                        href={BUILD_INFO.installerDownloadPath}
-                        download={BUILD_INFO.installerArtifact}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white text-white dark:text-slate-950 transition-colors whitespace-nowrap"
-                      >
-                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Download Setup .exe</span>
-                      </a>
-                      <button
-                        type="button"
-                        aria-pressed={distributionMode === 'installer'}
-                        onClick={() => onSetDistributionMode('installer')}
-                        className="px-3 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                      >
-                        {distributionMode === 'installer' ? 'Active Footprint' : 'Use Installer Mode'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Option 2: Build It Yourself From Clean Source */}
-              <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      02. Build Both .exe Packages Yourself From Source
-                    </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                      Clone <code className="font-mono">{BUILD_INFO.repoOwner}/{BUILD_INFO.repoSlug}</code> on Windows and run <code className="font-mono">build-windows.ps1</code> (or double-click <code className="font-mono">build-windows.bat</code>) to compile unpacked binaries into <code className="font-mono">./dist-release/</code>.
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => onSelectCategory('eframe_source')}
-                    className="px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 whitespace-nowrap"
-                  >
-                    Open Source &amp; Build Script →
-                  </button>
-                </div>
-
-                <div className="p-3.5 rounded-lg bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <code className="text-xs font-mono text-slate-800 dark:text-slate-200 overflow-x-auto">
-                    git clone {BUILD_INFO.repoUrl}.git &amp;&amp; cd {BUILD_INFO.repoSlug} &amp;&amp; .\build-windows.ps1
-                  </code>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard?.writeText(
-                          `git clone ${BUILD_INFO.repoUrl}.git && cd ${BUILD_INFO.repoSlug} && .\\build-windows.ps1`,
-                        );
-                      } catch {
-                        // Clipboard permission denied in sandboxed preview; ignore cleanly
-                      }
-                      setCopiedBuildCmd(true);
-                      window.setTimeout(() => setCopiedBuildCmd(false), 1800);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 whitespace-nowrap"
-                  >
-                    {copiedBuildCmd ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-lime-600 dark:text-lime-400" aria-hidden="true" />
-                        <span>Copied Command</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Copy Build Command</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Windows Defender / SmartScreen Anti-False-Positive Architecture */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                    Windows Defender &amp; SmartScreen Anti-False-Positive Protections
-                  </h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Built into <code className="font-mono">src-tauri/Cargo.toml</code>, <code className="font-mono">build.rs</code>, <code className="font-mono">app.manifest</code>, and <code className="font-mono">installer.nsi</code> so Windows heuristics never classify <code className="font-mono">ngx-inspector.exe</code> as a packer or game-hack injector.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => onSelectCategory('eframe_source')}
-                  className="px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  Inspect Manifest &amp; CI Workflow →
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 space-y-1">
-                  <div className="font-semibold text-slate-900 dark:text-slate-100">
-                    Zero Live Process Memory Injection
-                  </div>
-                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Uses documented NVAPI DRS driver calls and offline game-folder file staging only—never invokes <code className="font-mono">WriteProcessMemory</code>, <code className="font-mono">CreateRemoteThread</code>, or kernel hooks.
-                  </p>
-                </div>
-
-                <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 space-y-1">
-                  <div className="font-semibold text-slate-900 dark:text-slate-100">
-                    asInvoker Launch + On-Demand Driver UAC
-                  </div>
-                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Runs <code className="font-mono">ngx-inspector.exe</code> as standard user (<code className="font-mono">asInvoker</code>) and prompts Windows UAC elevation only when writing global NVIDIA DRS driver profiles.
-                  </p>
-                </div>
-
-                <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 space-y-1">
-                  <div className="font-semibold text-slate-900 dark:text-slate-100">
-                    Unpacked MSVC PE Binary (No UPX / No Strip)
-                  </div>
-                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Compiled with <code className="font-mono">x86_64-pc-windows-msvc</code> and <code className="font-mono">strip = &quot;none&quot;</code>, preserving standard PE section tables and <code className="font-mono">.pdb</code> symbols.
-                  </p>
-                </div>
-
-                <div className="p-3.5 rounded-lg bg-slate-50/80 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 space-y-1">
-                  <div className="font-semibold text-slate-900 dark:text-slate-100">
-                    SLSA Build Provenance &amp; SHA256SUMS.txt
-                  </div>
-                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    GitHub Actions generates <code className="font-mono">SHA256SUMS.txt</code> and cryptographic <code className="font-mono">actions/attest-build-provenance</code> attestations for both <code className="font-mono">.exe</code> artifacts.
-                  </p>
-                </div>
-              </div>
-            </div>
           </section>
         )}
 
@@ -1165,39 +1010,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4">
               <div>
                 <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-                  Automatic High-DPI &amp; Resolution Scaling
+                  Real-Time High-DPI &amp; Monitor Resolution
                 </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  Automatically adapts layout containers and <code className="font-mono">pixels_per_point</code>{' '}
-                  based on your monitor resolution ({displayEnv.screenWidth}×{displayEnv.screenHeight}) and
-                  Windows OS display scaling ({displayEnv.devicePixelRatio.toFixed(2)}x), with manual overrides
-                  always available.
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 tabular-nums">
+                  Reads physical monitor pixels ({dpi.physicalWidth}×{dpi.physicalHeight} · {dpi.resolutionTierLabel}) and live OS scale factor ({Math.round(displayEnv.devicePixelRatio * 100)}%) in real time without double-scaling text on 4K displays.
                 </p>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-lg bg-slate-50/80 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 tabular-nums">
                 <div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400">Active Mode</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">Physical Monitor</div>
                   <div className="text-sm font-bold font-mono text-slate-900 dark:text-white mt-0.5">
-                    {dpi.mode === 'auto' ? `Auto (${dpi.autoDetectedScale}%)` : `Manual ${dpi.mode}%`}
+                    {dpi.physicalWidth}×{dpi.physicalHeight}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {dpi.resolutionTierLabel}
+                    {displayEnv.monitorName ? ` · ${displayEnv.monitorName}` : ''}
                   </div>
                 </div>
                 <div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400">pixels_per_point</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">OS Scale Factor</div>
                   <div className="text-sm font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+                    {Math.round(displayEnv.devicePixelRatio * 100)}% ({displayEnv.devicePixelRatio.toFixed(2)}x)
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {dpi.mode === 'auto' ? 'Native OS DPI (1:1)' : `Manual ${dpi.mode}%`}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">Logical Desktop</div>
+                  <div className="text-sm font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+                    {dpi.logicalWidth}×{dpi.logicalHeight}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {dpi.pixelsPerPoint.toFixed(2)} ppp
                   </div>
                 </div>
                 <div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400">Screen Resolution</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">Live Window</div>
                   <div className="text-sm font-bold font-mono text-slate-900 dark:text-white mt-0.5">
-                    {displayEnv.screenWidth}×{displayEnv.screenHeight}
+                    {displayEnv.viewportWidth}×{displayEnv.viewportHeight ?? dpi.logicalHeight}
                   </div>
-                </div>
-                <div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400">OS DPR Factor</div>
-                  <div className="text-sm font-bold font-mono text-slate-900 dark:text-white mt-0.5">
-                    {displayEnv.devicePixelRatio.toFixed(2)}x
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Real-time viewport
                   </div>
                 </div>
               </div>
@@ -1422,11 +1277,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-                  Automatic Launcher Scanner &amp; Custom Paths
+                  Parallel Multi-Drive Game Scanner &amp; Custom Paths
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  Scans typical installation directories for Steam, Epic Games, Xbox, Battle.net,
-                  and GOG, plus custom directories when auto-detection misses a custom library drive.
+                  Uses parallel per-drive workers (strictly one scanner per physical drive so slow HDDs never thrash) and streams discovered games into your library immediately as each directory is scanned.
                 </p>
               </div>
               <button
@@ -1560,9 +1414,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </section>
         )}
-
-        {/* CATEGORY 5: EMBEDDED RUST EFRAME SOURCE */}
-        {activeCategory === 'eframe_source' && <RustSourcePanel />}
       </div>
     </div>
   );

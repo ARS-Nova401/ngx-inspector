@@ -193,6 +193,7 @@ export type AppAction =
       folderCounts: Record<string, number>;
       timestamp: string;
     }
+  | { type: 'APPEND_STREAMED_SCAN_GAME'; game: GameProfile; timestamp: string }
   | { type: 'ADD_SINGLE_GAME'; game: GameProfile }
   | { type: 'REMOVE_GAME'; gameId: string }
   | { type: 'LOAD_DEMO_LIBRARY' }
@@ -323,6 +324,54 @@ const VALID_DLSS_KINDS = new Set<DlssDllKind>([
 function filterStringArray(input: unknown): string[] {
   if (!Array.isArray(input)) return [];
   return input.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+}
+
+function normalizeInstallKey(installPath: string, executable: string): string {
+  const normPath = installPath.trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const normExe = executable.trim().toLowerCase();
+  return `${normPath}::${normExe}`;
+}
+
+function shortDeterministicHash(seed: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0').slice(0, 6);
+}
+
+/**
+ * Deduplicates identical `installPath::executable` entries and guarantees every `GameProfile.id`
+ * is globally unique (even when a user has two installs of the same title across drives `F:\` and `G:\`
+ * or hydrates a legacy v0.6.0 `ngx_state.json`), preventing React Grid reconciliation collisions.
+ */
+export function deduplicateAndDisambiguateGames(games: GameProfile[]): GameProfile[] {
+  const seenInstallKeys = new Set<string>();
+  const usedIds = new Set<string>();
+  const result: GameProfile[] = [];
+
+  for (const game of games) {
+    const installKey = normalizeInstallKey(game.installPath, game.executable);
+    if (seenInstallKeys.has(installKey)) {
+      continue;
+    }
+    seenInstallKeys.add(installKey);
+
+    let uniqueId = game.id.trim() || `game_${shortDeterministicHash(installKey)}`;
+    if (usedIds.has(uniqueId)) {
+      uniqueId = `${uniqueId}_${shortDeterministicHash(installKey)}`;
+      let suffix = 2;
+      while (usedIds.has(uniqueId)) {
+        uniqueId = `${game.id.trim()}_${shortDeterministicHash(installKey)}_${suffix}`;
+        suffix += 1;
+      }
+    }
+    usedIds.add(uniqueId);
+    result.push(uniqueId === game.id ? game : { ...game, id: uniqueId });
+  }
+
+  return result;
 }
 
 /**
@@ -584,9 +633,11 @@ export function sanitizeHydratedState(
   const parsed = raw as Record<string, unknown>;
 
   const sanitizedGames = Array.isArray(parsed.games)
-    ? parsed.games
-        .map((item) => sanitizeGameProfile(item))
-        .filter((item): item is GameProfile => item !== null)
+    ? deduplicateAndDisambiguateGames(
+        parsed.games
+          .map((item) => sanitizeGameProfile(item))
+          .filter((item): item is GameProfile => item !== null),
+      )
     : defaults.games;
 
   const sanitizedFolders: ScanFolderEntry[] =
@@ -1209,14 +1260,11 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       // Preserve existing user DRS overrides, custom artwork, and DLSS 5 preferences for already-known games,
       // while refreshing real on-disk PE architecture and DLSS 5 verification state!
       const scannedByKey = new Map(
-        action.scannedGames.map((g) => [
-          `${g.installPath.toLowerCase()}::${g.executable.toLowerCase()}`,
-          g,
-        ]),
+        action.scannedGames.map((g) => [normalizeInstallKey(g.installPath, g.executable), g]),
       );
       const seenKeys = new Set<string>();
       const nextGames: GameProfile[] = state.games.map((existing) => {
-        const key = `${existing.installPath.toLowerCase()}::${existing.executable.toLowerCase()}`;
+        const key = normalizeInstallKey(existing.installPath, existing.executable);
         seenKeys.add(key);
         const fresh = scannedByKey.get(key);
         if (!fresh) return existing;
@@ -1239,7 +1287,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
 
       let addedCount = 0;
       for (const candidate of action.scannedGames) {
-        const key = `${candidate.installPath.toLowerCase()}::${candidate.executable.toLowerCase()}`;
+        const key = normalizeInstallKey(candidate.installPath, candidate.executable);
         if (!seenKeys.has(key)) {
           nextGames.push({ ...candidate, lastModified: action.timestamp });
           seenKeys.add(key);
@@ -1247,31 +1295,79 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         }
       }
 
-      nextGames.sort((a, b) => a.title.localeCompare(b.title));
+      const uniqueSortedGames = deduplicateAndDisambiguateGames(nextGames).sort((a, b) =>
+        a.title.localeCompare(b.title),
+      );
 
       return {
         ...state,
-        games: nextGames,
+        games: uniqueSortedGames,
         scanFolders: state.scanFolders.map((folder) =>
           action.folderCounts[folder.id] !== undefined
             ? { ...folder, detectedTitles: action.folderCounts[folder.id] }
             : folder,
         ),
-        lastScanAddedCount: addedCount,
+        lastScanAddedCount:
+          state.lastScanAddedCount !== null && state.lastScanAddedCount > addedCount
+            ? state.lastScanAddedCount
+            : addedCount,
+      };
+    }
+
+    case 'APPEND_STREAMED_SCAN_GAME': {
+      const incomingKey = normalizeInstallKey(action.game.installPath, action.game.executable);
+      const existingIdx = state.games.findIndex(
+        (g) => normalizeInstallKey(g.installPath, g.executable) === incomingKey,
+      );
+      if (existingIdx >= 0) {
+        const existing = state.games[existingIdx];
+        const nextInstalled = action.game.dlss5.installed;
+        const updated: GameProfile = {
+          ...existing,
+          exeArchitecture: action.game.exeArchitecture ?? existing.exeArchitecture,
+          steamAppId: existing.steamAppId ?? action.game.steamAppId,
+          dlss5: {
+            ...existing.dlss5,
+            installed: nextInstalled,
+            enabled: nextInstalled ? existing.dlss5.enabled || true : false,
+            installedFiles: action.game.dlss5.installedFiles,
+            originalStateBackedUp: action.game.dlss5.originalStateBackedUp,
+            installStatus: action.game.dlss5.installStatus,
+            detectedStackLabel: action.game.dlss5.detectedStackLabel,
+          },
+        };
+        const copy = [...state.games];
+        copy[existingIdx] = updated;
+        return {
+          ...state,
+          games: deduplicateAndDisambiguateGames(copy),
+        };
+      }
+
+      const merged = deduplicateAndDisambiguateGames([
+        ...state.games,
+        { ...action.game, lastModified: action.timestamp },
+      ]).sort((a, b) => a.title.localeCompare(b.title));
+
+      return {
+        ...state,
+        games: merged,
+        lastScanAddedCount: (state.lastScanAddedCount ?? 0) + 1,
       };
     }
 
     case 'ADD_SINGLE_GAME': {
-      const key = `${action.game.installPath.toLowerCase()}::${action.game.executable.toLowerCase()}`;
+      const key = normalizeInstallKey(action.game.installPath, action.game.executable);
       const exists = state.games.some(
-        (g) => `${g.installPath.toLowerCase()}::${g.executable.toLowerCase()}` === key,
+        (g) => normalizeInstallKey(g.installPath, g.executable) === key,
       );
       if (exists) {
         return { ...state, lastScanAddedCount: 0 };
       }
-      const nextGames = [action.game, ...state.games].sort((a, b) =>
-        a.title.localeCompare(b.title),
-      );
+      const nextGames = deduplicateAndDisambiguateGames([
+        action.game,
+        ...state.games,
+      ]).sort((a, b) => a.title.localeCompare(b.title));
       return {
         ...state,
         games: nextGames,

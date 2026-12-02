@@ -8,10 +8,10 @@ mod telemetry;
 mod window;
 
 use models::{
-    ApplyNipResult, CachedDiskInventory, DesktopInfo, Dlss5DiskInspection, Dlss5OperationResult,
-    DownloadAssetResult, GithubDlssReleaseItem, InstallDlss5Request, LaunchGameRequest,
-    LaunchGameResult, LiveGpuTelemetry, NipFileImportResult, ScanFolderInput, ScanGamesResult,
-    ScannedGameProfile,
+    AppReleaseUpdateInfo, AppUpdateActionResult, ApplyNipResult, CachedDiskInventory, DesktopInfo,
+    DisplayMetrics, Dlss5DiskInspection, Dlss5OperationResult, DownloadAssetResult,
+    GithubDlssReleaseItem, InstallDlss5Request, LaunchGameRequest, LaunchGameResult,
+    LiveGpuTelemetry, NipFileImportResult, ScanFolderInput, ScanGamesResult, ScannedGameProfile,
 };
 use storage::AppPaths;
 use tauri::{Emitter, Manager};
@@ -29,6 +29,15 @@ where
 #[tauri::command]
 async fn get_desktop_info() -> Result<DesktopInfo, String> {
     run_blocking(|| AppPaths::resolve().to_desktop_info()).await
+}
+
+#[tauri::command]
+fn get_display_metrics(app: tauri::AppHandle) -> Result<DisplayMetrics, String> {
+    if let Some(win) = app.get_webview_window("main") {
+        Ok(window::read_window_display_metrics(&win))
+    } else {
+        Err("Main window is not available.".to_string())
+    }
 }
 
 #[tauri::command]
@@ -81,10 +90,16 @@ async fn pick_game_executable(timestamp: String) -> Result<Option<ScannedGamePro
 
 #[tauri::command]
 async fn scan_games_on_disk(
+    app: tauri::AppHandle,
     folders: Vec<ScanFolderInput>,
     timestamp: String,
 ) -> Result<ScanGamesResult, String> {
-    run_blocking(move || scanner::scan_all_games(&folders, &timestamp)).await
+    run_blocking(move || {
+        scanner::scan_all_games_streaming(&folders, &timestamp, |evt| {
+            let _ = app.emit("game-scan-batch", evt);
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -95,6 +110,27 @@ async fn poll_gpu_telemetry() -> Result<LiveGpuTelemetry, String> {
 #[tauri::command]
 async fn fetch_github_dlss_releases() -> Result<Vec<GithubDlssReleaseItem>, String> {
     run_blocking(downloads::fetch_nvidia_dlss_releases).await?
+}
+
+#[tauri::command]
+async fn check_app_update() -> Result<AppReleaseUpdateInfo, String> {
+    run_blocking(|| {
+        let paths = AppPaths::resolve();
+        downloads::check_ngx_inspector_release_update(&paths, env!("CARGO_PKG_VERSION"))
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn download_and_apply_app_update(
+    download_url: String,
+    asset_name: String,
+) -> Result<AppUpdateActionResult, String> {
+    run_blocking(move || {
+        let paths = AppPaths::resolve();
+        downloads::download_and_apply_app_update(&paths, &download_url, &asset_name)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -205,11 +241,24 @@ pub fn run() {
         .setup(|app| {
             if let Some(win) = app.get_webview_window("main") {
                 let _ = window::apply_native_window_appearance(&win, "dark", "mica", 100);
+                let win_for_events = win.clone();
+                win.on_window_event(move |event| {
+                    if matches!(
+                        event,
+                        tauri::WindowEvent::Resized(_)
+                            | tauri::WindowEvent::Moved(_)
+                            | tauri::WindowEvent::ScaleFactorChanged { .. }
+                    ) {
+                        let metrics = window::read_window_display_metrics(&win_for_events);
+                        let _ = win_for_events.emit("display-metrics-changed", metrics);
+                    }
+                });
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_desktop_info,
+            get_display_metrics,
             load_persisted_state,
             save_persisted_state,
             list_cached_items,
@@ -221,6 +270,8 @@ pub fn run() {
             scan_games_on_disk,
             poll_gpu_telemetry,
             fetch_github_dlss_releases,
+            check_app_update,
+            download_and_apply_app_update,
             download_dlss_version,
             sync_and_download_dependency,
             apply_nip_profile,

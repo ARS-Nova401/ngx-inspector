@@ -244,3 +244,56 @@ pub struct CachedDiskInventory {
     pub cached_dependency_ids: Vec<String>,
     pub has_nvidia_inspector: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayMetrics {
+    pub physical_width: u32,
+    pub physical_height: u32,
+    pub logical_width: u32,
+    pub logical_height: u32,
+    pub viewport_width: u32,
+    pub viewport_height: u32,
+    pub scale_factor: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanBatchProgressEvent {
+    pub drive_key: String,
+    pub scanned_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<ScannedGameProfile>,
+    pub total_found_so_far: usize,
+    pub active_drives: Vec<String>,
+    pub completed_tasks: usize,
+    pub total_tasks: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppReleaseUpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_name: String,
+    pub published_at: String,
+    pub release_url: String,
+    pub download_url: String,
+    pub asset_name: String,
+    pub asset_size_mb: String,
+    pub notes: String,
+    pub is_portable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateActionResult {
+    pub success: bool,
+    pub downloaded_path: String,
+    pub launched_installer: bool,
+    pub message: String,
+}
+

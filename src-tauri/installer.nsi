@@ -1,10 +1,10 @@
-; ngx-inspector v0.6.0 NSIS Clean Windows Installer Script (Tauri v2 Native Rust Desktop App)
-; Produces: ngx-inspector-v0.6.0-win64-setup.exe (User-scope install, zero UAC prompt, custom icon, clean uninstaller)
+; ngx-inspector v0.7.0 NSIS Clean Windows Installer Script (Tauri v2 Native Rust Desktop App)
+; Produces: ngx-inspector-v0.7.0-win64-setup.exe (User-scope install, zero UAC prompt, Desktop Shortcut & Launch prompts)
 
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.6.0"
+  !define VERSION "0.7.0"
 !endif
 
 !ifndef BIN_PATH
@@ -36,7 +36,7 @@ Unicode True
 !define MUI_ICON "${ICON_PATH}"
 !define MUI_UNICON "${ICON_PATH}"
 
-VIProductVersion "0.6.0.0"
+VIProductVersion "0.7.0.0"
 VIAddVersionKey "ProductName" "ngx-inspector"
 VIAddVersionKey "CompanyName" "ARS-Nova401"
 VIAddVersionKey "FileDescription" "ngx-inspector Clean Windows Installer"
@@ -44,15 +44,20 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "MIT License"
 
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+
+!define MUI_FINISHPAGE_RUN "$INSTDIR\ngx-inspector.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Start ngx-inspector after installation"
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-Section "Install ngx-inspector" SecMain
+Section "ngx-inspector Application (Required)" SecMain
+  SectionIn RO
   SetOutPath "$INSTDIR"
   File "/oname=ngx-inspector.exe" "${BIN_PATH}"
   File /nonfatal "${LICENSE_PATH}"
@@ -80,6 +85,16 @@ Section "Install ngx-inspector" SecMain
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ngx-inspector" "NoRepair" 1
 SectionEnd
 
+Section "Create Desktop Shortcut" SecDesktop
+  SetOutPath "$INSTDIR"
+  CreateShortCut "$DESKTOP\ngx-inspector.lnk" "$INSTDIR\ngx-inspector.exe" "" "$INSTDIR\ngx-inspector.exe" 0
+SectionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Installs the ngx-inspector desktop application, Start Menu entry, and clean uninstaller."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Creates a shortcut to ngx-inspector on your Windows Desktop."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
+
 Section "Uninstall"
   Delete "$INSTDIR\ngx-inspector.exe"
   Delete "$INSTDIR\installed.mode"
@@ -88,6 +103,7 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 
+  Delete "$DESKTOP\ngx-inspector.lnk"
   Delete "$SMPROGRAMS\ngx-inspector\ngx-inspector.lnk"
   RMDir "$SMPROGRAMS\ngx-inspector"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ngx-inspector"

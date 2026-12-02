@@ -34,7 +34,7 @@ interface OnboardingModalProps {
   selectedGpuId: RtxGpuSpec['id'];
   detectedGpuAdapterName: string;
   gpuPresetOptionalEnabled: boolean;
-  distributionMode: DistributionMode;
+  distributionMode?: DistributionMode;
   showDlssOverlay: boolean;
   showPerfOverlay: boolean;
   weeklyDlssAutoUpdate: boolean;
@@ -46,7 +46,7 @@ interface OnboardingModalProps {
   onSetViewComplexity: (complexity: ViewComplexity) => void;
   onSetSelectedGpu: (gpuId: RtxGpuSpec['id']) => void;
   onSetGpuPresetOptional: (enabled: boolean) => void;
-  onSetDistributionMode: (mode: DistributionMode) => void;
+  onSetDistributionMode?: (mode: DistributionMode) => void;
   onSetShowDlssOverlay: (visible: boolean) => void;
   onSetShowPerfOverlay: (visible: boolean) => void;
   onSetWeeklyDlssAutoUpdate: (enabled: boolean) => void;
@@ -64,7 +64,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   selectedGpuId,
   detectedGpuAdapterName,
   gpuPresetOptionalEnabled,
-  distributionMode,
   showDlssOverlay,
   showPerfOverlay,
   weeklyDlssAutoUpdate,
@@ -76,7 +75,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   onSetViewComplexity,
   onSetSelectedGpu,
   onSetGpuPresetOptional,
-  onSetDistributionMode,
   onSetShowDlssOverlay,
   onSetShowPerfOverlay,
   onSetWeeklyDlssAutoUpdate,
@@ -288,12 +286,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   </div>
                 </div>
 
-                {/* High-DPI + Windows Aero + Portable Mode */}
+                {/* High-DPI + Windows Aero / Mica Translucency */}
                 <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
                   <div className="text-xs font-bold">
-                    High-DPI Scaling &amp; Windows Footprint
+                    Real-Time High-DPI &amp; Windows Aero Glass
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 gap-1.5">
                     {(['auto', 100, 125, 150] as const).map((preset) => (
                       <button
                         key={String(preset)}
@@ -309,45 +307,31 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         {preset === 'auto' ? `Auto (${dpi.autoDetectedScale}%)` : `${preset}%`}
                       </button>
                     ))}
-                    <button
-                      type="button"
-                      aria-pressed={aeroEffect === 'mica'}
-                      onClick={() => onSetAeroEffect(aeroEffect === 'mica' ? 'off' : 'mica')}
-                      className={`col-span-2 py-1.5 min-h-[36px] text-xs rounded-lg border cursor-pointer ${
-                        aeroEffect !== 'off'
-                          ? 'border-lime-600 bg-lime-50 dark:bg-lime-950/35 text-lime-800 dark:text-lime-300 font-semibold'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      {aeroEffect !== 'off' ? 'Aero Mica Glass: On' : 'Aero Glass: Off'}
-                    </button>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 pt-1">
-                    <button
-                      type="button"
-                      aria-pressed={distributionMode === 'portable'}
-                      onClick={() => onSetDistributionMode('portable')}
-                      className={`py-2 px-2.5 min-h-[38px] text-xs rounded-lg border cursor-pointer ${
-                        distributionMode === 'portable'
-                          ? 'border-lime-600 bg-lime-50 dark:bg-lime-950/35 text-lime-800 dark:text-lime-300 font-semibold'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      Portable .exe
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={distributionMode === 'installer'}
-                      onClick={() => onSetDistributionMode('installer')}
-                      className={`py-2 px-2.5 min-h-[38px] text-xs rounded-lg border cursor-pointer ${
-                        distributionMode === 'installer'
-                          ? 'border-lime-600 bg-lime-50 dark:bg-lime-950/35 text-lime-800 dark:text-lime-300 font-semibold'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      Windows Installer
-                    </button>
+                    {(
+                      [
+                        { id: 'off', label: 'Solid Flat' },
+                        { id: 'subtle', label: 'Subtle Glass' },
+                        { id: 'mica', label: 'Windows Mica' },
+                        { id: 'acrylic', label: 'Aero Acrylic' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={aeroEffect === opt.id}
+                        onClick={() => onSetAeroEffect(opt.id)}
+                        className={`py-2 px-2.5 min-h-[36px] text-xs rounded-lg border cursor-pointer ${
+                          aeroEffect === opt.id
+                            ? 'border-lime-600 bg-lime-50 dark:bg-lime-950/35 text-lime-800 dark:text-lime-300 font-semibold'
+                            : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>

@@ -1,10 +1,13 @@
-use crate::models::{DownloadAssetResult, GithubDlssReleaseItem};
+use crate::models::{
+    AppReleaseUpdateInfo, AppUpdateActionResult, DownloadAssetResult, GithubDlssReleaseItem,
+};
 use crate::storage::AppPaths;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-const USER_AGENT: &str = "ngx-inspector/0.6.0 (https://github.com/ARS-Nova401/ngx-inspector)";
+const USER_AGENT: &str = "ngx-inspector/0.7.0 (https://github.com/ARS-Nova401/ngx-inspector)";
 
 pub fn fetch_nvidia_dlss_releases() -> Result<Vec<GithubDlssReleaseItem>, String> {
     let url = "https://api.github.com/repos/NVIDIA/DLSS/releases?per_page=10";
@@ -893,3 +896,277 @@ pub fn sanitize_segment(input: &str) -> String {
         })
         .collect()
 }
+
+fn parse_semver_parts(ver: &str) -> Vec<u64> {
+    ver.trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['.', '-', '+'])
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+fn is_newer_semver(candidate: &str, current: &str) -> bool {
+    let a = parse_semver_parts(candidate);
+    let b = parse_semver_parts(current);
+    let max_len = a.len().max(b.len());
+    for i in 0..max_len {
+        let av = a.get(i).copied().unwrap_or(0);
+        let bv = b.get(i).copied().unwrap_or(0);
+        if av != bv {
+            return av > bv;
+        }
+    }
+    false
+}
+
+/// Queries https://api.github.com/repos/ARS-Nova401/ngx-inspector/releases for the newest
+/// main-branch release and selects the matching Portable or Setup Windows x64 executable.
+pub fn check_ngx_inspector_release_update(
+    paths: &AppPaths,
+    current_version: &str,
+) -> Result<AppReleaseUpdateInfo, String> {
+    let url = "https://api.github.com/repos/ARS-Nova401/ngx-inspector/releases?per_page=8";
+    let resp = ureq::get(url)
+        .set("User-Agent", USER_AGENT)
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| format!("Failed checking ngx-inspector GitHub Releases: {e}"))?;
+
+    let releases: Vec<serde_json::Value> = resp
+        .into_json()
+        .map_err(|e| format!("Failed parsing ngx-inspector release JSON: {e}"))?;
+
+    let chosen = releases
+        .into_iter()
+        .filter(|rel| {
+            let draft = rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+            let prerelease = rel
+                .get("prerelease")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let target = rel
+                .get("target_commitish")
+                .and_then(|v| v.as_str())
+                .unwrap_or("main");
+            !draft && !prerelease && (target.eq_ignore_ascii_case("main") || target.len() >= 7)
+        })
+        .max_by(|a, b| {
+            let ta = a.get("tag_name").and_then(|v| v.as_str()).unwrap_or("0.0.0");
+            let tb = b.get("tag_name").and_then(|v| v.as_str()).unwrap_or("0.0.0");
+            parse_semver_parts(ta).cmp(&parse_semver_parts(tb))
+        });
+
+    let Some(rel) = chosen else {
+        return Ok(AppReleaseUpdateInfo {
+            current_version: current_version.to_string(),
+            latest_version: current_version.to_string(),
+            update_available: false,
+            release_name: format!("ngx-inspector v{current_version}"),
+            published_at: "Up to date".to_string(),
+            release_url: "https://github.com/ARS-Nova401/ngx-inspector/releases".to_string(),
+            download_url: String::new(),
+            asset_name: String::new(),
+            asset_size_mb: String::new(),
+            notes: "No newer release published on GitHub yet.".to_string(),
+            is_portable: paths.is_portable,
+        });
+    };
+
+    let raw_tag = rel
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(current_version)
+        .trim();
+    let latest_version = raw_tag.trim_start_matches(['v', 'V']).to_string();
+    let update_available = is_newer_semver(&latest_version, current_version);
+
+    let release_name = rel
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(raw_tag)
+        .to_string();
+
+    let published_at = rel
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(10)
+        .collect::<String>();
+
+    let release_url = rel
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/ARS-Nova401/ngx-inspector/releases/latest")
+        .to_string();
+
+    let notes = rel
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .lines()
+        .map(|l| {
+            l.trim()
+                .trim_start_matches('#')
+                .trim_start_matches(['-', '*'])
+                .replace("**", "")
+                .replace("__", "")
+                .replace('`', "")
+                .trim()
+                .to_string()
+        })
+        .filter(|l| !l.is_empty())
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" · ");
+
+    let mut download_url = String::new();
+    let mut asset_name = String::new();
+    let mut asset_size_mb = String::new();
+
+    if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
+        let preferred_suffix = if paths.is_portable {
+            "portable.exe"
+        } else {
+            "setup.exe"
+        };
+        let picked = assets
+            .iter()
+            .find(|a| {
+                a.get("name")
+                    .and_then(|v| v.as_str())
+                    .map(|n| n.to_lowercase().ends_with(preferred_suffix))
+                    .unwrap_or(false)
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    a.get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|n| n.to_lowercase().ends_with(".exe"))
+                        .unwrap_or(false)
+                })
+            });
+
+        if let Some(asset) = picked {
+            asset_name = asset
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            download_url = asset
+                .get("browser_download_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if let Some(bytes) = asset.get("size").and_then(|v| v.as_u64()) {
+                asset_size_mb = format!("{:.1} MB", (bytes as f64) / (1024.0 * 1024.0));
+            }
+        }
+    }
+
+    Ok(AppReleaseUpdateInfo {
+        current_version: current_version.to_string(),
+        latest_version,
+        update_available,
+        release_name,
+        published_at: if published_at.is_empty() {
+            "Latest".to_string()
+        } else {
+            published_at
+        },
+        release_url,
+        download_url,
+        asset_name,
+        asset_size_mb,
+        notes: if notes.is_empty() {
+            "Official Windows x64 build from ARS-Nova401/ngx-inspector main branch.".to_string()
+        } else {
+            notes
+        },
+        is_portable: paths.is_portable,
+    })
+}
+
+/// Downloads the verified Windows x64 update binary from ARS-Nova401/ngx-inspector Releases,
+/// validates its MZ PE header, and launches the NSIS Setup wizard (or new Portable build).
+pub fn download_and_apply_app_update(
+    paths: &AppPaths,
+    download_url: &str,
+    asset_name: &str,
+) -> Result<AppUpdateActionResult, String> {
+    let trimmed_url = download_url.trim();
+    if !trimmed_url.starts_with("https://github.com/ARS-Nova401/ngx-inspector/releases/download/")
+        && !trimmed_url.starts_with("https://objects.githubusercontent.com/")
+    {
+        return Err(
+            "Refused update download: URL must originate from official ARS-Nova401/ngx-inspector GitHub Releases."
+                .to_string(),
+        );
+    }
+
+    let mut clean_name = sanitize_segment(asset_name.trim());
+    if clean_name.is_empty() || !clean_name.to_lowercase().ends_with(".exe") {
+        clean_name = if paths.is_portable {
+            "ngx-inspector-win64-portable-update.exe".to_string()
+        } else {
+            "ngx-inspector-win64-setup-update.exe".to_string()
+        };
+    }
+
+    let dst_dir = if paths.is_portable {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| paths.cache_dir.join("updates"))
+    } else {
+        std::env::temp_dir().join("ngx-inspector-updates")
+    };
+
+    fs::create_dir_all(&dst_dir)
+        .map_err(|e| format!("Failed creating update staging directory: {e}"))?;
+
+    let mut dst_path = dst_dir.join(&clean_name);
+    if let Ok(cur_exe) = std::env::current_exe() {
+        if cur_exe == dst_path {
+            dst_path = dst_dir.join(format!("updated_{clean_name}"));
+        }
+    }
+
+    download_file_checked(trimmed_url, &dst_path, true)?;
+
+    let mut launched_installer = false;
+    if let Ok(_child) = Command::new(&dst_path).spawn() {
+        launched_installer = true;
+    }
+
+    let msg = if paths.is_portable {
+        if launched_installer {
+            format!(
+                "Downloaded and launched {} in {}. You can now close this older portable window.",
+                dst_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&clean_name),
+                dst_dir.display()
+            )
+        } else {
+            format!("Downloaded portable update to {}.", dst_path.display())
+        }
+    } else if launched_installer {
+        format!(
+            "Downloaded and started installer {}. Follow the setup prompt to complete the update.",
+            clean_name
+        )
+    } else {
+        format!("Downloaded installer to {}.", dst_path.display())
+    };
+
+    Ok(AppUpdateActionResult {
+        success: true,
+        downloaded_path: dst_path.to_string_lossy().to_string(),
+        launched_installer,
+        message: msg,
+    })
+}
+

@@ -1,9 +1,10 @@
 use crate::models::{
-    GameDlss5Payload, ScanFolderInput, ScanGamesResult, ScannedGameProfile,
+    GameDlss5Payload, ScanBatchProgressEvent, ScanFolderInput, ScanGamesResult, ScannedGameProfile,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Known non-game Steam AppIDs & Windows helper tools that should never pollute a game library.
 const IGNORED_STEAM_APPIDS: &[&str] = &[
@@ -217,19 +218,73 @@ pub fn pick_game_exe_dialog(timestamp: &str) -> Option<ScannedGameProfile> {
     build_profile_from_exe(&exe_path, "Custom", None, None, timestamp)
 }
 
-pub fn scan_all_games(folders: &[ScanFolderInput], timestamp: &str) -> ScanGamesResult {
-    let mut results: Vec<ScannedGameProfile> = Vec::new();
-    let mut seen_install_keys: HashSet<String> = HashSet::new();
-    let mut folder_counts: HashMap<String, usize> = HashMap::new();
-    let mut scanned_folder_count = 0usize;
+/// Extracts a normalized physical drive / network share key so folders on DIFFERENT drives
+/// scan concurrently in parallel while folders on the SAME drive (especially HDDs) are strictly
+/// serialized on a single worker thread to prevent disk head thrashing.
+pub fn extract_drive_key(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let trimmed = raw.trim_start_matches(r"\\?\");
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return format!("{}:", (bytes[0] as char).to_ascii_uppercase());
+    }
+    if let Some(unc) = trimmed.strip_prefix(r"\\") {
+        let mut parts = unc.split('\\').filter(|s| !s.is_empty());
+        if let (Some(server), Some(share)) = (parts.next(), parts.next()) {
+            return format!(r"\\{}\{}", server.to_uppercase(), share.to_uppercase());
+        }
+    }
+    let posix = path.to_string_lossy();
+    if posix.starts_with('/') {
+        let segs: Vec<&str> = posix.split('/').filter(|s| !s.is_empty()).collect();
+        if segs.len() >= 2 && matches!(segs[0], "mnt" | "media" | "Volumes") {
+            return format!("/{}/{}", segs[0], segs[1].to_lowercase());
+        }
+    }
+    "ROOT".to_string()
+}
 
+#[derive(Clone)]
+enum DriveScanTask {
+    SteamLibrary {
+        lib_root: PathBuf,
+        matching_folder_ids: Vec<String>,
+    },
+    ManifestGame {
+        launcher: String,
+        game_dir: PathBuf,
+        title: Option<String>,
+        explicit_exe: Option<PathBuf>,
+        credit_folder_id: Option<String>,
+    },
+    Directory {
+        folder: ScanFolderInput,
+    },
+}
+
+pub fn scan_all_games(folders: &[ScanFolderInput], timestamp: &str) -> ScanGamesResult {
+    scan_all_games_streaming(folders, timestamp, |_| {})
+}
+
+pub fn scan_all_games_streaming<F>(
+    folders: &[ScanFolderInput],
+    timestamp: &str,
+    on_batch: F,
+) -> ScanGamesResult
+where
+    F: Fn(ScanBatchProgressEvent) + Send + Sync,
+{
     let enabled_launchers: HashSet<String> = folders
         .iter()
         .filter(|f| f.enabled)
         .map(|f| f.launcher.to_lowercase())
         .collect();
 
-    // 1. Steam ACF Manifest Scanner (most accurate: gets real title, real Steam AppID for cover art, and exact installdir)
+    let mut tasks_by_drive: BTreeMap<String, Vec<DriveScanTask>> = BTreeMap::new();
+    let mut covered_steam_commons: HashSet<String> = HashSet::new();
+    let mut extra_scanned_sources = 0usize;
+
+    // 1. Plan Steam ACF Manifest Libraries per physical drive
     if enabled_launchers.contains("steam") {
         let mut steam_lib_roots: Vec<PathBuf> = Vec::new();
         for root in find_steam_roots() {
@@ -239,7 +294,6 @@ pub fn scan_all_games(folders: &[ScanFolderInput], timestamp: &str) -> ScanGames
                 }
             }
         }
-        // Also derive steam library root whether user pointed to ...\steamapps\common, ...\steamapps, or the library root itself
         for f in folders.iter().filter(|f| f.enabled && f.launcher == "Steam") {
             let p = PathBuf::from(&f.path);
             let leaf = p
@@ -265,82 +319,44 @@ pub fn scan_all_games(folders: &[ScanFolderInput], timestamp: &str) -> ScanGames
 
         for lib_root in steam_lib_roots {
             let steamapps = lib_root.join("steamapps");
-            let common = steamapps.join("common");
             if !steamapps.exists() {
                 continue;
             }
-            scanned_folder_count += 1;
-            let mut found_here = 0usize;
-
-            if let Ok(entries) = fs::read_dir(&steamapps) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    let name = p
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_lowercase();
-                    if !name.starts_with("appmanifest_") || !name.ends_with(".acf") {
-                        continue;
-                    }
-                    let Ok(content) = fs::read_to_string(&p) else {
-                        continue;
-                    };
-                    let Some(appid) = extract_vdf_value(&content, "appid") else {
-                        continue;
-                    };
-                    let Some(title) = extract_vdf_value(&content, "name") else {
-                        continue;
-                    };
-                    let Some(installdir) = extract_vdf_value(&content, "installdir") else {
-                        continue;
-                    };
-
-                    if is_ignored_steam_app(&appid, &title) {
-                        continue;
-                    }
-
-                    let game_dir = common.join(&installdir);
-                    if !game_dir.exists() || !game_dir.is_dir() {
-                        continue;
-                    }
-
-                    let key = normalize_path_str(&game_dir).to_lowercase();
-                    if seen_install_keys.contains(&key) {
-                        continue;
-                    }
-
-                    if let Some(exe_path) = pick_primary_game_exe(&game_dir, &title, 4) {
-                        if let Some(profile) = build_profile_from_exe(
-                            &exe_path,
-                            "Steam",
-                            Some(title),
-                            Some(appid),
-                            timestamp,
-                        ) {
-                            seen_install_keys.insert(key);
-                            results.push(profile);
-                            found_here += 1;
-                        }
-                    }
-                }
-            }
-
+            let common = steamapps.join("common");
             let common_key = normalize_path_str(&common).to_lowercase();
-            for f in folders.iter().filter(|f| f.enabled && f.launcher == "Steam") {
-                if normalize_path_str(Path::new(&f.path)).to_lowercase() == common_key {
-                    *folder_counts.entry(f.id.clone()).or_insert(0) += found_here;
-                }
-            }
+            covered_steam_commons.insert(common_key.clone());
+
+            let matching_folder_ids: Vec<String> = folders
+                .iter()
+                .filter(|f| {
+                    f.enabled
+                        && f.launcher == "Steam"
+                        && normalize_path_str(Path::new(&f.path)).to_lowercase() == common_key
+                })
+                .map(|f| f.id.clone())
+                .collect();
+
+            let drive = extract_drive_key(&lib_root);
+            tasks_by_drive
+                .entry(drive)
+                .or_default()
+                .push(DriveScanTask::SteamLibrary {
+                    lib_root,
+                    matching_folder_ids,
+                });
         }
     }
 
-    // 2. Epic Games Manifest Scanner (C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests\*.item)
+    // 2. Plan Epic Games Manifests -> dispatch each game inspection to the drive where it is actually installed!
     if enabled_launchers.contains("epic games") {
         let manifests_dir = PathBuf::from(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests");
         if manifests_dir.exists() {
-            scanned_folder_count += 1;
-            let mut epic_found = 0usize;
+            extra_scanned_sources += 1;
+            let first_epic_id = folders
+                .iter()
+                .find(|f| f.enabled && f.launcher == "Epic Games")
+                .map(|f| f.id.clone());
+
             if let Ok(entries) = fs::read_dir(&manifests_dir) {
                 for entry in entries.flatten() {
                     let p = entry.path();
@@ -365,53 +381,40 @@ pub fn scan_all_games(folders: &[ScanFolderInput], timestamp: &str) -> ScanGames
                         continue;
                     }
                     let game_dir = PathBuf::from(install_loc);
-                    if !game_dir.exists() {
-                        continue;
-                    }
-                    let key = normalize_path_str(&game_dir).to_lowercase();
-                    if seen_install_keys.contains(&key) {
-                        continue;
-                    }
-
                     let launch_exe = json
                         .get("LaunchExecutable")
                         .and_then(|v| v.as_str())
-                        .map(|rel| game_dir.join(rel))
-                        .filter(|p| p.exists() && p.is_file());
+                        .map(|rel| game_dir.join(rel));
 
-                    let exe_path =
-                        launch_exe.or_else(|| pick_primary_game_exe(&game_dir, &display_name, 4));
-
-                    if let Some(exe) = exe_path {
-                        if let Some(profile) = build_profile_from_exe(
-                            &exe,
-                            "Epic Games",
-                            Some(display_name),
-                            None,
-                            timestamp,
-                        ) {
-                            seen_install_keys.insert(key);
-                            results.push(profile);
-                            epic_found += 1;
-                        }
-                    }
+                    let drive = extract_drive_key(&game_dir);
+                    tasks_by_drive
+                        .entry(drive)
+                        .or_default()
+                        .push(DriveScanTask::ManifestGame {
+                            launcher: "Epic Games".to_string(),
+                            game_dir,
+                            title: Some(display_name),
+                            explicit_exe: launch_exe,
+                            credit_folder_id: first_epic_id.clone(),
+                        });
                 }
-            }
-            if let Some(first_epic) = folders.iter().find(|f| f.enabled && f.launcher == "Epic Games")
-            {
-                *folder_counts.entry(first_epic.id.clone()).or_insert(0) += epic_found;
             }
         }
     }
 
-    // 3. GOG Registry Scanner
+    // 3. Plan GOG Registry Entries -> dispatch each game inspection to its target physical drive!
     #[cfg(windows)]
     if enabled_launchers.contains("gog") {
         use winreg::enums::HKEY_LOCAL_MACHINE;
         use winreg::RegKey;
         let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
         if let Ok(gog_root) = hklm.open_subkey(r"SOFTWARE\WOW6432Node\GOG.com\Games") {
-            let mut gog_found = 0usize;
+            extra_scanned_sources += 1;
+            let first_gog_id = folders
+                .iter()
+                .find(|f| f.enabled && f.launcher == "GOG")
+                .map(|f| f.id.clone());
+
             for sub_name in gog_root.enum_keys().flatten() {
                 if let Ok(sub) = gog_root.open_subkey(&sub_name) {
                     let path_str: String = sub.get_value("path").unwrap_or_default();
@@ -421,147 +424,427 @@ pub fn scan_all_games(folders: &[ScanFolderInput], timestamp: &str) -> ScanGames
                         continue;
                     }
                     let game_dir = PathBuf::from(&path_str);
-                    if !game_dir.exists() {
-                        continue;
-                    }
-                    let key = normalize_path_str(&game_dir).to_lowercase();
-                    if seen_install_keys.contains(&key) {
-                        continue;
-                    }
-                    let exe_path = if !exe_str.is_empty() && Path::new(&exe_str).exists() {
-                        Some(PathBuf::from(&exe_str))
+                    let explicit_exe = if exe_str.is_empty() {
+                        None
                     } else {
-                        pick_primary_game_exe(&game_dir, &title, 4)
+                        Some(PathBuf::from(&exe_str))
                     };
-                    if let Some(exe) = exe_path {
-                        if let Some(profile) = build_profile_from_exe(
-                            &exe,
-                            "GOG",
-                            if title.is_empty() { None } else { Some(title) },
-                            None,
-                            timestamp,
-                        ) {
-                            seen_install_keys.insert(key);
-                            results.push(profile);
-                            gog_found += 1;
-                        }
-                    }
+                    let drive = extract_drive_key(&game_dir);
+                    tasks_by_drive
+                        .entry(drive)
+                        .or_default()
+                        .push(DriveScanTask::ManifestGame {
+                            launcher: "GOG".to_string(),
+                            game_dir,
+                            title: if title.is_empty() { None } else { Some(title) },
+                            explicit_exe,
+                            credit_folder_id: first_gog_id.clone(),
+                        });
                 }
-            }
-            if let Some(first_gog) = folders.iter().find(|f| f.enabled && f.launcher == "GOG") {
-                *folder_counts.entry(first_gog.id.clone()).or_insert(0) += gog_found;
             }
         }
     }
 
-    // 4. Generic Directory Scanner for Xbox (MicrosoftGame.config), Battle.net, Custom, and any remaining folders
+    // 4. Plan Xbox, Battle.net, Custom, and non-ACF folders per physical drive
     for folder in folders.iter().filter(|f| f.enabled) {
         let root = PathBuf::from(&folder.path);
         if !root.exists() || !root.is_dir() {
             continue;
         }
-        scanned_folder_count += 1;
-        let mut count_for_folder = 0usize;
-
-        // First check if a Custom folder ITSELF is a single game's install root (e.g. D:\Games\Cyberpunk 2077 or Unreal root)
-        if folder.launcher == "Custom" && is_single_game_install_root(&root) {
-            let root_key = normalize_path_str(&root).to_lowercase();
-            if !seen_install_keys.contains(&root_key) {
-                let folder_title = root
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Custom Game")
-                    .to_string();
-                if !is_ignored_title(&folder_title) {
-                    let picked = parse_xbox_game_dir(&root)
-                        .or_else(|| {
-                            pick_primary_game_exe(&root, &folder_title, 4)
-                                .map(|exe| (folder_title.clone(), exe))
-                        });
-                    if let Some((resolved_title, direct_exe)) = picked {
-                        if let Some(profile) = build_profile_from_exe(
-                            &direct_exe,
-                            &folder.launcher,
-                            Some(resolved_title),
-                            None,
-                            timestamp,
-                        ) {
-                            seen_install_keys.insert(root_key);
-                            results.push(profile);
-                            count_for_folder += 1;
-                            *folder_counts.entry(folder.id.clone()).or_insert(0) += count_for_folder;
-                            continue;
-                        }
-                    }
-                }
-            } else {
-                continue;
-            }
+        // Avoid double-walking a Steam common directory on HDDs if already covered by fast .acf manifest parsing
+        let norm_lower = normalize_path_str(&root).to_lowercase();
+        if folder.launcher == "Steam" && covered_steam_commons.contains(&norm_lower) {
+            continue;
         }
-
-        // Scan each immediate subdirectory as an installed game folder
-        if let Ok(entries) = fs::read_dir(&root) {
-            for entry in entries.flatten() {
-                let game_dir = entry.path();
-                if !game_dir.is_dir() {
-                    continue;
-                }
-                let dir_name = game_dir
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                if dir_name.starts_with('.') || is_ignored_title(&dir_name) {
-                    continue;
-                }
-                let key = normalize_path_str(&game_dir).to_lowercase();
-                if seen_install_keys.contains(&key) {
-                    continue;
-                }
-
-                // Special XboxGames handling: parse Content/MicrosoftGame.config to get real game .exe & display name
-                if folder.launcher == "Xbox" {
-                    if let Some((xbox_title, xbox_exe)) = parse_xbox_game_dir(&game_dir) {
-                        if let Some(profile) = build_profile_from_exe(
-                            &xbox_exe,
-                            "Xbox",
-                            Some(xbox_title),
-                            None,
-                            timestamp,
-                        ) {
-                            seen_install_keys.insert(key);
-                            results.push(profile);
-                            count_for_folder += 1;
-                            continue;
-                        }
-                    }
-                }
-
-                if let Some(exe_path) = pick_primary_game_exe(&game_dir, &dir_name, 4) {
-                    if let Some(profile) = build_profile_from_exe(
-                        &exe_path,
-                        &folder.launcher,
-                        Some(dir_name),
-                        None,
-                        timestamp,
-                    ) {
-                        seen_install_keys.insert(key);
-                        results.push(profile);
-                        count_for_folder += 1;
-                    }
-                }
-            }
-        }
-
-        *folder_counts.entry(folder.id.clone()).or_insert(0) += count_for_folder;
+        let drive = extract_drive_key(&root);
+        tasks_by_drive
+            .entry(drive)
+            .or_default()
+            .push(DriveScanTask::Directory {
+                folder: folder.clone(),
+            });
     }
 
-    results.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    let total_tasks: usize = tasks_by_drive.values().map(Vec::len).sum();
+    let all_drives: Vec<String> = tasks_by_drive.keys().cloned().collect();
+
+    struct SharedScanState {
+        results: Vec<ScannedGameProfile>,
+        seen_install_keys: HashSet<String>,
+        seen_ids: HashSet<String>,
+        folder_counts: HashMap<String, usize>,
+        scanned_folder_count: usize,
+        completed_tasks: usize,
+        active_drives: HashSet<String>,
+    }
+
+    let shared = Arc::new(Mutex::new(SharedScanState {
+        results: Vec::new(),
+        seen_install_keys: HashSet::new(),
+        seen_ids: HashSet::new(),
+        folder_counts: HashMap::new(),
+        scanned_folder_count: extra_scanned_sources,
+        completed_tasks: 0,
+        active_drives: all_drives.iter().cloned().collect(),
+    }));
+    let on_batch_ref = &on_batch;
+
+    let try_claim_dir = |shared_state: &Arc<Mutex<SharedScanState>>, dir: &Path| -> bool {
+        let key = normalize_path_str(dir).to_lowercase();
+        let Ok(mut guard) = shared_state.lock() else {
+            return false;
+        };
+        if guard.seen_install_keys.contains(&key) {
+            false
+        } else {
+            guard.seen_install_keys.insert(key);
+            true
+        }
+    };
+
+    let record_discovered = |shared_state: &Arc<Mutex<SharedScanState>>,
+                             drive_key: &str,
+                             scanned_dir: &Path,
+                             mut profile: ScannedGameProfile| {
+        let exe_key = profile.install_path.to_lowercase();
+        let dir_key = normalize_path_str(scanned_dir).to_lowercase();
+
+        let evt_opt = if let Ok(mut guard) = shared_state.lock() {
+            if exe_key != dir_key && guard.seen_install_keys.contains(&exe_key) {
+                None
+            } else {
+                guard.seen_install_keys.insert(exe_key);
+                if guard.seen_ids.contains(&profile.id) {
+                    let mut suffix = 2usize;
+                    loop {
+                        let candidate_id = format!("{}_{}", profile.id, suffix);
+                        if !guard.seen_ids.contains(&candidate_id) {
+                            profile.id = candidate_id;
+                            break;
+                        }
+                        suffix += 1;
+                    }
+                }
+                guard.seen_ids.insert(profile.id.clone());
+                guard.results.push(profile.clone());
+                let total_found = guard.results.len();
+                let mut active: Vec<String> = guard.active_drives.iter().cloned().collect();
+                active.sort();
+                Some(ScanBatchProgressEvent {
+                    drive_key: drive_key.to_string(),
+                    scanned_path: normalize_path_str(scanned_dir),
+                    game: Some(profile),
+                    total_found_so_far: total_found,
+                    active_drives: active,
+                    completed_tasks: guard.completed_tasks,
+                    total_tasks,
+                })
+            }
+        } else {
+            None
+        };
+
+        if let Some(evt) = evt_opt {
+            on_batch_ref(evt);
+        }
+    };
+
+    // Spawn 1 dedicated worker thread per distinct physical drive (e.g. C:, F:, G:, NAS)
+    // so fast SSDs never wait on slow spinning HDDs, and no single HDD ever suffers parallel head thrashing.
+    std::thread::scope(|scope| {
+        for (drive_key, drive_tasks) in tasks_by_drive {
+            let shared_clone = Arc::clone(&shared);
+            let try_claim = &try_claim_dir;
+            let record_game = &record_discovered;
+
+            scope.spawn(move || {
+                for task in drive_tasks {
+                    match task {
+                        DriveScanTask::SteamLibrary {
+                            lib_root,
+                            matching_folder_ids,
+                        } => {
+                            let steamapps = lib_root.join("steamapps");
+                            let common = steamapps.join("common");
+                            if let Ok(mut g) = shared_clone.lock() {
+                                g.scanned_folder_count += 1;
+                            }
+                            let mut found_here = 0usize;
+
+                            if let Ok(entries) = fs::read_dir(&steamapps) {
+                                for entry in entries.flatten() {
+                                    let p = entry.path();
+                                    let name = p
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("")
+                                        .to_lowercase();
+                                    if !name.starts_with("appmanifest_") || !name.ends_with(".acf")
+                                    {
+                                        continue;
+                                    }
+                                    let Ok(content) = fs::read_to_string(&p) else {
+                                        continue;
+                                    };
+                                    let Some(appid) = extract_vdf_value(&content, "appid") else {
+                                        continue;
+                                    };
+                                    let Some(title) = extract_vdf_value(&content, "name") else {
+                                        continue;
+                                    };
+                                    let Some(installdir) =
+                                        extract_vdf_value(&content, "installdir")
+                                    else {
+                                        continue;
+                                    };
+                                    if is_ignored_steam_app(&appid, &title) {
+                                        continue;
+                                    }
+                                    let game_dir = common.join(&installdir);
+                                    if !game_dir.exists() || !game_dir.is_dir() {
+                                        continue;
+                                    }
+                                    if !try_claim(&shared_clone, &game_dir) {
+                                        continue;
+                                    }
+                                    if let Some(exe_path) =
+                                        pick_primary_game_exe(&game_dir, &title, 4)
+                                    {
+                                        if let Some(profile) = build_profile_from_exe(
+                                            &exe_path,
+                                            "Steam",
+                                            Some(title),
+                                            Some(appid),
+                                            timestamp,
+                                        ) {
+                                            found_here += 1;
+                                            record_game(
+                                                &shared_clone,
+                                                &drive_key,
+                                                &game_dir,
+                                                profile,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+
+                            if let Ok(mut g) = shared_clone.lock() {
+                                for fid in matching_folder_ids {
+                                    *g.folder_counts.entry(fid).or_insert(0) += found_here;
+                                }
+                                g.completed_tasks += 1;
+                            }
+                        }
+
+                        DriveScanTask::ManifestGame {
+                            launcher,
+                            game_dir,
+                            title,
+                            explicit_exe,
+                            credit_folder_id,
+                        } => {
+                            if game_dir.exists() && try_claim(&shared_clone, &game_dir) {
+                                let lookup_title = title.as_deref().unwrap_or("");
+                                let exe_opt = explicit_exe
+                                    .filter(|p| p.exists() && p.is_file())
+                                    .or_else(|| pick_primary_game_exe(&game_dir, lookup_title, 4));
+                                if let Some(exe) = exe_opt {
+                                    if let Some(profile) = build_profile_from_exe(
+                                        &exe,
+                                        &launcher,
+                                        title,
+                                        None,
+                                        timestamp,
+                                    ) {
+                                        if let Some(fid) = &credit_folder_id {
+                                            if let Ok(mut g) = shared_clone.lock() {
+                                                *g.folder_counts.entry(fid.clone()).or_insert(0) +=
+                                                    1;
+                                            }
+                                        }
+                                        record_game(&shared_clone, &drive_key, &game_dir, profile);
+                                    }
+                                }
+                            }
+                            if let Ok(mut g) = shared_clone.lock() {
+                                g.completed_tasks += 1;
+                            }
+                        }
+
+                        DriveScanTask::Directory { folder } => {
+                            let root = PathBuf::from(&folder.path);
+                            if !root.exists() || !root.is_dir() {
+                                if let Ok(mut g) = shared_clone.lock() {
+                                    g.completed_tasks += 1;
+                                }
+                                continue;
+                            }
+                            if let Ok(mut g) = shared_clone.lock() {
+                                g.scanned_folder_count += 1;
+                            }
+                            let mut count_for_folder = 0usize;
+
+                            // Single-game Custom root (e.g. D:\Games\Cyberpunk 2077 or Unreal root)
+                            if folder.launcher == "Custom" && is_single_game_install_root(&root) {
+                                if try_claim(&shared_clone, &root) {
+                                    let folder_title = root
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("Custom Game")
+                                        .to_string();
+                                    if !is_ignored_title(&folder_title) {
+                                        let picked = parse_xbox_game_dir(&root).or_else(|| {
+                                            pick_primary_game_exe(&root, &folder_title, 4)
+                                                .map(|exe| (folder_title.clone(), exe))
+                                        });
+                                        if let Some((resolved_title, direct_exe)) = picked {
+                                            if let Some(profile) = build_profile_from_exe(
+                                                &direct_exe,
+                                                &folder.launcher,
+                                                Some(resolved_title),
+                                                None,
+                                                timestamp,
+                                            ) {
+                                                count_for_folder += 1;
+                                                record_game(
+                                                    &shared_clone,
+                                                    &drive_key,
+                                                    &root,
+                                                    profile,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Ok(mut g) = shared_clone.lock() {
+                                    *g.folder_counts.entry(folder.id.clone()).or_insert(0) +=
+                                        count_for_folder;
+                                    g.completed_tasks += 1;
+                                }
+                                continue;
+                            }
+
+                            if let Ok(entries) = fs::read_dir(&root) {
+                                for entry in entries.flatten() {
+                                    let game_dir = entry.path();
+                                    if !game_dir.is_dir() {
+                                        continue;
+                                    }
+                                    let dir_name = game_dir
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    if dir_name.starts_with('.') || is_ignored_title(&dir_name) {
+                                        continue;
+                                    }
+                                    if !try_claim(&shared_clone, &game_dir) {
+                                        continue;
+                                    }
+
+                                    if folder.launcher == "Xbox" {
+                                        if let Some((xbox_title, xbox_exe)) =
+                                            parse_xbox_game_dir(&game_dir)
+                                        {
+                                            if let Some(profile) = build_profile_from_exe(
+                                                &xbox_exe,
+                                                "Xbox",
+                                                Some(xbox_title),
+                                                None,
+                                                timestamp,
+                                            ) {
+                                                count_for_folder += 1;
+                                                record_game(
+                                                    &shared_clone,
+                                                    &drive_key,
+                                                    &game_dir,
+                                                    profile,
+                                                );
+                                                continue;
+                                            }
+                                        }
+                                    }
+
+                                    if let Some(exe_path) =
+                                        pick_primary_game_exe(&game_dir, &dir_name, 4)
+                                    {
+                                        if let Some(profile) = build_profile_from_exe(
+                                            &exe_path,
+                                            &folder.launcher,
+                                            Some(dir_name),
+                                            None,
+                                            timestamp,
+                                        ) {
+                                            count_for_folder += 1;
+                                            record_game(
+                                                &shared_clone,
+                                                &drive_key,
+                                                &game_dir,
+                                                profile,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+
+                            if let Ok(mut g) = shared_clone.lock() {
+                                *g.folder_counts.entry(folder.id.clone()).or_insert(0) +=
+                                    count_for_folder;
+                                g.completed_tasks += 1;
+                            }
+                        }
+                    }
+                }
+
+                // Mark this physical drive completed and notify progress listeners
+                let done_evt = if let Ok(mut g) = shared_clone.lock() {
+                    g.active_drives.remove(&drive_key);
+                    let mut active: Vec<String> = g.active_drives.iter().cloned().collect();
+                    active.sort();
+                    Some(ScanBatchProgressEvent {
+                        drive_key: drive_key.clone(),
+                        scanned_path: drive_key,
+                        game: None,
+                        total_found_so_far: g.results.len(),
+                        active_drives: active,
+                        completed_tasks: g.completed_tasks,
+                        total_tasks,
+                    })
+                } else {
+                    None
+                };
+                if let Some(evt) = done_evt {
+                    on_batch_ref(evt);
+                }
+            });
+        }
+    });
+
+    let mut final_state = match Arc::try_unwrap(shared) {
+        Ok(mutex) => mutex.into_inner().unwrap_or_else(|e| e.into_inner()),
+        Err(arc) => {
+            let guard = arc.lock().unwrap_or_else(|e| e.into_inner());
+            SharedScanState {
+                results: guard.results.clone(),
+                seen_install_keys: HashSet::new(),
+                seen_ids: HashSet::new(),
+                folder_counts: guard.folder_counts.clone(),
+                scanned_folder_count: guard.scanned_folder_count,
+                completed_tasks: guard.completed_tasks,
+                active_drives: HashSet::new(),
+            }
+        }
+    };
+
+    final_state
+        .results
+        .sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
 
     ScanGamesResult {
-        games: results,
-        folder_counts,
-        scanned_folder_count,
+        games: final_state.results,
+        folder_counts: final_state.folder_counts,
+        scanned_folder_count: final_state.scanned_folder_count,
     }
 }
 
@@ -812,11 +1095,13 @@ fn collect_exe_candidates(
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric())
                 .collect();
-            if !title_slug.is_empty()
+            if !title_slug.is_empty() && exe_stem == title_slug {
+                score += 150;
+            } else if !title_slug.is_empty()
                 && exe_stem.len() >= 3
                 && (title_slug.contains(&exe_stem) || exe_stem.contains(&title_slug))
             {
-                score += 65;
+                score += 55;
             }
             if depth == 0 {
                 score += 20;
@@ -853,6 +1138,15 @@ fn collect_exe_candidates(
     }
 }
 
+fn short_path_hash(path_str: &str) -> u32 {
+    let mut hash: u32 = 2_166_136_261;
+    for b in path_str.to_lowercase().bytes() {
+        hash ^= b as u32;
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    hash & 0x00FF_FFFF
+}
+
 pub fn build_profile_from_exe(
     exe_path: &Path,
     launcher: &str,
@@ -876,12 +1170,12 @@ pub fn build_profile_from_exe(
                 .replace('_', " ")
         });
 
-    let id = format!(
-        "game_{}",
-        slugify(&format!("{}_{}", title, exe_name))
-    );
-
     let install_path_norm = normalize_path_str(&exe_dir);
+    let id = format!(
+        "game_{}_{:06x}",
+        slugify(&format!("{}_{}", title, exe_name)),
+        short_path_hash(&install_path_norm)
+    );
     let pe = crate::dlss5::inspect_pe_executable(exe_path);
     let disk_inspection = crate::dlss5::inspect_game_dlss5_on_disk(
         &crate::storage::AppPaths::resolve(),
@@ -1155,9 +1449,20 @@ mod tests {
             exists_on_disk: Some(true),
         }];
 
-        let res = scan_all_games(&folders, "2026-12-01 12:00");
+        let streamed_cyberpunk = std::sync::atomic::AtomicBool::new(false);
+        let res = scan_all_games_streaming(&folders, "2026-12-01 12:00", |evt| {
+            if let Some(ref g) = evt.game {
+                if g.title == "Cyberpunk 2077" {
+                    streamed_cyberpunk.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        });
         let _ = fs::remove_dir_all(&tmp);
 
+        assert!(
+            streamed_cyberpunk.load(std::sync::atomic::Ordering::SeqCst),
+            "Streaming scanner must emit discovered Cyberpunk 2077 immediately"
+        );
         let cp = res.games.iter().find(|g| g.title == "Cyberpunk 2077");
         assert!(cp.is_some(), "Must detect Cyberpunk 2077 from Steam .acf");
         let cp = cp.unwrap();
@@ -1169,6 +1474,22 @@ mod tests {
         assert!(
             !res.games.iter().any(|g| g.title.contains("SteamVR")),
             "Must never include SteamVR in game library"
+        );
+    }
+
+    #[test]
+    fn extract_drive_key_isolates_physical_drives_and_network_shares() {
+        assert_eq!(
+            extract_drive_key(Path::new(r"C:\Program Files (x86)\Steam\steamapps\common")),
+            "C:"
+        );
+        assert_eq!(
+            extract_drive_key(Path::new(r"f:\SteamLibrary\steamapps\common")),
+            "F:"
+        );
+        assert_eq!(
+            extract_drive_key(Path::new(r"\\MyHDD4\SteamLibrary\steamapps\common")),
+            r"\\MYHDD4\STEAMLIBRARY"
         );
     }
 

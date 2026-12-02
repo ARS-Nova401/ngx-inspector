@@ -9,8 +9,11 @@
     --accent-primary: #5e9a00;
     --accent-soft: rgba(94, 154, 0, 0.12);
     --aero-blur: 20px;
-    --aero-surface-light: rgba(255, 255, 255, 0.78);
-    --aero-surface-dark: rgba(17, 23, 33, 0.78);
+    --aero-saturate: 165%;
+    --aero-light-alpha: 0.74;
+    --aero-dark-alpha: 0.74;
+    --aero-surface-light: rgba(255, 255, 255, var(--aero-light-alpha));
+    --aero-surface-dark: rgba(17, 23, 33, var(--aero-dark-alpha));
     --scrollbar-track: #e4eaf2;
     --scrollbar-thumb: rgba(100, 116, 139, 0.36);
     --scrollbar-thumb-hover: rgba(94, 154, 0, 0.68);
@@ -27,19 +30,61 @@
   html.dark {
     color-scheme: dark;
     background-color: #0d131d;
+    --aero-surface-dark: rgba(17, 23, 33, var(--aero-dark-alpha));
     --scrollbar-track: #090e16;
     --scrollbar-thumb: rgba(148, 163, 184, 0.22);
     --scrollbar-thumb-hover: rgba(132, 204, 22, 0.58);
   }
 
+  /* True Deep-Black OLED Obsidian preset (#000000 pure pixel-off black canvas & zero-blue neutral surfaces) */
   html.dark.theme-obsidian {
-    background-color: #080a0e;
-    --scrollbar-track: #06080c;
+    background-color: #000000;
+    --aero-surface-dark: rgba(7, 7, 9, var(--aero-dark-alpha));
+    --scrollbar-track: #000000;
+    --scrollbar-thumb: rgba(161, 161, 170, 0.24);
+    --scrollbar-thumb-hover: rgba(132, 204, 22, 0.62);
+    --color-slate-950: #000000;
+    --color-slate-900: #08080a;
+    --color-slate-800: #17171c;
+    --color-slate-700: #26262e;
+    --color-slate-600: #3f3f46;
+    --color-slate-500: #71717a;
+    --color-slate-400: #a1a1aa;
+    --color-slate-300: #d4d4d8;
   }
 
   html.dark.theme-graphite {
     background-color: #141619;
+    --aero-surface-dark: rgba(24, 27, 32, var(--aero-dark-alpha));
     --scrollbar-track: #101215;
+  }
+
+  html[data-aero="off"] {
+    --aero-blur: 0px;
+    --aero-saturate: 100%;
+    --aero-light-alpha: 1;
+    --aero-dark-alpha: 1;
+  }
+
+  html[data-aero="subtle"] {
+    --aero-blur: 8px;
+    --aero-saturate: 130%;
+    --aero-light-alpha: 0.9;
+    --aero-dark-alpha: 0.88;
+  }
+
+  html[data-aero="mica"] {
+    --aero-blur: 20px;
+    --aero-saturate: 165%;
+    --aero-light-alpha: 0.74;
+    --aero-dark-alpha: 0.72;
+  }
+
+  html[data-aero="acrylic"] {
+    --aero-blur: 36px;
+    --aero-saturate: 205%;
+    --aero-light-alpha: 0.56;
+    --aero-dark-alpha: 0.5;
   }
 
   body {
@@ -65,41 +110,105 @@
 /* Windows Aero / Mica glass utility layer */
 .aero-glass {
   background-color: var(--aero-surface-light);
-  backdrop-filter: blur(var(--aero-blur)) saturate(160%);
-  -webkit-backdrop-filter: blur(var(--aero-blur)) saturate(160%);
+  backdrop-filter: blur(var(--aero-blur)) saturate(var(--aero-saturate));
+  -webkit-backdrop-filter: blur(var(--aero-blur)) saturate(var(--aero-saturate));
+  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .dark .aero-glass {
   background-color: var(--aero-surface-dark);
 }
 
-.aero-mica-bg {
-  background-color: #eef2f6;
-  background-image:
-    radial-gradient(at 12% 8%, rgba(14, 165, 233, 0.09) 0px, transparent 48%),
-    radial-gradient(at 88% 12%, rgba(118, 185, 0, 0.08) 0px, transparent 44%),
-    radial-gradient(at 50% 96%, rgba(148, 163, 184, 0.14) 0px, transparent 52%);
+.dark.theme-obsidian .aero-glass {
+  border-color: #17171c;
 }
 
-.dark.theme-obsidian .aero-mica-bg {
-  background-color: #080a0e;
+.dark.theme-obsidian .aero-glass:hover {
+  border-color: #272730;
+}
+
+html[data-aero="off"] .aero-glass {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+html[data-aero="mica"] .aero-glass {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+html.dark[data-aero="mica"] .aero-glass {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+html[data-aero="acrylic"] .aero-glass {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 10px 28px -14px rgba(15, 23, 42, 0.14);
+}
+
+html.dark[data-aero="acrylic"] .aero-glass {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 12px 32px -16px rgba(0, 0, 0, 0.75);
+}
+
+.aero-mica-bg {
+  background-color: #eef2f6;
+  background-attachment: fixed;
   background-image:
-    radial-gradient(at 15% 10%, rgba(118, 185, 0, 0.07) 0px, transparent 46%),
-    radial-gradient(at 86% 18%, rgba(14, 165, 233, 0.06) 0px, transparent 46%);
+    radial-gradient(at 12% 8%, rgba(14, 165, 233, 0.11) 0px, transparent 48%),
+    radial-gradient(at 88% 12%, rgba(118, 185, 0, 0.1) 0px, transparent 44%),
+    radial-gradient(at 50% 96%, rgba(148, 163, 184, 0.16) 0px, transparent 52%);
+}
+
+html[data-aero="acrylic"] .aero-mica-bg {
+  background-image:
+    radial-gradient(at 10% 6%, rgba(14, 165, 233, 0.2) 0px, transparent 50%),
+    radial-gradient(at 88% 12%, rgba(118, 185, 0, 0.17) 0px, transparent 48%),
+    radial-gradient(at 52% 94%, rgba(56, 189, 248, 0.14) 0px, transparent 54%);
+}
+
+/* OLED Obsidian canvas remains 100% pure #000000 pixel-off black across all translucency modes */
+.dark.theme-obsidian .aero-mica-bg,
+html.dark.theme-obsidian[data-aero="mica"] .aero-mica-bg,
+html.dark.theme-obsidian[data-aero="acrylic"] .aero-mica-bg {
+  background-color: #000000;
+  background-image: none;
 }
 
 .dark.theme-slate .aero-mica-bg {
   background-color: #0d131d;
+  background-attachment: fixed;
   background-image:
-    radial-gradient(at 12% 8%, rgba(56, 189, 248, 0.09) 0px, transparent 48%),
-    radial-gradient(at 84% 16%, rgba(118, 185, 0, 0.07) 0px, transparent 45%);
+    radial-gradient(at 12% 8%, rgba(56, 189, 248, 0.11) 0px, transparent 48%),
+    radial-gradient(at 84% 16%, rgba(118, 185, 0, 0.09) 0px, transparent 45%);
+}
+
+html.dark.theme-slate[data-aero="acrylic"] .aero-mica-bg {
+  background-image:
+    radial-gradient(at 10% 8%, rgba(56, 189, 248, 0.2) 0px, transparent 52%),
+    radial-gradient(at 86% 16%, rgba(118, 185, 0, 0.16) 0px, transparent 48%),
+    radial-gradient(at 48% 92%, rgba(14, 165, 233, 0.12) 0px, transparent 50%);
 }
 
 .dark.theme-graphite .aero-mica-bg {
   background-color: #141619;
+  background-attachment: fixed;
   background-image:
-    radial-gradient(at 18% 10%, rgba(161, 161, 170, 0.08) 0px, transparent 46%),
-    radial-gradient(at 82% 88%, rgba(118, 185, 0, 0.06) 0px, transparent 45%);
+    radial-gradient(at 18% 10%, rgba(161, 161, 170, 0.1) 0px, transparent 46%),
+    radial-gradient(at 82% 88%, rgba(118, 185, 0, 0.08) 0px, transparent 45%);
+}
+
+html.dark.theme-graphite[data-aero="acrylic"] .aero-mica-bg {
+  background-image:
+    radial-gradient(at 16% 10%, rgba(212, 212, 216, 0.16) 0px, transparent 50%),
+    radial-gradient(at 84% 86%, rgba(118, 185, 0, 0.14) 0px, transparent 48%);
+}
+
+html[data-aero="off"] .aero-mica-bg,
+html.dark[data-aero="off"] .aero-mica-bg {
+  background-image: none;
 }
 
 /* Integrated theme-matched scrollbar (eliminates bright white WebView2 OS scrollbar) */

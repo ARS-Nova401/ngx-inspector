@@ -24,8 +24,7 @@ export type SettingsCategory =
   | 'dlss_downloads'
   | 'dpi_theme'
   | 'scanner'
-  | 'hardware_setup'
-  | 'eframe_source';
+  | 'hardware_setup';
 
 export type GpuSeries = 'RTX 30' | 'RTX 40' | 'RTX 50';
 
