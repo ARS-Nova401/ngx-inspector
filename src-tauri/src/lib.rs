@@ -198,10 +198,11 @@ async fn inspect_game_dlss5_status(
     game_id: String,
     install_path: String,
     executable: String,
+    steam_app_id: Option<String>,
 ) -> Result<Dlss5DiskInspection, String> {
     run_blocking(move || {
         let paths = AppPaths::resolve();
-        dlss5::inspect_game_dlss5_on_disk(&paths, &game_id, &install_path, &executable)
+        dlss5::inspect_game_dlss5_on_disk(&paths, &game_id, &install_path, &executable, steam_app_id.as_deref())
     })
     .await
 }

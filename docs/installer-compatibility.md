@@ -2,6 +2,10 @@
 
 The desktop installer identifies the renderer from the selected executable's PE imports. A bare DXGI import, a DLSS DLL, multiple rendering APIs, and dynamic loading can all leave the renderer undetermined. Select the game executable in the desktop library. A launcher can have different imports and bitness.
 
+**Install** selects the route and pinned runtime versions using a fresh disk inspection. To use the specific stack and versions in Studio, enable **Use expert stack and version selections**. A repair retains its managed stack.
+
+BioShock Remastered has a scoped Steam profile. AppID 409710, the x86 `BioshockHD.exe`, normal imports of `Direct3DCreate9` and `D3D11CreateDevice`, and a delayed DXGI import of `CreateDXGIFactory1` select the D3D11 route. The installer stages x86 ReShade as `dxgi.dll`, provider 5, and the paired x64 host. This profile needs no dgVoodoo wrapper. Other mixed-renderer builds require their own evidence. [Feeder 2.0 upstream installer](https://github.com/jlrouzies-fr/DLSS5-Feeder/releases/download/v2.0.0/Install-DLSS5Feeder.ps1)
+
 | Executable and renderer | Automatic installation | Conditions |
 | --- | --- | --- |
 | x64 DX12, native DLSS | ReShade + RenoDX DLSS5, or ReShade + OptiScaler DLSS-NR | The native SR DLL must be adjacent to the executable. For OptiScaler, one of its supported proxy names must be free and imported. Games resolving NGX exclusively in a plugin directory need a game-specific recipe. |

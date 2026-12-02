@@ -913,6 +913,21 @@ fn parse_steam_library_folders(steam_root: &Path) -> Vec<PathBuf> {
     libs
 }
 
+/// Recover Steam identity for a manually added executable inside its manifest's install directory.
+pub(crate) fn is_bioshock_steam_install(dir: &Path) -> bool {
+    for folder in dir.ancestors() {
+        let Some(common) = folder.parent() else { continue };
+        if !common.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("common")) { continue; }
+        let Some(steamapps) = common.parent() else { continue };
+        if !steamapps.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("steamapps")) { continue; }
+        let Ok(acf) = fs::read_to_string(steamapps.join("appmanifest_409710.acf")) else { continue };
+        return extract_vdf_value(&acf, "appid").as_deref() == Some("409710")
+            && extract_vdf_value(&acf, "installdir").is_some_and(|install| folder.file_name()
+                .and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(&install)));
+    }
+    false
+}
+
 fn extract_vdf_value(content: &str, key: &str) -> Option<String> {
     for line in content.lines() {
         let trimmed = line.trim();
@@ -1181,7 +1196,7 @@ pub fn build_profile_from_exe(
         &crate::storage::AppPaths::resolve(),
         &id,
         &install_path_norm,
-        &exe_name,
+        &exe_name, steam_app_id.as_deref(),
     );
 
     let manifest_path = exe_dir.join(crate::dlss5::MANIFEST_FILE);
@@ -1209,7 +1224,7 @@ pub fn build_profile_from_exe(
             || has_file_recursive(&exe_dir, "nvngx_dlss.dll", 1)
     };
 
-    let api = crate::dlss5::infer_api_from_pe_and_dir(&pe, &exe_dir).unwrap_or_else(|| "Unknown".into());
+    let api = crate::dlss5::infer_api_from_pe_and_dir(&pe, &exe_dir, &exe_name, steam_app_id.as_deref()).unwrap_or_else(|| "Unknown".into());
 
     let (is_multiplayer, anti_cheat_name) =
         detect_multiplayer_and_anticheat(&inspect_root, steam_app_id.as_deref());

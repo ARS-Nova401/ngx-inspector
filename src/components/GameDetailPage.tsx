@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
 import {
   ArrowLeft,
+  AlertTriangle,
+  Info,
   CheckCircle2,
   Download,
   FolderOpen,
@@ -48,7 +50,7 @@ interface GameDetailPageProps {
   isDesktop: boolean;
   isInstallingDlss5?: boolean;
   dlss5InstallProgress?: Dlss5InstallProgressEvent | null;
-  dlss5StatusMessage?: string | null;
+  dlss5StatusMessage?: {kind: "success" | "error" | "info"; text: string} | null;
   launchStatusNote?: string | null;
   onBackToLibrary: () => void;
   onSwitchGame: (gameId: string) => void;
@@ -64,7 +66,7 @@ interface GameDetailPageProps {
   onImportNipNative?: () => Promise<{ fileName: string; content: string } | null>;
   onOpenGameFolder?: (installPath: string) => void;
   onUpdateDlss5: (patch: Partial<GameDlss5Settings>) => void;
-  onInstallDlss5: () => void;
+  onInstallDlss5: (expert: boolean) => void;
   onUninstallDlss5: (resetDriverDrs?: boolean) => void;
   onUpdateGameDlssVersionsOnly: () => void;
   onApplyGpuOptimalDlss5: () => void;
@@ -779,12 +781,12 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
       {activeTab === 'dlss5' && (
         <div className="space-y-4">
           {dlss5StatusMessage && (
-            <div className="px-4 py-3 rounded-lg border border-lime-600/40 bg-lime-50/70 dark:bg-lime-950/25 flex items-center gap-2 text-xs text-lime-900 dark:text-lime-200">
-              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{dlss5StatusMessage}</span>
+            <div role={dlss5StatusMessage.kind === 'error' ? 'alert' : 'status'} className={`px-4 py-3 rounded-lg border flex items-center gap-2 text-xs ${dlss5StatusMessage.kind === 'error' ? 'text-red-700 dark:text-red-300 border-red-500/40' : dlss5StatusMessage.kind === 'success' ? 'text-lime-700 dark:text-lime-300 border-lime-500/40' : 'text-slate-600 dark:text-slate-300'}`}>
+              {dlss5StatusMessage.kind === 'error' ? <AlertTriangle size={16} /> : dlss5StatusMessage.kind === 'success' ? <CheckCircle2 size={16} /> : <Info size={16} />}
+              <span>{dlss5StatusMessage.text}</span>
             </div>
           )}
-          <Dlss5StudioTab
+          <Dlss5StudioTab key={game.id}
             game={game}
             activeGpu={activeGpu}
             gpuPresetOptionalEnabled={gpuPresetOptionalEnabled}

@@ -35,6 +35,7 @@ pub struct PeInspection {
     /// "x64" or "x86"
     pub architecture: String,
     pub is_valid_pe: bool,
+    profile_imports: [bool; 3],
     pub imported_dlls: Vec<String>,
 }
 
@@ -46,6 +47,7 @@ pub fn inspect_pe_executable(exe_path: &Path) -> PeInspection {
         return PeInspection {
             architecture: fallback_arch,
             is_valid_pe: false,
+            profile_imports: [false; 3],
             imported_dlls: Vec::new(),
         };
     };
@@ -54,6 +56,7 @@ pub fn inspect_pe_executable(exe_path: &Path) -> PeInspection {
         return PeInspection {
             architecture: fallback_arch,
             is_valid_pe: false,
+            profile_imports: [false; 3],
             imported_dlls: Vec::new(),
         };
     }
@@ -64,6 +67,7 @@ pub fn inspect_pe_executable(exe_path: &Path) -> PeInspection {
         return PeInspection {
             architecture: fallback_arch,
             is_valid_pe: false,
+            profile_imports: [false; 3],
             imported_dlls: Vec::new(),
         };
     }
@@ -84,6 +88,7 @@ pub fn inspect_pe_executable(exe_path: &Path) -> PeInspection {
         return PeInspection {
             architecture,
             is_valid_pe: true,
+            profile_imports: [false; 3],
             imported_dlls: Vec::new(),
         };
     }
@@ -96,6 +101,7 @@ pub fn inspect_pe_executable(exe_path: &Path) -> PeInspection {
             return PeInspection {
                 architecture,
                 is_valid_pe: true,
+                profile_imports: [false; 3],
                 imported_dlls: Vec::new(),
             };
         }
@@ -105,16 +111,10 @@ pub fn inspect_pe_executable(exe_path: &Path) -> PeInspection {
         return PeInspection {
             architecture,
             is_valid_pe: true,
+            profile_imports: [false; 3],
             imported_dlls: Vec::new(),
         };
     }
-
-    let import_rva = u32::from_le_bytes([
-        bytes[import_dir_offset],
-        bytes[import_dir_offset + 1],
-        bytes[import_dir_offset + 2],
-        bytes[import_dir_offset + 3],
-    ]);
 
     let sections_offset = opt_offset + opt_header_size;
     let mut sections: Vec<(u32, u32, u32, u32)> = Vec::new();
@@ -146,66 +146,91 @@ pub fn inspect_pe_executable(exe_path: &Path) -> PeInspection {
         sections.push((virt_addr, virt_size.max(raw_size), raw_ptr, raw_size));
     }
 
-    let rva_to_offset = |rva: u32| -> Option<usize> {
-        if rva == 0 {
-            return None;
-        }
-        for &(va, vsize, rptr, rsize) in &sections {
-            if rva >= va && rva < va.saturating_add(vsize) {
-                let delta = rva - va;
-                if delta < rsize {
-                    let off = (rptr as usize).saturating_add(delta as usize);
-                    if off < bytes.len() {
-                        return Some(off);
-                    }
-                }
+    // Every directory, descriptor, thunk and string stays within its mapped raw section.
+    let mapped = |rva: u32| -> Option<&[u8]> {
+        for &(va, _, raw, size) in &sections {
+            if rva >= va && rva - va < size {
+                let start = raw.checked_add(rva - va)? as usize;
+                let end = (raw.checked_add(size)? as usize).min(bytes.len());
+                return bytes.get(start..end);
             }
         }
         None
     };
-
+    fn word(data: &[u8], offset: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(
+            data.get(offset..offset + 4)?.try_into().ok()?,
+        ))
+    }
+    fn name(data: &[u8]) -> Option<&str> {
+        let end = data.iter().take(256).position(|&b| b == 0)?;
+        std::str::from_utf8(&data[..end]).ok()
+    }
+    let directories = import_dir_offset - 8;
+    let count = word(&bytes, directories - 4).unwrap_or(0) as usize;
     let mut imported_dlls = Vec::new();
-    let mut seen = HashSet::new();
-    if let Some(mut desc_off) = rva_to_offset(import_rva) {
-        for _ in 0..256 {
-            if desc_off + 20 > bytes.len() {
+    let mut profile_imports = [false; 3];
+    for (index, stride) in [(1, 20), (13, 32)] {
+        let dir = directories + index * 8;
+        if index >= count || dir + 8 > opt_offset + opt_header_size {
+            continue;
+        }
+        let rva = word(&bytes, dir).unwrap_or(0);
+        let size = word(&bytes, dir + 4).unwrap_or(0) as usize;
+        let Some(table) = mapped(rva).and_then(|data| data.get(..size)) else {
+            continue;
+        };
+        for descriptor in table.chunks_exact(stride).take(1024) {
+            if descriptor.iter().all(|&v| v == 0) {
                 break;
             }
-            let name_rva = u32::from_le_bytes([
-                bytes[desc_off + 12],
-                bytes[desc_off + 13],
-                bytes[desc_off + 14],
-                bytes[desc_off + 15],
-            ]);
-            let first_thunk = u32::from_le_bytes([
-                bytes[desc_off + 16],
-                bytes[desc_off + 17],
-                bytes[desc_off + 18],
-                bytes[desc_off + 19],
-            ]);
-            if name_rva == 0 && first_thunk == 0 {
-                break;
+            let delay = index == 13;
+            // Legacy VA-mode delay descriptors cannot establish the profiled RVA route.
+            if delay && word(descriptor, 0) != Some(1) {
+                continue;
             }
-            if let Some(name_off) = rva_to_offset(name_rva) {
-                let end = bytes[name_off..]
-                    .iter()
-                    .position(|&b| b == 0)
-                    .map(|len| name_off + len.min(128))
-                    .unwrap_or((name_off + 128).min(bytes.len()));
-                if let Ok(dll_str) = std::str::from_utf8(&bytes[name_off..end]) {
-                    let lower = dll_str.trim().to_lowercase();
-                    if lower.ends_with(".dll") && seen.insert(lower.clone()) {
-                        imported_dlls.push(lower);
+            let name_rva = word(descriptor, if delay { 4 } else { 12 }).unwrap_or(0);
+            let Some(dll) = mapped(name_rva).and_then(name) else {
+                continue;
+            };
+            let dll = dll.to_ascii_lowercase();
+            if !dll.ends_with(".dll") {
+                continue;
+            }
+            if !imported_dlls.contains(&dll) {
+                imported_dlls.push(dll.clone());
+            }
+            let (slot, symbol) = match (delay, dll.as_str()) {
+                (false, "d3d9.dll") => (0, "Direct3DCreate9"),
+                (false, "d3d11.dll") => (1, "D3D11CreateDevice"),
+                (true, "dxgi.dll") => (2, "CreateDXGIFactory1"),
+                _ => continue,
+            };
+            if magic != 0x010b {
+                continue;
+            }
+            let thunk = word(descriptor, if delay { 16 } else { 0 }).unwrap_or(0);
+            if let Some(thunks) = mapped(thunk) {
+                for entry in thunks.chunks_exact(4).take(4096) {
+                    let value = word(entry, 0).unwrap_or(0);
+                    if value == 0 {
+                        break;
+                    }
+                    if value & 0x80000000 == 0
+                        && mapped(value).and_then(|d| d.get(2..)).and_then(name) == Some(symbol)
+                    {
+                        profile_imports[slot] = true;
+                        break;
                     }
                 }
             }
-            desc_off += 20;
         }
     }
 
     PeInspection {
         architecture,
         is_valid_pe: true,
+        profile_imports,
         imported_dlls,
     }
 }
@@ -228,7 +253,12 @@ fn infer_arch_from_folder(dir: &Path) -> String {
     "x64".to_string()
 }
 
-pub fn infer_api_from_pe_and_dir(pe: &PeInspection, game_dir: &Path) -> Option<String> {
+pub fn infer_api_from_pe_and_dir(
+    pe: &PeInspection,
+    game_dir: &Path,
+    exe: &str,
+    steam_id: Option<&str>,
+) -> Option<String> {
     // A DXVK configuration plus a local D3D wrapper is evidence of a translated route.
     if game_dir.join("dxvk.conf").is_file()
         && ["d3d9.dll", "d3d11.dll", "dxgi.dll"].iter().any(|dll| {
@@ -236,6 +266,19 @@ pub fn infer_api_from_pe_and_dir(pe: &PeInspection, game_dir: &Path) -> Option<S
         })
     {
         return Some("DXVK".into());
+    }
+    if exe.eq_ignore_ascii_case("BioshockHD.exe")
+        && (steam_id == Some("409710") || (steam_id.is_none() && crate::scanner::is_bioshock_steam_install(game_dir)))
+        && pe.architecture == "x86"
+        && pe.profile_imports == [true; 3]
+        && !pe.imported_dlls.iter().any(|d| {
+            matches!(
+                d.as_str(),
+                "vulkan-1.dll" | "opengl32.dll" | "d3d12.dll" | "d3d10.dll" | "d3d10_1.dll"
+            )
+        })
+    {
+        return Some("DX11".into());
     }
     let candidates = [
         ("DX12", &["d3d12.dll"][..]),
@@ -271,6 +314,7 @@ pub fn inspect_game_dlss5_on_disk(
     game_id: &str,
     install_path: &str,
     executable: &str,
+    steam_id: Option<&str>,
 ) -> Dlss5DiskInspection {
     let game_dir = PathBuf::from(install_path);
     let exe_path = if executable.trim().is_empty() {
@@ -280,8 +324,8 @@ pub fn inspect_game_dlss5_on_disk(
     };
 
     let pe = inspect_pe_executable(&exe_path);
-    let detected_api =
-        infer_api_from_pe_and_dir(&pe, &game_dir).unwrap_or_else(|| "Unknown".to_string());
+    let detected_api = infer_api_from_pe_and_dir(&pe, &game_dir, executable, steam_id)
+        .unwrap_or_else(|| "Unknown".to_string());
 
     let proxy_dll_name = if pe.imported_dlls.iter().any(|d| d == "opengl32.dll") {
         "opengl32.dll".to_string()
@@ -687,8 +731,9 @@ where
     if !pe.is_valid_pe || !matches!(pe.architecture.as_str(), "x86" | "x64") {
         return Err("Select the actual x86 or x64 Windows game executable.".into());
     }
-    let effective_api = infer_api_from_pe_and_dir(&pe, &game_dir)
-        .ok_or("Renderer ambiguous or unknown; automatic installation unavailable.")?;
+    let effective_api =
+        infer_api_from_pe_and_dir(&pe, &game_dir, &req.executable, req.steam_app_id.as_deref())
+            .ok_or("Renderer ambiguous or unknown; automatic installation unavailable.")?;
     if !matches!(effective_api.as_str(), "DX9_10" | "DX11" | "DX12")
         && !(effective_api == "OpenGL" && pe.architecture == "x86")
     {
@@ -722,6 +767,27 @@ where
         "done",
     );
 
+    let mut automatic;
+    let req = if req.override_stack == "auto" {
+        automatic = req.clone();
+        let previous = fs::read(game_dir.join(MANIFEST_FILE))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<StagedManifest>(&raw).ok());
+        automatic.override_stack = previous.map(|m| m.override_stack).unwrap_or_else(|| {
+            match effective_api.as_str() {
+                "DX12" if !is_32bit && game_dir.join("nvngx_dlss.dll").is_file() => "renodx",
+                "DX9_10" => "dxvk_dlss5_feeder",
+                _ => "dlss5_dx11_bridge",
+            }
+            .into()
+        });
+        automatic.selected_dlss_sr_version = "310.9.1".into();
+        automatic.selected_dlss_neural_version = "310.9.16".into();
+        &automatic
+    } else {
+        req
+    };
+
     // Determine exact pipeline architecture required
     let native = matches!(req.override_stack.as_str(), "renodx" | "optiscaler_native");
     if native && (is_32bit || effective_api != "DX12" || !game_dir.join("nvngx_dlss.dll").is_file())
@@ -749,7 +815,8 @@ where
     {
         return Err("Selected stack does not match the executable renderer.".into());
     }
-    let wants_d3d9_wrapper = pe.imported_dlls.iter().any(|d| d == "d3d9.dll");
+    let wants_d3d9_wrapper =
+        effective_api == "DX9_10" && pe.imported_dlls.iter().any(|d| d == "d3d9.dll");
 
     // STEP 2: Verify & Auto-Fetch Required Upstream Packages
     emit(
@@ -1099,8 +1166,13 @@ where
     }
     transaction.apply()?;
     let game_dir = real_dir;
-    let inspection =
-        inspect_game_dlss5_on_disk(paths, &req.game_id, &req.install_path, &req.executable);
+    let inspection = inspect_game_dlss5_on_disk(
+        paths,
+        &req.game_id,
+        &req.install_path,
+        &req.executable,
+        req.steam_app_id.as_deref(),
+    );
 
     if !inspection.installed {
         let err_msg = format!("Post-install verification failed: {}", inspection.summary);
@@ -1197,7 +1269,7 @@ pub fn uninstall_dlss5_from_game_dir(
         fs::remove_dir_all(backup_dir.as_path()).map_err(|e| e.to_string())?;
     }
 
-    let post_inspect = inspect_game_dlss5_on_disk(paths, game_id, install_path, "");
+    let post_inspect = inspect_game_dlss5_on_disk(paths, game_id, install_path, "", None);
 
     Ok(Dlss5OperationResult {
         success: true,
@@ -1514,6 +1586,8 @@ mod tests {
         let optional = 0x98;
         let import = optional + if machine == 0x8664 { 120 } else { 104 };
         exe[import..import + 4].copy_from_slice(&0x1000u32.to_le_bytes());
+        exe[import - 12..import - 8].copy_from_slice(&16u32.to_le_bytes());
+        exe[import + 4..import + 8].copy_from_slice(&60u32.to_le_bytes());
         let section = optional + 240;
         for (offset, value) in [(8, 512u32), (12, 0x1000), (16, 512), (20, 512)] {
             exe[section + offset..section + offset + 4].copy_from_slice(&value.to_le_bytes());
@@ -1543,6 +1617,83 @@ mod tests {
             auto_download_missing: false,
         };
         (tmp, paths, req)
+    }
+
+    fn bioshock_fixture(game: &Path, req: &mut InstallDlss5Request) {
+        // PE32 layout from the reported Steam build. Functions are imported by name.
+        let mut exe = fs::read(game.join("game.exe")).unwrap();
+        fs::remove_file(game.join("game.exe")).unwrap();
+        exe[512..].fill(0);
+        fn put(data: &mut [u8], at: usize, value: u32) {
+            data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (i, (dll, symbol)) in [
+            ("d3d9.dll", "Direct3DCreate9"),
+            ("d3d11.dll", "D3D11CreateDevice"),
+            ("dxgi.dll", "CreateDXGIFactory1"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let delayed = i == 2;
+            let descriptor = if delayed { 512 + 64 } else { 512 + i * 20 };
+            let base = 144 + i * 80;
+            if delayed {
+                put(&mut exe, descriptor, 1);
+            }
+            put(
+                &mut exe,
+                descriptor + if delayed { 4 } else { 12 },
+                0x1000 + base as u32,
+            );
+            put(
+                &mut exe,
+                descriptor + if delayed { 16 } else { 0 },
+                0x1000 + base as u32 + 16,
+            );
+            put(
+                &mut exe,
+                descriptor + if delayed { 12 } else { 16 },
+                0x1000 + base as u32 + 16,
+            );
+            put(&mut exe, 512 + base + 16, 0x1000 + base as u32 + 32);
+            exe[512 + base..512 + base + dll.len()].copy_from_slice(dll.as_bytes());
+            exe[512 + base + 34..512 + base + 34 + symbol.len()].copy_from_slice(symbol.as_bytes());
+        }
+        let delay_directory = 0x98 + 96 + 13 * 8;
+        put(&mut exe, delay_directory, 0x1040);
+        put(&mut exe, delay_directory + 4, 64);
+        req.executable = "BioshockHD.exe".into();
+        req.steam_app_id = Some("409710".into());
+        req.api = "DX12".into();
+        req.override_stack = "auto".into();
+        req.selected_dlss_neural_version = "stale".into();
+        fs::write(game.join(&req.executable), exe).unwrap();
+    }
+
+    #[test]
+    fn mixed_renderer_exception_requires_complete_bioshock_signature() {
+        let (tmp, _, mut req) = game_fixture("bioshock-imports", 0x014c, "d3d9.dll", "auto");
+        let game = PathBuf::from(&req.install_path);
+        bioshock_fixture(&game, &mut req);
+        let path = game.join(&req.executable);
+        let pe = inspect_pe_executable(&path);
+        assert_eq!(pe.profile_imports, [true; 3]);
+        assert_eq!(
+            infer_api_from_pe_and_dir(&pe, &game, &req.executable, Some("409710")).as_deref(),
+            Some("DX11")
+        );
+        assert!(infer_api_from_pe_and_dir(&pe, &game, &req.executable, Some("409711")).is_none());
+        assert!(infer_api_from_pe_and_dir(&pe, &game, "other.exe", Some("409710")).is_none());
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[0x98 + 96 + 13 * 8 + 4..0x98 + 96 + 13 * 8 + 8]
+            .copy_from_slice(&u32::MAX.to_le_bytes());
+        fs::write(&path, bytes).unwrap();
+        let truncated = inspect_pe_executable(&path);
+        assert!(
+            infer_api_from_pe_and_dir(&truncated, &game, &req.executable, Some("409710")).is_none()
+        );
+        fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
@@ -1580,7 +1731,7 @@ mod tests {
         let dir = Path::new(&req.install_path);
         fs::write(dir.join("nvngx_dlss.dll"), b"present").unwrap();
         let pe = inspect_pe_executable(&dir.join("game.exe"));
-        assert_eq!(infer_api_from_pe_and_dir(&pe, dir), None);
+        assert_eq!(infer_api_from_pe_and_dir(&pe, dir, "game.exe", None), None);
         fs::remove_dir_all(tmp).unwrap();
     }
 
@@ -1616,12 +1767,30 @@ mod tests {
                 paths.deps_cache_dir = clean_cache.path().join("deps");
                 paths.dlss_cache_dir = clean_cache.path().join("dlss");
             }
-            let game = Path::new(&req.install_path);
+            let game_path = PathBuf::from(&req.install_path);
+            let game = game_path.as_path();
+            if tag == "bioshock-style-dx11" {
+                bioshock_fixture(game, &mut req);
+            }
+            if tag == "dx12-native" || tag == "legacy-dx9" {
+                req.override_stack = "auto".into();
+            }
             if arch == 0x8664 {
                 fs::write(game.join("nvngx_dlss.dll"), b"original").unwrap();
             }
             let installed = install_dlss5_to_game_dir(&paths, &req).unwrap();
             assert!(installed.success);
+            if tag == "bioshock-style-dx11" {
+                let inspection = installed.inspection.as_ref().unwrap();
+                assert_eq!(inspection.detected_api, "DX11");
+                assert_eq!(inspection.proxy_dll_name, "dxgi.dll");
+                assert_eq!(
+                    inspect_pe_executable(&game.join("dxgi.dll")).architecture,
+                    "x86"
+                );
+                assert!(!game.join("d3d9.dll").exists());
+                assert!(!game.join("dgVoodoo.conf").exists());
+            }
             if arch == 0x014c {
                 assert!(game.join("host64/dlss5-feed-host64.exe").is_file());
                 assert!(fs::read_to_string(game.join("ReShadePreset.ini"))
@@ -1691,6 +1860,7 @@ mod tests {
             "game_alan_wake_2",
             &game_dir.to_string_lossy(),
             "AlanWake2.exe",
+            None,
         );
         assert!(check.installed);
         assert_eq!(check.install_status, "external_detected");

@@ -454,6 +454,7 @@ export async function desktopImportNipFile(): Promise<NipFileImportResult | null
 
 export async function desktopInstallDlss5ToGame(
   game: GameProfile,
+  expert = false,
 ): Promise<Dlss5OperationResult | null> {
   if (!isDesktopRuntime()) return null;
   return invoke<Dlss5OperationResult>('install_dlss5_to_game', {
@@ -465,7 +466,7 @@ export async function desktopInstallDlss5ToGame(
       api: game.api,
       isMultiplayer: game.isMultiplayer,
       steamAppId: game.steamAppId,
-      overrideStack: game.dlss5.overrideStack,
+      overrideStack: expert ? game.dlss5.overrideStack : 'auto',
       selectedDlssSrVersion: game.dlss5.selectedDlssSrVersion,
       selectedDlssNeuralVersion: game.dlss5.selectedDlssNeuralVersion,
       upscalerMode: game.dlss5.upscalerMode,
@@ -481,6 +482,7 @@ export async function desktopInspectGameDlss5(
   gameId: string,
   installPath: string,
   executable: string,
+  steamAppId?: string,
 ): Promise<Dlss5DiskInspection | null> {
   if (!isDesktopRuntime()) return null;
   const raw = await invoke<{
@@ -497,6 +499,7 @@ export async function desktopInspectGameDlss5(
     inGameHotkeys: string[];
     summary: string;
   }>('inspect_game_dlss5_status', {
+    steamAppId,
     gameId,
     installPath,
     executable,

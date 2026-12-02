@@ -202,6 +202,7 @@ export type AppAction =
     }
   | {
       type: 'SET_GAME_DLSS5_DISK_STATE';
+      api?: GraphicsApi;
       gameId: string;
       installed: boolean;
       installedFiles: string[];
@@ -1345,6 +1346,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           g.id === action.gameId
             ? {
                 ...g,
+                api: action.api ?? g.api,
                 exeArchitecture: action.exeArchitecture ?? g.exeArchitecture,
                 dlss5: {
                   ...g.dlss5,

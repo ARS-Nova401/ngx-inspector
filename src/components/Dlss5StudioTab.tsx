@@ -45,7 +45,7 @@ interface Dlss5StudioTabProps {
   isInstalling?: boolean;
   installProgress?: Dlss5InstallProgressEvent | null;
   onUpdateDlss5: (patch: Partial<GameDlss5Settings>) => void;
-  onInstallDlss5: () => void;
+  onInstallDlss5: (expert: boolean) => void;
   onUninstallDlss5: (resetDriverDrs?: boolean) => void;
   onVerifyDiskStatus?: () => void;
   onLaunchGame?: (preferDirectExe?: boolean) => void;
@@ -148,7 +148,8 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
     (!(stack.id === 'renodx' || stack.id === 'optiscaler_native') ||
       (game.hasNativeDlss && game.exeArchitecture === 'x64')) &&
     (game.api !== 'OpenGL' || game.exeArchitecture === 'x86');
-  const canDeploy = isDesktop && !game.isMultiplayer && supportsStack(activeStackSpec);
+  const [expert, setExpert] = React.useState(false);
+  const canDeploy = isDesktop && !game.isMultiplayer && (!expert || supportsStack(activeStackSpec));
   const installedFiles = Array.isArray(game.dlss5.installedFiles)
     ? game.dlss5.installedFiles
     : [];
@@ -313,11 +314,15 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
               </button>
             )}
 
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={expert} onChange={e => setExpert(e.target.checked)} />
+              Use expert stack and version selections
+            </label>
             {!game.dlss5.installed ? (
               <button
                 type="button"
                 disabled={locked || isInstalling || !canDeploy}
-                onClick={onInstallDlss5}
+                onClick={() => onInstallDlss5(expert)}
                 className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 text-white dark:text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap shrink-0"
               >
                 <HardDriveDownload className="w-3.5 h-3.5" aria-hidden="true" />
@@ -348,7 +353,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                   <button
                     type="button"
                     disabled={locked || isInstalling || !canDeploy}
-                    onClick={onInstallDlss5}
+                    onClick={() => onInstallDlss5(expert)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />

@@ -202,7 +202,7 @@ export default function App() {
   const [isScanning, setIsScanning] = useState(false);
   const [scanStatusNote, setScanStatusNote] = useState<string | null>(null);
   const [launchStatusNote, setLaunchStatusNote] = useState<string | null>(null);
-  const [dlss5StatusMessage, setDlss5StatusMessage] = useState<string | null>(null);
+  const [dlss5StatusMessage, setDlss5StatusMessage] = useState<{ kind: "success" | "error" | "info"; text: string } | null>(null);
   const [isInstallingDlss5, setIsInstallingDlss5] = useState(false);
   const [dlss5InstallProgress, setDlss5InstallProgress] =
     useState<Dlss5InstallProgressEvent | null>(null);
@@ -619,11 +619,13 @@ export default function App() {
           game.id,
           game.installPath,
           game.executable,
+          game.steamAppId,
         );
         if (!inspection) return;
         dispatch({
           type: 'SET_GAME_DLSS5_DISK_STATE',
           gameId: game.id,
+          api: inspection.detectedApi,
           installed: inspection.installed && (!game.isMultiplayer || game.dlss5.multiplayerOverrideUnlocked),
           installedFiles: inspection.presentFiles,
           originalStateBackedUp: inspection.originalStateBackedUp,
@@ -635,13 +637,11 @@ export default function App() {
           timestamp: formatNow(),
         });
         if (showToast) {
-          setDlss5StatusMessage(inspection.summary);
+          setDlss5StatusMessage({kind: inspection.installStatus === "incomplete" ? "error" : "info", text: inspection.summary});
         }
       } catch (err) {
         if (showToast) {
-          setDlss5StatusMessage(
-            err instanceof Error ? err.message : 'Could not inspect game folder on disk.',
-          );
+          setDlss5StatusMessage({kind: 'error', text: err instanceof Error ? err.message : String(err)});
         }
       }
     },
@@ -775,12 +775,12 @@ export default function App() {
   );
 
   const handleInstallDlss5 = useCallback(
-    async (game: GameProfile) => {
+    async (game: GameProfile, expert: boolean) => {
       setDlss5StatusMessage(null);
       if (!isDesktop || game.isMultiplayer) {
-        setDlss5StatusMessage(game.isMultiplayer
+        setDlss5StatusMessage({kind: "error", text: game.isMultiplayer
           ? 'Automatic installation blocked for this multiplayer game.'
-          : 'Open the Windows desktop app to install files.');
+          : 'Open the Windows desktop app to install files.'});
         return;
       }
 
@@ -795,7 +795,7 @@ export default function App() {
       });
 
       try {
-        const res = await desktopInstallDlss5ToGame(game);
+        const res = await desktopInstallDlss5ToGame(game, expert);
         const cacheInventory = await desktopListCachedItems().catch(() => null);
         if (cacheInventory) {
           dispatch({
@@ -805,11 +805,13 @@ export default function App() {
           });
         }
 
-        if (res && res.success) {
+        if (!res?.success) throw new Error(res?.message ?? 'No installation result returned.');
+        if (res.success) {
           const insp = res.inspection;
           dispatch({
             type: 'SET_GAME_DLSS5_DISK_STATE',
             gameId: game.id,
+            api: insp?.detectedApi,
             installed: true,
             installedFiles: insp?.presentFiles?.length ? insp.presentFiles : res.installedFiles,
             originalStateBackedUp:
@@ -821,12 +823,10 @@ export default function App() {
             inGameHotkeys: insp?.inGameHotkeys,
             timestamp: formatNow(),
           });
-          setDlss5StatusMessage(res.message);
+          setDlss5StatusMessage({kind: "success", text: res.message});
         }
       } catch (err) {
-        setDlss5StatusMessage(
-          typeof err === 'string' ? err : err instanceof Error ? err.message : 'Failed to install DLSS 5 files to game folder.',
-        );
+        setDlss5StatusMessage({kind: "error", text: typeof err === 'string' ? err : err instanceof Error ? err.message : 'Failed to install DLSS 5 files to game folder.'});
       } finally {
         setIsInstallingDlss5(false);
         setDlss5InstallProgress(null);
@@ -883,11 +883,9 @@ export default function App() {
           resetDriverDrs,
           timestamp: formatNow(),
         });
-        if (res) setDlss5StatusMessage(res.message);
+        if (res) setDlss5StatusMessage({kind: res.success ? "success" : "error", text: res.message});
       } catch (err) {
-        setDlss5StatusMessage(
-          err instanceof Error ? err.message : 'Failed to restore original game files.',
-        );
+        setDlss5StatusMessage({kind: 'error', text: err instanceof Error ? err.message : String(err)});
       }
     },
     [isDesktop],
@@ -1285,7 +1283,7 @@ export default function App() {
                 timestamp: formatNow(),
               })
             }
-            onInstallDlss5={() => void handleInstallDlss5(selectedGame)}
+            onInstallDlss5={(expert) => void handleInstallDlss5(selectedGame, expert)}
             onUninstallDlss5={(resetDriverDrs) =>
               void handleUninstallDlss5(selectedGame, resetDriverDrs)
             }
