@@ -176,11 +176,7 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn inventory(game: &Path) -> Result<(Vec<Item>, Vec<String>), String> {
-    let mut choices = BTreeMap::new();
-    let mut keep = Vec::new();
-    let mut feeder = false;
-    let mut opti_dirs = HashSet::new();
+fn pinned_files() -> Vec<(&'static str, &'static str)> {
     let mut candidates = vec![
         ("renodx-dlss5.addon64", RENODX),
         ("renodx.addon64", RENODX),
@@ -202,7 +198,15 @@ fn inventory(game: &Path) -> Result<(Vec<Item>, Vec<String>), String> {
     ] {
         candidates.push((p, OPTISCALER));
     }
-    for (name, pin) in candidates {
+    candidates
+}
+
+fn inventory(game: &Path) -> Result<(Vec<Item>, Vec<String>), String> {
+    let mut choices = BTreeMap::new();
+    let mut keep = Vec::new();
+    let mut feeder = false;
+    let mut opti_dirs = HashSet::new();
+    for (name, pin) in pinned_files() {
         let p = check(game, name)?;
         if !p.is_file() {
             continue;
@@ -287,6 +291,23 @@ fn load(record: &Path, game: &Path, id: &str) -> Result<Record, String> {
     {
         return Err("External recovery record belongs to another directory.".into());
     }
+    let pins = pinned_files();
+    let mut seen = HashSet::new();
+    for item in &r.items {
+        let settings = matches!(
+            item.path.as_str(),
+            "OptiScaler.ini" | "host64/OptiScaler.ini" | "ReShadePreset.ini"
+        );
+        let valid_hash = |v: &str| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit());
+        let valid = if settings {
+            valid_hash(&item.sha256) && item.after.as_deref().is_some_and(valid_hash)
+        } else {
+            item.after.is_none() && pins.contains(&(item.path.as_str(), item.sha256.as_str()))
+        };
+        if !valid || !seen.insert(&item.path) {
+            return Err("Invalid external recovery inventory.".into());
+        }
+    }
     check(game, &r.folder)?;
     Ok(r)
 }
@@ -351,39 +372,62 @@ fn undo(game: &Path, receipt: &Path, r: &Record) -> Result<(), String> {
         }
         todo.push((item, saved, target));
     }
-    for (item, saved, target) in todo {
-        let held = tempfile::tempdir_in(&backup).map_err(err)?;
-        let previous = held.path().join("edited");
-        if target.exists() {
-            fs::rename(&target, &previous).map_err(err)?;
-            if !item
-                .after
-                .as_ref()
-                .is_some_and(|h| digest_file(&previous).as_ref() == Ok(h))
-            {
-                let keep = held.keep();
-                return Err(format!(
-                    "Target changed during undo; preserved at {}",
-                    keep.display()
-                ));
+    let staging = tempfile::tempdir_in(&backup).map_err(err)?;
+    let mut restored = Vec::new();
+    let mut displaced = Vec::new();
+    let result = (|| -> Result<(), String> {
+        for (index, (item, saved, target)) in todo.iter().enumerate() {
+            if target.exists() {
+                let previous = staging.path().join(index.to_string());
+                fs::rename(target, &previous).map_err(err)?;
+                displaced.push((previous.clone(), target));
+                if !item
+                    .after
+                    .as_ref()
+                    .is_some_and(|h| digest_file(&previous).as_ref() == Ok(h))
+                {
+                    return Err(format!("Target changed during undo: {}", item.path));
+                }
+            }
+            fs::hard_link(saved, target).map_err(err)?;
+            restored.push((item, target));
+        }
+        fs::remove_file(receipt).map_err(err)
+    })();
+    if let Err(failure) = result {
+        let mut conflicts = Vec::new();
+        for (index, (item, target)) in restored.into_iter().rev().enumerate() {
+            let staged = staging.path().join(format!("restored-{index}"));
+            if fs::rename(target, &staged).is_err() {
+                conflicts.push(target.display().to_string());
+            } else if digest_file(&staged).as_ref() != Ok(&item.sha256) {
+                if fs::hard_link(&staged, target).is_err() {
+                    conflicts.push(target.display().to_string());
+                }
+            } else if fs::remove_file(staged).is_err() {
+                conflicts.push(target.display().to_string());
             }
         }
-        // Same-volume hard link publishes the saved bytes atomically and fails if occupied.
-        if let Err(e) = fs::hard_link(&saved, &target) {
-            if previous.exists() && fs::hard_link(&previous, &target).is_err() {
-                return Err(format!(
-                    "Undo conflict: {e}. Preserved edited file at {}",
-                    held.keep().display()
-                ));
+        for (previous, target) in displaced.into_iter().rev() {
+            if fs::hard_link(previous, target).is_err() {
+                conflicts.push(target.display().to_string());
             }
+        }
+        if !conflicts.is_empty() {
             return Err(format!(
-                "Cannot restore {}: {e}. Backup retained.",
-                item.path
+                "{failure}. Conflicting files: {}. Preserved at {}",
+                conflicts.join(", "),
+                staging.keep().display()
             ));
         }
+        return Err(format!(
+            "Undo rolled back: {failure}. External backup retained."
+        ));
+    }
+    drop(staging);
+    for (_, saved, _) in todo {
         fs::remove_file(saved).map_err(err)?;
     }
-    fs::remove_file(receipt).map_err(err)?;
     for item in &r.items {
         for p in Path::new(&item.path).ancestors().skip(1) {
             let _ = fs::remove_dir(backup.join(p));

@@ -2659,6 +2659,31 @@ mod tests {
             b"Techniques=Custom@Custom.fx\r\n[Custom.fx]\r\nColor=1\r\n"
         );
         assert_eq!(fs::read(game.join("nvngx_dlss.dll")).unwrap(), b"original");
+        let record = paths
+            .data_dir
+            .join("external-backups")
+            .join(format!("{}.json", slugify(&req.game_id)));
+        let original_record = fs::read(&record).unwrap();
+        let mut altered: serde_json::Value = serde_json::from_slice(&original_record).unwrap();
+        altered["items"][0]["path"] = "nvngx_dlss.dll".into();
+        fs::write(&record, serde_json::to_vec(&altered).unwrap()).unwrap();
+        assert!(external::change(paths, req, "undo", &[]).is_err());
+        assert_eq!(fs::read(game.join("nvngx_dlss.dll")).unwrap(), b"original");
+        fs::write(&record, original_record).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let hold = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&preset)
+                .unwrap();
+            assert!(external::change(paths, req, "undo", &[]).is_err());
+            assert!(fs::read_to_string(game.join("OptiScaler.ini"))
+                .unwrap()
+                .contains("Enabled=false"));
+            drop(hold);
+        }
         fs::write(&addon, b"later file").unwrap();
         assert!(external::change(paths, req, "undo", &[]).is_err());
         assert_eq!(fs::read(&addon).unwrap(), b"later file");
@@ -2936,6 +2961,17 @@ mod tests {
                 #[cfg(windows)]
                 {
                     let system = system_dbghelp().unwrap();
+                    if let Some(sdk) = std::env::var_os("ProgramFiles(x86)")
+                        .map(PathBuf::from)
+                        .map(|p| p.join("Windows Kits/10/Debuggers/x64/dbghelp.dll"))
+                        .filter(|p| p.is_file())
+                    {
+                        fs::copy(&sdk, &occupied).unwrap();
+                        assert!(
+                            signed_debug_library(&occupied),
+                            "Could not verify Microsoft Windows SDK dbghelp"
+                        );
+                    }
                     fs::copy(&system, &occupied).unwrap();
                     let exe = game.join(&req.executable);
                     let original = fs::read(&exe).unwrap();
