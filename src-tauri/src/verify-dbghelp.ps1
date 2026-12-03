@@ -17,7 +17,7 @@ try {
     $chain.ChainPolicy.RevocationMode = 'NoCheck' # Secondary root inspection after Windows Authenticode trust validation.
     if ($cert.NotAfter -lt [DateTime]::Now) { $chain.ChainPolicy.VerificationTime = $cert.NotAfter.AddDays(-1) }
     if (!$chain.Build($cert)) { throw 'Identity check 19 failed' }
-    if ($chain.ChainElements[-1].Certificate.GetNameInfo('SimpleName',$false) -notlike 'Microsoft*Root*') { throw 'Identity check 20 failed' }
+    if ($chain.ChainElements[$chain.ChainElements.Count - 1].Certificate.GetNameInfo('SimpleName',$false) -notlike 'Microsoft*Root*') { throw 'Identity check 20 failed' }
 
     $r = New-Object IO.BinaryReader($f)
     function U16([long]$pos) { $f.Position=$pos; $r.ReadUInt16() }

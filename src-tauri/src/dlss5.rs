@@ -2977,6 +2977,17 @@ mod tests {
                             .unwrap();
                         assert!(same_contents(Path::new(&sdk), &occupied).unwrap());
                     }
+                    if let Some(sdk) = std::env::var_os("ProgramFiles(x86)")
+                        .map(PathBuf::from)
+                        .map(|p| p.join("Windows Kits/10/Debuggers/x64/dbghelp.dll"))
+                        .filter(|p| p.is_file())
+                    {
+                        fs::copy(&sdk, &occupied).unwrap();
+                        assert!(
+                            signed_debug_library(&occupied),
+                            "Could not verify Microsoft Windows SDK dbghelp"
+                        );
+                    }
                     fs::copy(&system, &occupied).unwrap();
                     let exe = game.join(&req.executable);
                     let original = fs::read(&exe).unwrap();
