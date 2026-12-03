@@ -1264,6 +1264,12 @@ pub fn build_profile_from_exe(
             restored_to_original_at: None,
             install_status: Some(disk_inspection.install_status),
             detected_stack_label: disk_inspection.detected_stack_label,
+            missing_files: disk_inspection.missing_files,
+            changed_files: disk_inspection.changed_files,
+            mod_loaded_status: Some(disk_inspection.mod_loaded_status),
+            mod_loaded_detail: disk_inspection.mod_loaded_detail,
+            neural_verified_status: Some(disk_inspection.neural_verified_status),
+            neural_verified_detail: disk_inspection.neural_verified_detail,
         },
     })
 }

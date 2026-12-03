@@ -1205,12 +1205,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
                       Dark Surface Tone
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 gap-2">
                       {(
                         [
                           { id: 'obsidian', label: 'OLED Obsidian' },
                           { id: 'slate', label: 'Aero Slate' },
                           { id: 'graphite', label: 'Warm Graphite' },
+                          { id: 'acrylic_dark', label: 'Dark Aero Acrylic' },
                         ] as const
                       ).map((v) => (
                         <button

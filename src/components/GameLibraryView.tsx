@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
+  AlertTriangle,
+  ArrowUpDown,
   FilePlus2,
   FolderOpen,
   FolderPlus,
@@ -21,9 +23,14 @@ import type {
   GridDensity,
   LauncherName,
   LibraryLayoutMode,
+  LibrarySortBy,
   RtxGpuSpec,
   WorkspaceWidth,
 } from '../types/domain';
+import {
+  deriveThreePartGameStatus,
+  filterAndSortLibraryGames,
+} from '../utils/diagnosticsAndStatus';
 import { getApiStackGuidance, DLSS5_MOD_STACKS } from '../utils/dlss5Engine';
 import { type ComputedDpiLayout, getWorkspaceWidthClass } from '../utils/dpiAndNip';
 import { GameArtwork } from './GameArtwork';
@@ -36,6 +43,8 @@ interface GameLibraryViewProps {
   searchQuery: string;
   launcherFilter: LauncherName | 'All';
   apiFilter: GraphicsApi | 'All';
+  dlss5Filter: boolean;
+  sortBy: LibrarySortBy;
   activeGpu: RtxGpuSpec;
   effectiveVramGb: number;
   detectedAdapterName?: string;
@@ -51,6 +60,8 @@ interface GameLibraryViewProps {
   onSetSearch: (q: string) => void;
   onSetLauncher: (launcher: LauncherName | 'All') => void;
   onSetApi: (api: GraphicsApi | 'All') => void;
+  onSetDlss5Filter: (enabled: boolean) => void;
+  onSetSortBy: (sort: LibrarySortBy) => void;
   onOpenGame: (gameId: string, initialTab?: GameDetailTab) => void;
   onLaunchGame: (game: GameProfile) => void;
   onRemoveGame: (gameId: string) => void;
@@ -95,6 +106,8 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
   searchQuery,
   launcherFilter,
   apiFilter,
+  dlss5Filter,
+  sortBy,
   activeGpu,
   effectiveVramGb,
   detectedAdapterName,
@@ -110,6 +123,8 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
   onSetSearch,
   onSetLauncher,
   onSetApi,
+  onSetDlss5Filter,
+  onSetSortBy,
   onOpenGame,
   onLaunchGame,
   onRemoveGame,
@@ -121,18 +136,12 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
   matchingProfileExes,
   onOpenProfileHubForExe,
 }) => {
-  const [dlss5ActiveOnly, setDlss5ActiveOnly] = useState(false);
-
-  const q = searchQuery.trim().toLowerCase();
-  const filteredGames = games.filter((g) => {
-    if (launcherFilter !== 'All' && g.launcher !== launcherFilter) return false;
-    if (apiFilter !== 'All' && g.api !== apiFilter) return false;
-    if (dlss5ActiveOnly && !(g.dlss5.enabled && g.dlss5.installed)) return false;
-    if (q) {
-      const hay = `${g.title} ${g.executable} ${g.launcher} ${g.api} ${g.genre} ${g.steamAppId ?? ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
+  const filteredGames = filterAndSortLibraryGames(games, {
+    searchQuery,
+    launcherFilter,
+    apiFilter,
+    dlss5ActiveOnly: dlss5Filter,
+    sortBy,
   });
 
   const gpuDisplayLabel =
@@ -347,6 +356,28 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center relative">
+              <label htmlFor="library-sort-select" className="sr-only">
+                Sort library games
+              </label>
+              <ArrowUpDown
+                className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <select
+                id="library-sort-select"
+                value={sortBy}
+                onChange={(e) => onSetSortBy(e.target.value as LibrarySortBy)}
+                className="pl-8 pr-3 py-2 min-h-[40px] text-xs rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-800"
+              >
+                <option value="title_asc">Sort: Title (A–Z)</option>
+                <option value="title_desc">Sort: Title (Z–A)</option>
+                <option value="recent">Sort: Recently Modified</option>
+                <option value="status">Sort: Install &amp; Drift Status</option>
+                <option value="launcher">Sort: Launcher</option>
+              </select>
+            </div>
+
             <label htmlFor="api-filter-select" className="sr-only">
               Filter by Graphics API
             </label>
@@ -365,15 +396,15 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
 
             <button
               type="button"
-              onClick={() => setDlss5ActiveOnly((v) => !v)}
-              aria-pressed={dlss5ActiveOnly}
-              className={`px-3 py-2 min-h-[40px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                dlss5ActiveOnly
+              onClick={() => onSetDlss5Filter(!dlss5Filter)}
+              aria-pressed={dlss5Filter}
+              className={`px-3 py-2 min-h-[40px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                dlss5Filter
                   ? 'bg-lime-50 dark:bg-lime-950/40 border-lime-600/50 text-lime-800 dark:text-lime-300 font-semibold'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
             >
-              DLSS 5 Active Only
+              Mod Files Installed
             </button>
           </div>
         </div>
@@ -476,7 +507,7 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                 onSetSearch('');
                 onSetLauncher('All');
                 onSetApi('All');
-                setDlss5ActiveOnly(false);
+                onSetDlss5Filter(false);
               }}
               className="px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 cursor-pointer"
             >
@@ -497,6 +528,7 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
           {filteredGames.map((game) => {
             const overrideCount = Object.keys(game.driverOverrides).length;
             const stackName = DLSS5_MOD_STACKS[game.dlss5.overrideStack]?.shortName ?? 'DLSS 5';
+            const threePart = deriveThreePartGameStatus(game);
             const driveLabel = extractDriveLabel(game.installPath);
             const isDense = gridDensity === 'dense';
             const isCompact = gridDensity === 'compact' || isDense;
@@ -510,7 +542,7 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
               >
                 <button
                   type="button"
-                  onClick={() => onOpenGame(game.id, 'inspector')}
+                  onClick={() => onOpenGame(game.id)}
                   className="w-full text-left focus-visible:outline-2 focus-visible:outline-lime-600 cursor-pointer block min-w-0"
                 >
                   <GameArtwork game={game} className="aspect-[460/215] w-full" />
@@ -547,17 +579,26 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                     </div>
                     {!isDense && (
                       <div className="text-xs text-slate-600 dark:text-slate-400 truncate">
-                        {game.isMultiplayer ? (
+                        {game.isMultiplayer && !game.dlss5.multiplayerOverrideUnlocked ? (
                           <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-medium">
                             <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                             <span>Multiplayer ({game.antiCheatName ?? 'Anti-Cheat'})</span>
                           </span>
-                        ) : game.dlss5.enabled && game.dlss5.installed ? (
+                        ) : threePart.needsRepair ? (
+                          <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-medium">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{threePart.overallCardSummary}</span>
+                          </span>
+                        ) : threePart.neuralRenderingVerified.state === 'verified' ? (
                           <span className="text-lime-700 dark:text-lime-400 font-medium">
-                            DLSS 5 Neural Active · {stackName}
+                            Neural Verified · {stackName}
+                          </span>
+                        ) : threePart.hasFilesOnDisk ? (
+                          <span className="text-slate-700 dark:text-slate-300 font-medium">
+                            {threePart.overallCardSummary}
                           </span>
                         ) : (
-                          <span>Original State · DLSS v{game.dlss5.selectedDlssSrVersion}</span>
+                          <span>Not Installed · DLSS v{game.dlss5.selectedDlssSrVersion}</span>
                         )}
                       </div>
                     )}
@@ -630,6 +671,7 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
         >
           {filteredGames.map((game) => {
             const overrideCount = Object.keys(game.driverOverrides).length;
+            const threePart = deriveThreePartGameStatus(game);
             return (
               <div
                 key={`list-${game.id}`}
@@ -643,7 +685,7 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                   <div className="min-w-0">
                     <button
                       type="button"
-                      onClick={() => onOpenGame(game.id, 'inspector')}
+                      onClick={() => onOpenGame(game.id)}
                       className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 hover:text-lime-700 dark:hover:text-lime-400 truncate block text-left cursor-pointer"
                     >
                       {game.title}
@@ -654,6 +696,8 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                       <span>{game.launcher}</span>
                       <span aria-hidden="true">·</span>
                       <span>{game.api === 'DX9_10' ? 'DX9/10' : game.api}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{threePart.overallCardSummary}</span>
                       <span aria-hidden="true">·</span>
                       <span>{overrideCount} overrides</span>
                       {matchingProfileExes?.has(game.executable.trim().toLowerCase()) && (
@@ -716,23 +760,38 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
           {filteredGames.map((game) => {
             const guidance = getApiStackGuidance(game.api, game.hasNativeDlss);
             const overrideCount = Object.keys(game.driverOverrides).length;
+            const threePart = deriveThreePartGameStatus(game);
             return (
               <article
                 key={`detailed-${game.id}`}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center"
               >
                 <div className="lg:col-span-3">
-                  <GameArtwork
-                    game={game}
-                    className="aspect-[460/215] w-full rounded-lg border border-slate-200/70 dark:border-slate-800"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => onOpenGame(game.id)}
+                    aria-label={`Open ${game.title} details`}
+                    className="block w-full text-left cursor-pointer"
+                  >
+                    <GameArtwork
+                      game={game}
+                      className="aspect-[460/215] w-full rounded-lg border border-slate-200/70 dark:border-slate-800"
+                    />
+                  </button>
                 </div>
 
                 <div className="lg:col-span-6 space-y-2 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => onOpenGame(game.id)}
+                      className="font-display text-lg font-bold text-slate-900 dark:text-slate-100 hover:text-lime-700 dark:hover:text-lime-400 text-left cursor-pointer"
+                    >
                       {game.title}
-                    </h2>
+                    </button>
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      · {threePart.overallCardSummary}
+                    </span>
                     {game.isMultiplayer && (
                       <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
                         · <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />

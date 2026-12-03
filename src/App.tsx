@@ -89,6 +89,10 @@ import {
   probeBrowserGpuAdapter,
 } from './utils/dlss5Engine';
 import {
+  deriveThreePartGameStatus,
+  filterAndSortLibraryGames,
+} from './utils/diagnosticsAndStatus';
+import {
   computeAutoAndEffectiveDpi,
   type DisplayEnvironment,
 } from './utils/dpiAndNip';
@@ -170,6 +174,8 @@ function serializePersistedState(state: AppState): string {
     dpiMode: state.dpiMode,
     viewComplexity: state.viewComplexity,
     libraryLayout: state.libraryLayout,
+    librarySort: state.librarySort,
+    libraryDlssFilter: state.libraryDlssFilter,
     gridDensity: state.gridDensity,
     workspaceWidth: state.workspaceWidth,
     selectedGpuId: state.selectedGpuId,
@@ -526,19 +532,35 @@ export default function App() {
   // Sync Light / Customizable Dark Mode, Windows Aero translucency, High-DPI root font size, and native Windows 11 DWM backdrops
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.remove('dark', 'theme-obsidian', 'theme-slate', 'theme-graphite');
+    root.classList.remove(
+      'dark',
+      'theme-obsidian',
+      'theme-slate',
+      'theme-graphite',
+      'theme-acrylic_dark',
+    );
     if (state.theme === 'dark') {
       root.classList.add('dark', `theme-${state.darkVariant}`);
     }
 
-    root.dataset.aero = state.aeroEffect;
+    const effectiveAero =
+      state.theme === 'dark' &&
+      state.darkVariant === 'acrylic_dark' &&
+      state.aeroEffect !== 'off'
+        ? 'acrylic'
+        : state.aeroEffect;
 
-    const aeroTokens = {
-      off: { blur: '0px', saturate: '100%', lightAlpha: '1', darkAlpha: '1' },
-      subtle: { blur: '8px', saturate: '130%', lightAlpha: '0.9', darkAlpha: '0.88' },
-      mica: { blur: '20px', saturate: '165%', lightAlpha: '0.74', darkAlpha: '0.72' },
-      acrylic: { blur: '36px', saturate: '205%', lightAlpha: '0.56', darkAlpha: '0.5' },
-    }[state.aeroEffect];
+    root.dataset.aero = effectiveAero;
+
+    const aeroTokens =
+      state.theme === 'dark' && state.darkVariant === 'acrylic_dark' && state.aeroEffect !== 'off'
+        ? { blur: '32px', saturate: '190%', lightAlpha: '0.72', darkAlpha: '0.72' }
+        : {
+            off: { blur: '0px', saturate: '100%', lightAlpha: '1', darkAlpha: '1' },
+            subtle: { blur: '8px', saturate: '130%', lightAlpha: '0.9', darkAlpha: '0.88' },
+            mica: { blur: '20px', saturate: '165%', lightAlpha: '0.74', darkAlpha: '0.72' },
+            acrylic: { blur: '36px', saturate: '205%', lightAlpha: '0.56', darkAlpha: '0.5' },
+          }[state.aeroEffect];
 
     root.style.setProperty('--aero-blur', aeroTokens.blur);
     root.style.setProperty('--aero-saturate', aeroTokens.saturate);
@@ -549,7 +571,7 @@ export default function App() {
     if (isDesktop) {
       desktopApplyWindowAppearance(
         state.theme,
-        state.aeroEffect,
+        effectiveAero,
         dpi.effectiveScalePercent,
       ).catch(() => {
         // Ignore on unsupported older Windows builds
@@ -583,6 +605,8 @@ export default function App() {
     state.dpiMode,
     state.viewComplexity,
     state.libraryLayout,
+    state.librarySort,
+    state.libraryDlssFilter,
     state.gridDensity,
     state.workspaceWidth,
     state.selectedGpuId,
@@ -644,9 +668,36 @@ export default function App() {
     ? state.games.find((g) => g.id === state.selectedGameId) ?? null
     : null;
 
+  const filteredLibraryGames = useMemo(
+    () =>
+      filterAndSortLibraryGames(state.games, {
+        searchQuery: state.librarySearch,
+        launcherFilter: state.libraryLauncherFilter,
+        apiFilter: state.libraryApiFilter,
+        dlss5ActiveOnly: state.libraryDlssFilter,
+        sortBy: state.librarySort,
+      }),
+    [
+      state.games,
+      state.librarySearch,
+      state.libraryLauncherFilter,
+      state.libraryApiFilter,
+      state.libraryDlssFilter,
+      state.librarySort,
+    ],
+  );
+
   const verifyGameDiskState = useCallback(
     async (game: GameProfile, showToast = false) => {
-      if (!isDesktop) return;
+      if (!isDesktop) {
+        if (showToast) {
+          const three = deriveThreePartGameStatus(game);
+          setDlss5StatusMessage(
+            `Folder check (web preview): Files installed = ${three.filesInstalled.label} · Last launch = ${three.modLoadedLastLaunch.label} · Neural Rendering = ${three.neuralRenderingVerified.label}.`,
+          );
+        }
+        return;
+      }
       try {
         const inspection = await desktopInspectGameDlss5(
           game.id,
@@ -657,24 +708,33 @@ export default function App() {
         dispatch({
           type: 'SET_GAME_DLSS5_DISK_STATE',
           gameId: game.id,
-          installed: inspection.installed && (!game.isMultiplayer || game.dlss5.multiplayerOverrideUnlocked),
+          installed:
+            inspection.installed &&
+            (!game.isMultiplayer || game.dlss5.multiplayerOverrideUnlocked),
           installedFiles: inspection.presentFiles,
           originalStateBackedUp: inspection.originalStateBackedUp,
           exeArchitecture: inspection.exeArchitecture,
           installStatus: inspection.installStatus,
           detectedStackLabel: inspection.detectedStackLabel,
           missingFiles: inspection.missingFiles,
+          changedFiles: inspection.changedFiles,
           inGameHotkeys: inspection.inGameHotkeys,
+          modLoadedStatus: inspection.modLoadedStatus,
+          modLoadedDetail: inspection.modLoadedDetail,
+          neuralVerifiedStatus: inspection.neuralVerifiedStatus,
+          neuralVerifiedDetail: inspection.neuralVerifiedDetail,
+          lastError: undefined,
           timestamp: formatNow(),
         });
         if (showToast) {
           setDlss5StatusMessage(inspection.summary);
         }
       } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Could not inspect game folder on disk.';
+        dispatch({ type: 'SET_GAME_LAST_ERROR', gameId: game.id, error: msg });
         if (showToast) {
-          setDlss5StatusMessage(
-            err instanceof Error ? err.message : 'Could not inspect game folder on disk.',
-          );
+          setDlss5StatusMessage(msg);
         }
       }
     },
@@ -682,7 +742,7 @@ export default function App() {
   );
 
   // Automatically inspect the selected game's folder on disk when opened on Windows desktop
-  // so pre-existing DLSS 5 installations or incomplete partial files are detected immediately!
+  // so pre-existing DLSS 5 installations, post-update file drift, or launch logs are detected immediately!
   const selectedGameId = selectedGame?.id ?? null;
   useEffect(() => {
     if (!isDesktop || !selectedGame) return;
@@ -856,15 +916,22 @@ export default function App() {
             installStatus: insp?.installStatus ?? 'verified',
             detectedStackLabel: insp?.detectedStackLabel,
             missingFiles: insp?.missingFiles ?? [],
+            changedFiles: insp?.changedFiles ?? [],
             inGameHotkeys: insp?.inGameHotkeys,
+            modLoadedStatus: insp?.modLoadedStatus ?? 'not_verified',
+            modLoadedDetail: insp?.modLoadedDetail,
+            neuralVerifiedStatus: insp?.neuralVerifiedStatus ?? 'not_verified',
+            neuralVerifiedDetail: insp?.neuralVerifiedDetail,
+            lastError: undefined,
             timestamp: formatNow(),
           });
           setDlss5StatusMessage(res.message);
         }
       } catch (err) {
-        setDlss5StatusMessage(
-          err instanceof Error ? err.message : 'Failed to install DLSS 5 files to game folder.',
-        );
+        const msg =
+          err instanceof Error ? err.message : 'Failed to install DLSS 5 files to game folder.';
+        dispatch({ type: 'SET_GAME_LAST_ERROR', gameId: game.id, error: msg });
+        setDlss5StatusMessage(msg);
       } finally {
         setIsInstallingDlss5(false);
         setDlss5InstallProgress(null);
@@ -879,9 +946,9 @@ export default function App() {
         const targetDesc =
           !preferDirectExe && game.launcher === 'Steam' && game.steamAppId
             ? `steam://rungameid/${game.steamAppId}`
-            : `${game.installPath}\\${game.executable}`;
+            : game.executable;
         setLaunchStatusNote(
-          `Web preview launch ready for ${game.title} (${targetDesc}) — use the Windows desktop .exe to launch installed games directly.`,
+          `Web preview launch ready for ${game.title} (${targetDesc}) — use the Windows desktop .exe to launch installed games and generate runtime verification logs.`,
         );
         return;
       }
@@ -889,12 +956,13 @@ export default function App() {
       try {
         const res = await desktopLaunchGame(game, preferDirectExe);
         if (res) {
+          dispatch({ type: 'SET_GAME_LAST_ERROR', gameId: game.id, error: undefined });
           setLaunchStatusNote(res.message);
         }
       } catch (err) {
-        setLaunchStatusNote(
-          err instanceof Error ? err.message : `Failed to launch ${game.title}.`,
-        );
+        const msg = err instanceof Error ? err.message : `Failed to launch ${game.title}.`;
+        dispatch({ type: 'SET_GAME_LAST_ERROR', gameId: game.id, error: msg });
+        setLaunchStatusNote(msg);
       }
     },
     [isDesktop],
@@ -1429,7 +1497,7 @@ export default function App() {
       />
 
       <main className="flex-1 min-w-0 overflow-x-hidden pb-16">
-        {state.activeNav === 'library' && !selectedGame && (
+        {state.activeNav === 'library' && (
           <GameLibraryView
             games={state.games}
             layout={state.libraryLayout}
@@ -1438,6 +1506,8 @@ export default function App() {
             searchQuery={state.librarySearch}
             launcherFilter={state.libraryLauncherFilter}
             apiFilter={state.libraryApiFilter}
+            dlss5Filter={state.libraryDlssFilter}
+            sortBy={state.librarySort}
             activeGpu={activeGpu}
             effectiveVramGb={effectiveVramGb}
             detectedAdapterName={state.detectedGpuAdapterName}
@@ -1457,6 +1527,10 @@ export default function App() {
               dispatch({ type: 'SET_LIBRARY_LAUNCHER', launcher })
             }
             onSetApi={(api) => dispatch({ type: 'SET_LIBRARY_API', api })}
+            onSetDlss5Filter={(enabled) =>
+              dispatch({ type: 'SET_LIBRARY_DLSS_FILTER', enabled })
+            }
+            onSetSortBy={(sort) => dispatch({ type: 'SET_LIBRARY_SORT', sort })}
             onOpenGame={(gameId, initialTab) => {
               setDlss5StatusMessage(null);
               setLaunchStatusNote(null);
@@ -1481,10 +1555,14 @@ export default function App() {
           />
         )}
 
-        {state.activeNav === 'library' && selectedGame && (
+        {selectedGame && (state.activeNav === 'library' || state.activeNav === 'presets') && (
           <GameDetailPage
             game={selectedGame}
             allGames={state.games}
+            navigableGames={
+              state.activeNav === 'library' ? filteredLibraryGames : state.games
+            }
+            appVersion={desktopInfo?.version ?? BUILD_INFO.version}
             activeTab={state.activeGameTab}
             viewComplexity={state.viewComplexity}
             activeGpu={activeGpu}
@@ -1493,6 +1571,8 @@ export default function App() {
             dependencies={state.dependencies}
             dpi={dpi}
             workspaceWidth={state.workspaceWidth}
+            theme={state.theme}
+            darkVariant={state.darkVariant}
             isDesktop={isDesktop}
             isInstallingDlss5={isInstallingDlss5}
             dlss5InstallProgress={dlss5InstallProgress}
@@ -1505,14 +1585,16 @@ export default function App() {
             onSwitchGame={(gameId) => {
               setDlss5StatusMessage(null);
               setLaunchStatusNote(null);
-              dispatch({ type: 'OPEN_GAME_PAGE', gameId });
+              dispatch({
+                type: 'OPEN_GAME_PAGE',
+                gameId,
+                initialTab: state.activeGameTab,
+              });
             }}
             onLaunchGame={(preferDirectExe) =>
               void handleLaunchGame(selectedGame, Boolean(preferDirectExe))
             }
-            onVerifyDlss5Disk={
-              isDesktop ? () => void verifyGameDiskState(selectedGame, true) : undefined
-            }
+            onVerifyDlss5Disk={() => void verifyGameDiskState(selectedGame, true)}
             onSetTab={(tab) => dispatch({ type: 'SET_GAME_TAB', tab })}
             onSetViewComplexity={(complexity) =>
               dispatch({ type: 'SET_VIEW_COMPLEXITY', complexity })
@@ -1592,9 +1674,18 @@ export default function App() {
                 timestamp: formatNow(),
               })
             }
-            onOpenDlssDownloads={() =>
-              dispatch({ type: 'SET_SETTINGS_CATEGORY', category: 'dlss_downloads' })
-            }
+            onOpenDlssDownloads={() => {
+              dispatch({ type: 'CLOSE_GAME_PAGE' });
+              dispatch({ type: 'SET_SETTINGS_CATEGORY', category: 'dlss_downloads' });
+            }}
+            onToggleAcrylicDark={() => {
+              if (state.theme === 'dark' && state.darkVariant === 'acrylic_dark') {
+                dispatch({ type: 'SET_DARK_VARIANT', variant: 'obsidian' });
+              } else {
+                dispatch({ type: 'SET_THEME', theme: 'dark' });
+                dispatch({ type: 'SET_DARK_VARIANT', variant: 'acrylic_dark' });
+              }
+            }}
           />
         )}
 

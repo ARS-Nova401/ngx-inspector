@@ -21,6 +21,13 @@ import {
   parseGithubAppReleaseUpdate,
 } from '../utils/desktopBridge';
 import {
+  buildGameDiagnosticsReport,
+  deriveThreePartGameStatus,
+  describeFileChanges,
+  filterAndSortLibraryGames,
+  redactSensitivePathsAndTokens,
+} from '../utils/diagnosticsAndStatus';
+import {
   computeAutoAndEffectiveDpi,
   exportGameToNipXml,
   importNipXmlOverrides,
@@ -960,6 +967,204 @@ test('v0.8.0 Starter profile registry matches strict schema, real Node SHA-256 d
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src-tauri/src/nip_manager.rs')), true);
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src-tauri/src/profile_sync.rs')), true);
 });
+
+test('Three separate per-game states require fresh runtime log proof and never treat DLLs on disk as Active', () => {
+  let state = createInitialAppState({ includeDemoGames: true });
+
+  // 1. Fresh install on disk without launching the game -> Files: Verified, Launch: Not verified, Neural: Not verified
+  state = appReducer(state, {
+    type: 'INSTALL_GAME_DLSS5',
+    gameId: 'doom_eternal',
+    timestamp: '2026-12-03 08:00',
+  });
+  const doomOnDiskOnly = state.games.find((g) => g.id === 'doom_eternal')!;
+  const statusDiskOnly = deriveThreePartGameStatus(doomOnDiskOnly);
+  assert.equal(statusDiskOnly.filesInstalled.state, 'verified');
+  assert.equal(statusDiskOnly.filesInstalled.label, 'Verified');
+  assert.equal(statusDiskOnly.modLoadedLastLaunch.state, 'not_verified');
+  assert.equal(statusDiskOnly.modLoadedLastLaunch.label, 'Not verified');
+  assert.equal(statusDiskOnly.neuralRenderingVerified.state, 'not_verified');
+  assert.equal(statusDiskOnly.neuralRenderingVerified.label, 'Not verified');
+  assert.equal(statusDiskOnly.overallCardSummary, 'Files Installed · Not Verified');
+
+  // 2. Stale log from older session -> remains Not verified
+  state = appReducer(state, {
+    type: 'SET_GAME_DLSS5_DISK_STATE',
+    gameId: 'doom_eternal',
+    installed: true,
+    installedFiles: ['dxgi.dll', 'nvngx_dlssnr.dll'],
+    originalStateBackedUp: true,
+    installStatus: 'verified',
+    modLoadedStatus: 'not_verified',
+    modLoadedDetail: 'ReShade.log predates current installation session',
+    neuralVerifiedStatus: 'not_verified',
+    timestamp: '2026-12-03 08:05',
+  });
+  const statusStale = deriveThreePartGameStatus(
+    state.games.find((g) => g.id === 'doom_eternal')!,
+  );
+  assert.equal(statusStale.modLoadedLastLaunch.state, 'not_verified');
+  assert.equal(statusStale.neuralRenderingVerified.state, 'not_verified');
+
+  // 3. Fresh launch with verified ReShade + Neural runtime logs -> Loaded & Verified
+  state = appReducer(state, {
+    type: 'SET_GAME_DLSS5_DISK_STATE',
+    gameId: 'doom_eternal',
+    installed: true,
+    installedFiles: ['dxgi.dll', 'dlss5-feed.addon64', 'nvngx_dlssnr.dll'],
+    originalStateBackedUp: true,
+    installStatus: 'verified',
+    modLoadedStatus: 'loaded',
+    modLoadedDetail: 'Confirmed in ReShade.log on last launch',
+    neuralVerifiedStatus: 'verified',
+    neuralVerifiedDetail: 'nvngx_dlssnr pipeline initialized in dlss5-feed.log',
+    timestamp: '2026-12-03 08:10',
+  });
+  const statusVerified = deriveThreePartGameStatus(
+    state.games.find((g) => g.id === 'doom_eternal')!,
+  );
+  assert.equal(statusVerified.filesInstalled.label, 'Verified');
+  assert.equal(statusVerified.modLoadedLastLaunch.label, 'Loaded');
+  assert.equal(statusVerified.neuralRenderingVerified.label, 'Verified');
+  assert.equal(statusVerified.overallCardSummary, 'Neural Rendering Verified');
+});
+
+test('Post-update folder verification reports exact changed/missing files, uses "Files changed" wording, and never auto-reinstalls', () => {
+  let state = createInitialAppState({ includeDemoGames: true });
+
+  // Simulate a game update modifying dxgi.dll and deleting dlss5-feed.addon64
+  state = appReducer(state, {
+    type: 'SET_GAME_DLSS5_DISK_STATE',
+    gameId: 'cyberpunk_2077',
+    installed: false,
+    installedFiles: ['dxgi.dll', 'ReShadePreset.ini'],
+    originalStateBackedUp: true,
+    installStatus: 'files_changed',
+    changedFiles: ['dxgi.dll', 'ReShade.ini'],
+    missingFiles: ['dlss5-feed.addon64'],
+    modLoadedStatus: 'loaded',
+    neuralVerifiedStatus: 'verified',
+    timestamp: '2026-12-03 08:20',
+  });
+
+  const cp = state.games.find((g) => g.id === 'cyberpunk_2077')!;
+  const threePart = deriveThreePartGameStatus(cp);
+  const drift = describeFileChanges(cp.dlss5);
+
+  assert.equal(cp.dlss5.installed, false, 'Must not silently pretend installation is intact or auto-reinstall');
+  assert.equal(threePart.filesInstalled.state, 'files_changed');
+  assert.equal(threePart.filesInstalled.label, 'Files changed');
+  assert.equal(threePart.needsRepair, true);
+  assert.equal(
+    threePart.modLoadedLastLaunch.state,
+    'not_verified',
+    'Changed files must invalidate stale launch verification',
+  );
+  assert.equal(threePart.neuralRenderingVerified.state, 'not_verified');
+
+  assert.equal(drift.hasDrift, true);
+  assert.equal(drift.headline, 'Files changed');
+  assert.equal(
+    /steam update detected/i.test(`${drift.headline} ${drift.explanation}`),
+    false,
+    'Must never claim unverified "Steam update detected"',
+  );
+  assert.deepEqual(drift.changedFiles, ['dxgi.dll', 'ReShade.ini']);
+  assert.deepEqual(drift.missingFiles, ['dlss5-feed.addon64']);
+
+  // Rust backend source must also never contain "Steam update detected"
+  const dlss5Rs = fs.readFileSync(path.resolve(process.cwd(), 'src-tauri/src/dlss5.rs'), 'utf8');
+  assert.equal(/steam update detected/i.test(dlss5Rs), false);
+});
+
+test('Copy Diagnostics builds a readable report and strips Windows usernames, local paths, emails, and tokens', () => {
+  let state = createInitialAppState({ includeDemoGames: true });
+  state = appReducer(state, {
+    type: 'SET_GAME_DLSS5_DISK_STATE',
+    gameId: 'cyberpunk_2077',
+    installed: false,
+    installedFiles: ['dxgi.dll'],
+    originalStateBackedUp: true,
+    installStatus: 'files_changed',
+    changedFiles: ['C:\\Users\\schel\\Games\\Cyberpunk 2077\\bin\\x64\\dxgi.dll'],
+    missingFiles: ['\\\\NAS-SERVER\\SteamShare\\Cyberpunk 2077\\nvngx_dlssnr.dll'],
+    lastError:
+      'Access denied writing C:\\Users\\schel\\AppData\\Local\\ngx-inspector\\cache\\nvngx_dlss.dll for user schel@example.com with token ghp_1234567890abcdefghijklmnopqrstuv',
+    timestamp: '2026-12-03 08:30',
+  });
+
+  const cp = state.games.find((g) => g.id === 'cyberpunk_2077')!;
+  const report = buildGameDiagnosticsReport({
+    appVersion: '0.8.0',
+    game: cp,
+  });
+
+  assert.ok(report.includes('ngx-inspector Diagnostics (v0.8.0)'));
+  assert.ok(report.includes('Game: Cyberpunk 2077 (Cyberpunk2077.exe,'));
+  assert.ok(report.includes('Detected Renderer: DX12 (Native DLSS)'));
+  assert.ok(report.includes('Selected Stack:'));
+  assert.ok(report.includes('DLL Versions: DLSS SR v'));
+  assert.ok(report.includes('DLSS FG v'));
+  assert.ok(report.includes('Neural Runtime v'));
+  assert.ok(report.includes('Files Installed: Files changed'));
+  assert.ok(report.includes('Mod Loaded (Last Launch): Not verified'));
+  assert.ok(report.includes('Neural Rendering Verified: Not verified'));
+  assert.ok(report.includes('dxgi.dll'));
+
+  // Privacy assertions: zero usernames, local drive paths, UNC hosts, emails, or tokens
+  assert.equal(report.includes('schel'), false, 'Windows username must never appear in diagnostics');
+  assert.equal(report.includes('C:\\Users'), false, 'Local C:\\Users path must be redacted');
+  assert.equal(report.includes('NAS-SERVER'), false, 'UNC server path must be redacted');
+  assert.equal(report.includes('schel@example.com'), false, 'Email must be redacted');
+  assert.equal(report.includes('ghp_1234567890'), false, 'Token must be redacted');
+
+  const posixRedacted = redactSensitivePathsAndTokens(
+    'Failed opening /home/arsnova/.local/share/Steam/steamapps/common/Game/dxgi.dll and %LOCALAPPDATA%\\ngx-inspector\\ngx_state.json',
+  );
+  assert.equal(posixRedacted.includes('arsnova'), false);
+  assert.equal(posixRedacted.includes('%LOCALAPPDATA%'), false);
+  assert.ok(posixRedacted.includes('<redacted-path>/dxgi.dll'));
+});
+
+test('Opening and closing game detail modal preserves library search, filters, sort order, and supports Dark Aero Acrylic theme', () => {
+  let state = createInitialAppState({ includeDemoGames: true });
+  state = appReducer(state, { type: 'SET_LIBRARY_SEARCH', query: 'dx12' });
+  state = appReducer(state, { type: 'SET_LIBRARY_LAUNCHER', launcher: 'Steam' });
+  state = appReducer(state, { type: 'SET_LIBRARY_API', api: 'DX12' });
+  state = appReducer(state, { type: 'SET_LIBRARY_DLSS_FILTER', enabled: true });
+  state = appReducer(state, { type: 'SET_LIBRARY_SORT', sort: 'title_desc' });
+  state = appReducer(state, { type: 'SET_DARK_VARIANT', variant: 'acrylic_dark' });
+
+  const filtered = filterAndSortLibraryGames(state.games, {
+    searchQuery: state.librarySearch,
+    launcherFilter: state.libraryLauncherFilter,
+    apiFilter: state.libraryApiFilter,
+    dlss5ActiveOnly: state.libraryDlssFilter,
+    sortBy: state.librarySort,
+  });
+  assert.ok(filtered.length >= 1);
+  if (filtered.length >= 2) {
+    assert.ok(filtered[0].title.localeCompare(filtered[1].title) >= 0);
+  }
+
+  // Open game modal -> activeNav stays 'library' and all library filter/sort state stays intact
+  state = appReducer(state, { type: 'OPEN_GAME_PAGE', gameId: filtered[0].id });
+  assert.equal(state.activeNav, 'library');
+  assert.equal(state.selectedGameId, filtered[0].id);
+  assert.equal(state.activeGameTab, 'dlss5');
+
+  // Close game modal -> exact search, launcher, API, DLSS filter, sort, and theme remain untouched
+  state = appReducer(state, { type: 'CLOSE_GAME_PAGE' });
+  assert.equal(state.selectedGameId, null);
+  assert.equal(state.activeNav, 'library');
+  assert.equal(state.librarySearch, 'dx12');
+  assert.equal(state.libraryLauncherFilter, 'Steam');
+  assert.equal(state.libraryApiFilter, 'DX12');
+  assert.equal(state.libraryDlssFilter, true);
+  assert.equal(state.librarySort, 'title_desc');
+  assert.equal(state.darkVariant, 'acrylic_dark');
+});
+
 
 
 

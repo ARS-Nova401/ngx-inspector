@@ -25,9 +25,12 @@ import type {
   GridDensity,
   LauncherName,
   LibraryLayoutMode,
+  LibrarySortBy,
   MainNavTab,
   ModDependencyRecord,
+  ModLoadedStatus,
   NeuralModelScale,
+  NeuralVerifiedStatus,
   Nexus222FgMode,
   OnlinePreset,
   RtxGpuSpec,
@@ -67,6 +70,8 @@ export interface AppState {
   librarySearch: string;
   libraryLauncherFilter: LauncherName | 'All';
   libraryApiFilter: GameProfile['api'] | 'All';
+  libraryDlssFilter: boolean;
+  librarySort: LibrarySortBy;
 
   // Display, Theme, Aero & High-DPI
   theme: ThemeMode;
@@ -120,6 +125,8 @@ export type AppAction =
   | { type: 'SET_LIBRARY_SEARCH'; query: string }
   | { type: 'SET_LIBRARY_LAUNCHER'; launcher: LauncherName | 'All' }
   | { type: 'SET_LIBRARY_API'; api: GameProfile['api'] | 'All' }
+  | { type: 'SET_LIBRARY_DLSS_FILTER'; enabled: boolean }
+  | { type: 'SET_LIBRARY_SORT'; sort: LibrarySortBy }
   | { type: 'SET_THEME'; theme: ThemeMode }
   | { type: 'SET_DARK_VARIANT'; variant: DarkThemeVariant }
   | { type: 'SET_AERO_EFFECT'; effect: AeroEffectLevel }
@@ -220,9 +227,16 @@ export type AppAction =
       installStatus?: Dlss5InstallStatus;
       detectedStackLabel?: string;
       missingFiles?: string[];
+      changedFiles?: string[];
       inGameHotkeys?: string[];
+      modLoadedStatus?: ModLoadedStatus;
+      modLoadedDetail?: string;
+      neuralVerifiedStatus?: NeuralVerifiedStatus;
+      neuralVerifiedDetail?: string;
+      lastError?: string;
       timestamp: string;
     }
+  | { type: 'SET_GAME_LAST_ERROR'; gameId: string; error?: string }
   | { type: 'SET_MONITOR_REFRESH_RATE'; hz: number }
   | { type: 'ADD_PROFILE_REGISTRY_URL'; url: string }
   | { type: 'REMOVE_PROFILE_REGISTRY_URL'; url: string }
@@ -238,7 +252,7 @@ export function createInitialAppState(options?: {
   return {
     activeNav: 'library',
     selectedGameId: null,
-    activeGameTab: 'inspector',
+    activeGameTab: 'dlss5',
     activeSettingsCategory: 'dlss_downloads',
 
     onboardingCompleted: options?.skipOnboarding ?? false,
@@ -249,6 +263,8 @@ export function createInitialAppState(options?: {
     librarySearch: '',
     libraryLauncherFilter: 'All',
     libraryApiFilter: 'All',
+    libraryDlssFilter: false,
+    librarySort: 'title_asc',
 
     theme: 'dark',
     darkVariant: 'slate',
@@ -325,8 +341,22 @@ const VALID_PERF_PROFILES = new Set<GameDlss5Settings['nexus222PerfProfile']>([
 const VALID_INSTALL_STATUSES = new Set<Dlss5InstallStatus>([
   'verified',
   'external_detected',
+  'files_changed',
   'incomplete',
   'not_installed',
+]);
+const VALID_MOD_LOADED_STATUSES = new Set<ModLoadedStatus>(['loaded', 'not_verified', 'error']);
+const VALID_NEURAL_STATUSES = new Set<NeuralVerifiedStatus>([
+  'verified',
+  'not_verified',
+  'error',
+]);
+const VALID_LIBRARY_SORTS = new Set<LibrarySortBy>([
+  'title_asc',
+  'title_desc',
+  'recent',
+  'launcher',
+  'status',
 ]);
 const VALID_DLSS_KINDS = new Set<DlssDllKind>([
   'dlss_sr',
@@ -532,7 +562,34 @@ export function sanitizeGameProfile(raw: unknown): GameProfile | null {
         ? rawDlss5.detectedStackLabel
         : undefined,
     missingFiles: filterStringArray(rawDlss5.missingFiles),
+    changedFiles: filterStringArray(rawDlss5.changedFiles),
     inGameHotkeys: filterStringArray(rawDlss5.inGameHotkeys),
+    modLoadedStatus:
+      typeof rawDlss5.modLoadedStatus === 'string' &&
+      VALID_MOD_LOADED_STATUSES.has(rawDlss5.modLoadedStatus as ModLoadedStatus)
+        ? (rawDlss5.modLoadedStatus as ModLoadedStatus)
+        : undefined,
+    modLoadedDetail:
+      typeof rawDlss5.modLoadedDetail === 'string' && rawDlss5.modLoadedDetail.trim()
+        ? rawDlss5.modLoadedDetail.trim()
+        : undefined,
+    neuralVerifiedStatus:
+      typeof rawDlss5.neuralVerifiedStatus === 'string' &&
+      VALID_NEURAL_STATUSES.has(rawDlss5.neuralVerifiedStatus as NeuralVerifiedStatus)
+        ? (rawDlss5.neuralVerifiedStatus as NeuralVerifiedStatus)
+        : undefined,
+    neuralVerifiedDetail:
+      typeof rawDlss5.neuralVerifiedDetail === 'string' && rawDlss5.neuralVerifiedDetail.trim()
+        ? rawDlss5.neuralVerifiedDetail.trim()
+        : undefined,
+    lastVerifiedAt:
+      typeof rawDlss5.lastVerifiedAt === 'string' && rawDlss5.lastVerifiedAt.trim()
+        ? rawDlss5.lastVerifiedAt.trim()
+        : undefined,
+    lastError:
+      typeof rawDlss5.lastError === 'string' && rawDlss5.lastError.trim()
+        ? rawDlss5.lastError.trim()
+        : undefined,
   };
 
   return {
@@ -708,7 +765,8 @@ export function sanitizeHydratedState(
     darkVariant:
       parsed.darkVariant === 'obsidian' ||
       parsed.darkVariant === 'slate' ||
-      parsed.darkVariant === 'graphite'
+      parsed.darkVariant === 'graphite' ||
+      parsed.darkVariant === 'acrylic_dark'
         ? parsed.darkVariant
         : defaults.darkVariant,
     aeroEffect:
@@ -739,6 +797,15 @@ export function sanitizeHydratedState(
       parsed.libraryLayout === 'detailed'
         ? parsed.libraryLayout
         : defaults.libraryLayout,
+    librarySort:
+      typeof parsed.librarySort === 'string' &&
+      VALID_LIBRARY_SORTS.has(parsed.librarySort as LibrarySortBy)
+        ? (parsed.librarySort as LibrarySortBy)
+        : defaults.librarySort,
+    libraryDlssFilter:
+      typeof parsed.libraryDlssFilter === 'boolean'
+        ? parsed.libraryDlssFilter
+        : defaults.libraryDlssFilter,
     gridDensity:
       parsed.gridDensity === 'comfortable' ||
       parsed.gridDensity === 'compact' ||
@@ -831,7 +898,10 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case 'OPEN_GAME_PAGE':
       return {
         ...state,
-        activeNav: 'library',
+        activeNav:
+          state.activeNav === 'library' || state.activeNav === 'presets'
+            ? state.activeNav
+            : 'library',
         selectedGameId: action.gameId,
         activeGameTab: action.initialTab ?? state.activeGameTab,
       };
@@ -885,11 +955,24 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case 'SET_LIBRARY_API':
       return { ...state, libraryApiFilter: action.api };
 
+    case 'SET_LIBRARY_DLSS_FILTER':
+      return { ...state, libraryDlssFilter: action.enabled };
+
+    case 'SET_LIBRARY_SORT':
+      return { ...state, librarySort: action.sort };
+
     case 'SET_THEME':
       return { ...state, theme: action.theme };
 
     case 'SET_DARK_VARIANT':
-      return { ...state, darkVariant: action.variant };
+      return {
+        ...state,
+        darkVariant: action.variant,
+        aeroEffect:
+          action.variant === 'acrylic_dark' && state.aeroEffect === 'off'
+            ? 'acrylic'
+            : state.aeroEffect,
+      };
 
     case 'SET_AERO_EFFECT':
       return { ...state, aeroEffect: action.effect };
@@ -1034,6 +1117,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
               restoredToOriginalAt: undefined,
               installStatus: 'verified',
               missingFiles: [],
+              changedFiles: [],
+              modLoadedStatus: 'not_verified',
+              modLoadedDetail: 'No runtime log from last launch',
+              neuralVerifiedStatus: 'not_verified',
+              neuralVerifiedDetail: 'Launch game to generate runtime log proof',
+              lastVerifiedAt: action.timestamp,
+              lastError: undefined,
               inGameHotkeys: [
                 'Alt + C — Open DLSS 5 Live Tuning Menu',
                 'Home — Open ReShade Overlay & Depth Buffer View',
@@ -1059,7 +1149,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
               installStatus: 'not_installed',
               detectedStackLabel: undefined,
               missingFiles: [],
+              changedFiles: [],
               inGameHotkeys: [],
+              modLoadedStatus: 'not_verified',
+              modLoadedDetail: undefined,
+              neuralVerifiedStatus: 'not_verified',
+              neuralVerifiedDetail: undefined,
+              lastError: undefined,
             },
             lastModified: action.timestamp,
           };
@@ -1314,6 +1410,14 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             originalStateBackedUp: fresh.dlss5.originalStateBackedUp,
             installStatus: fresh.dlss5.installStatus,
             detectedStackLabel: fresh.dlss5.detectedStackLabel,
+            missingFiles: fresh.dlss5.missingFiles ?? existing.dlss5.missingFiles,
+            changedFiles: fresh.dlss5.changedFiles ?? existing.dlss5.changedFiles,
+            modLoadedStatus: fresh.dlss5.modLoadedStatus ?? existing.dlss5.modLoadedStatus,
+            modLoadedDetail: fresh.dlss5.modLoadedDetail ?? existing.dlss5.modLoadedDetail,
+            neuralVerifiedStatus:
+              fresh.dlss5.neuralVerifiedStatus ?? existing.dlss5.neuralVerifiedStatus,
+            neuralVerifiedDetail:
+              fresh.dlss5.neuralVerifiedDetail ?? existing.dlss5.neuralVerifiedDetail,
           },
         };
       });
@@ -1367,6 +1471,14 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             originalStateBackedUp: action.game.dlss5.originalStateBackedUp,
             installStatus: action.game.dlss5.installStatus,
             detectedStackLabel: action.game.dlss5.detectedStackLabel,
+            missingFiles: action.game.dlss5.missingFiles ?? existing.dlss5.missingFiles,
+            changedFiles: action.game.dlss5.changedFiles ?? existing.dlss5.changedFiles,
+            modLoadedStatus: action.game.dlss5.modLoadedStatus ?? existing.dlss5.modLoadedStatus,
+            modLoadedDetail: action.game.dlss5.modLoadedDetail ?? existing.dlss5.modLoadedDetail,
+            neuralVerifiedStatus:
+              action.game.dlss5.neuralVerifiedStatus ?? existing.dlss5.neuralVerifiedStatus,
+            neuralVerifiedDetail:
+              action.game.dlss5.neuralVerifiedDetail ?? existing.dlss5.neuralVerifiedDetail,
           },
         };
         const copy = [...state.games];
@@ -1468,9 +1580,33 @@ export function appReducer(state: AppState, action: AppAction): AppState {
                     (action.installed ? 'verified' : 'not_installed'),
                   detectedStackLabel: action.detectedStackLabel,
                   missingFiles: action.missingFiles ?? [],
+                  changedFiles: action.changedFiles ?? [],
                   inGameHotkeys: action.inGameHotkeys ?? g.dlss5.inGameHotkeys,
+                  modLoadedStatus: action.modLoadedStatus ?? 'not_verified',
+                  modLoadedDetail: action.modLoadedDetail,
+                  neuralVerifiedStatus: action.neuralVerifiedStatus ?? 'not_verified',
+                  neuralVerifiedDetail: action.neuralVerifiedDetail,
+                  lastVerifiedAt: action.timestamp,
+                  lastError: action.lastError,
                 },
                 lastModified: action.timestamp,
+              }
+            : g,
+        ),
+      };
+    }
+
+    case 'SET_GAME_LAST_ERROR': {
+      return {
+        ...state,
+        games: state.games.map((g) =>
+          g.id === action.gameId
+            ? {
+                ...g,
+                dlss5: {
+                  ...g.dlss5,
+                  lastError: action.error,
+                },
               }
             : g,
         ),

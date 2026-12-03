@@ -13,10 +13,11 @@ export type GridDensity = 'comfortable' | 'compact' | 'dense';
 export type WorkspaceWidth = 'contained' | 'wide' | 'full';
 export type ViewComplexity = 'basic' | 'advanced';
 export type ThemeMode = 'light' | 'dark';
-export type DarkThemeVariant = 'obsidian' | 'slate' | 'graphite';
+export type DarkThemeVariant = 'obsidian' | 'slate' | 'graphite' | 'acrylic_dark';
 export type AeroEffectLevel = 'off' | 'subtle' | 'mica' | 'acrylic';
 export type DpiMode = 'auto' | 100 | 125 | 150 | 175 | 200;
 export type DistributionMode = 'portable' | 'installer';
+export type LibrarySortBy = 'title_asc' | 'title_desc' | 'recent' | 'launcher' | 'status';
 
 export type MainNavTab = 'library' | 'presets' | 'monitor' | 'settings';
 export type GameDetailTab = 'inspector' | 'dlss5' | 'customization';
@@ -119,8 +120,12 @@ export type ExeArchitecture = 'x64' | 'x86';
 export type Dlss5InstallStatus =
   | 'verified'
   | 'external_detected'
+  | 'files_changed'
   | 'incomplete'
   | 'not_installed';
+
+export type ModLoadedStatus = 'loaded' | 'not_verified' | 'error';
+export type NeuralVerifiedStatus = 'verified' | 'not_verified' | 'error';
 
 export interface GameDlss5Settings {
   enabled: boolean;
@@ -141,7 +146,14 @@ export interface GameDlss5Settings {
   installStatus?: Dlss5InstallStatus;
   detectedStackLabel?: string;
   missingFiles?: string[];
+  changedFiles?: string[];
   inGameHotkeys?: string[];
+  modLoadedStatus?: ModLoadedStatus;
+  modLoadedDetail?: string;
+  neuralVerifiedStatus?: NeuralVerifiedStatus;
+  neuralVerifiedDetail?: string;
+  lastVerifiedAt?: string;
+  lastError?: string;
 }
 
 export type InspectorCategory =

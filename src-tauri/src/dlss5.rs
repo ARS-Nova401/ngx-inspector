@@ -2,14 +2,38 @@ use crate::downloads;
 use crate::models::{
     Dlss5DiskInspection, Dlss5InstallProgressEvent, Dlss5OperationResult, InstallDlss5Request,
 };
+use crate::profile_sync::compute_sha256_hex;
 use crate::scanner::slugify;
 use crate::storage::{find_file_named_recursive, is_dependency_dir_ready, AppPaths};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MANIFEST_FILE: &str = ".ngx-inspector-manifest.json";
+
+const RUNTIME_LOG_CANDIDATES: &[&str] = &[
+    "ReShade.log",
+    "dxgi.log",
+    "opengl32.log",
+    "d3d11.log",
+    "d3d9.log",
+    "OptiScaler.log",
+    "dlss5-feed.log",
+    "dlss5-feeder.log",
+    "host64/ReShade.log",
+    "host64/dxgi.log",
+    "host64/OptiScaler.log",
+    "host64/dlss5-feed.log",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct StagedFileRecord {
+    sha256: String,
+    size_bytes: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +50,276 @@ struct StagedManifest {
     staged_dirs: Vec<String>,
     backed_up_files: Vec<String>,
     backup_dir: String,
+    #[serde(default)]
+    installed_at_epoch_ms: u64,
+    #[serde(default)]
+    last_launched_at_epoch_ms: u64,
+    #[serde(default)]
+    pre_install_log_mtimes: HashMap<String, u64>,
+    #[serde(default)]
+    file_hashes: HashMap<String, StagedFileRecord>,
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn file_mtime_ms(path: &Path) -> Option<u64> {
+    fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+}
+
+fn collect_log_mtimes(game_dir: &Path) -> HashMap<String, u64> {
+    let mut out = HashMap::new();
+    for &rel in RUNTIME_LOG_CANDIDATES {
+        let p = game_dir.join(rel);
+        if p.is_file() {
+            if let Some(ms) = file_mtime_ms(&p) {
+                out.insert(rel.to_string(), ms);
+            }
+        }
+    }
+    out
+}
+
+fn is_hash_tracked_artifact(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
+    lower.ends_with(".dll")
+        || lower.ends_with(".addon64")
+        || lower.ends_with(".addon32")
+        || lower.ends_with(".exe")
+        || lower.ends_with(".fx")
+        || lower.ends_with(".fxh")
+}
+
+/// Records the latest game launch timestamp inside `.ngx-inspector-manifest.json`
+/// only when a manifest already exists (never writes into unmodified game folders).
+pub fn record_game_launch_in_manifest(game_dir: &Path) {
+    let manifest_path = game_dir.join(MANIFEST_FILE);
+    if !manifest_path.is_file() {
+        return;
+    }
+    let Ok(raw) = fs::read_to_string(&manifest_path) else {
+        return;
+    };
+    let Ok(mut manifest) = serde_json::from_str::<StagedManifest>(&raw) else {
+        return;
+    };
+    manifest.last_launched_at_epoch_ms = now_epoch_ms();
+    if let Ok(updated) = serde_json::to_string_pretty(&manifest) {
+        let _ = fs::write(&manifest_path, updated);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RuntimeLogVerification {
+    mod_loaded_status: String,
+    mod_loaded_detail: Option<String>,
+    neural_verified_status: String,
+    neural_verified_detail: Option<String>,
+}
+
+fn read_tail_lossy(path: &Path, max_bytes: usize) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let slice = if bytes.len() > max_bytes {
+        &bytes[bytes.len() - max_bytes..]
+    } else {
+        &bytes[..]
+    };
+    Some(String::from_utf8_lossy(slice).into_owned())
+}
+
+fn verify_runtime_logs_in_game_dir(
+    game_dir: &Path,
+    proxy_dll_name: &str,
+    manifest: Option<&StagedManifest>,
+) -> RuntimeLogVerification {
+    let proxy_mtime = file_mtime_ms(&game_dir.join(proxy_dll_name)).unwrap_or(0);
+    let baseline_ms = manifest
+        .map(|m| {
+            m.installed_at_epoch_ms
+                .max(m.last_launched_at_epoch_ms.saturating_sub(2_000))
+        })
+        .unwrap_or(proxy_mtime);
+
+    let mut saw_any_log = false;
+    let mut saw_stale_log = false;
+    let mut loaded_source: Option<String> = None;
+    let mut load_error_source: Option<String> = None;
+    let mut neural_source: Option<String> = None;
+    let mut neural_error_source: Option<String> = None;
+
+    for &rel in RUNTIME_LOG_CANDIDATES {
+        let log_path = game_dir.join(rel);
+        if !log_path.is_file() {
+            continue;
+        }
+        saw_any_log = true;
+        let Some(mtime_ms) = file_mtime_ms(&log_path) else {
+            continue;
+        };
+
+        // Reject logs that existed before installation and have not been written since,
+        // or logs older than the recorded install/launch baseline.
+        let unchanged_since_pre_install = manifest
+            .and_then(|m| m.pre_install_log_mtimes.get(rel).copied())
+            .map(|pre_ms| mtime_ms <= pre_ms)
+            .unwrap_or(false);
+
+        if unchanged_since_pre_install || (baseline_ms > 0 && mtime_ms < baseline_ms) {
+            saw_stale_log = true;
+            continue;
+        }
+
+        let Some(content) = read_tail_lossy(&log_path, 262_144) else {
+            continue;
+        };
+        let lower = content.to_ascii_lowercase();
+
+        // Check hook / mod loaded evidence
+        let reshade_loaded = lower.contains("reshade")
+            && (lower.contains("initialized")
+                || lower.contains("compiling")
+                || lower.contains("successfully loaded")
+                || lower.contains("loaded addon")
+                || lower.contains("registering"));
+        let optiscaler_loaded = lower.contains("optiscaler")
+            && (lower.contains("init") || lower.contains("loaded") || lower.contains("dlss"));
+        let feeder_loaded = (lower.contains("dlss5-feed") || lower.contains("dlss5_feed"))
+            && (lower.contains("init") || lower.contains("connected") || lower.contains("ready") || lower.contains("loaded"));
+
+        if loaded_source.is_none() && (reshade_loaded || optiscaler_loaded || feeder_loaded) {
+            loaded_source = Some(format!("Confirmed in {rel} (last launch)"));
+        } else if load_error_source.is_none()
+            && (lower.contains("failed to initialize reshade")
+                || lower.contains("fatal hook error"))
+        {
+            load_error_source = Some(format!("Hook initialization error in {rel}"));
+        }
+
+        // Check Neural Rendering active pipeline evidence line-by-line
+        for line in lower.lines() {
+            let is_failure_line = line.contains("fail")
+                || line.contains("error")
+                || line.contains("missing")
+                || line.contains("not found")
+                || line.contains("unable to");
+
+            let mentions_neural = line.contains("nvngx_dlssnr")
+                || line.contains("dlss5_feed.fx")
+                || line.contains("dlss5-feed-host64")
+                || line.contains("renodx-dlss5")
+                || line.contains("[dlssnr]")
+                || line.contains("neural rendering initialized")
+                || line.contains("dlssnr: enabled");
+
+            if mentions_neural {
+                if is_failure_line {
+                    if neural_error_source.is_none() {
+                        neural_error_source =
+                            Some(format!("Neural pipeline error reported in {rel}"));
+                    }
+                } else if neural_source.is_none() {
+                    neural_source =
+                        Some(format!("Confirmed neural pipeline in {rel} (last launch)"));
+                }
+            }
+        }
+    }
+
+    let (mod_loaded_status, mod_loaded_detail) = if let Some(src) = loaded_source {
+        ("loaded".to_string(), Some(src))
+    } else if let Some(err) = load_error_source {
+        ("error".to_string(), Some(err))
+    } else if saw_stale_log {
+        (
+            "not_verified".to_string(),
+            Some("Existing log is from an older session".to_string()),
+        )
+    } else if saw_any_log {
+        (
+            "not_verified".to_string(),
+            Some("Log found, but hook initialization was not confirmed".to_string()),
+        )
+    } else {
+        (
+            "not_verified".to_string(),
+            Some("No runtime log from last launch".to_string()),
+        )
+    };
+
+    let (neural_verified_status, neural_verified_detail) =
+        if mod_loaded_status == "loaded" && neural_source.is_some() {
+            ("verified".to_string(), neural_source)
+        } else if let Some(err) = neural_error_source {
+            ("error".to_string(), Some(err))
+        } else if mod_loaded_status == "loaded" {
+            (
+                "not_verified".to_string(),
+                Some("Mod loaded, but neural pipeline log proof was not found".to_string()),
+            )
+        } else if saw_stale_log {
+            (
+                "not_verified".to_string(),
+                Some("Existing log is from an older session".to_string()),
+            )
+        } else {
+            (
+                "not_verified".to_string(),
+                Some("No verified neural log from last launch".to_string()),
+            )
+        };
+
+    RuntimeLogVerification {
+        mod_loaded_status,
+        mod_loaded_detail,
+        neural_verified_status,
+        neural_verified_detail,
+    }
+}
+
+fn compare_manifest_drift(
+    game_dir: &Path,
+    manifest: &StagedManifest,
+) -> (Vec<String>, Vec<String>) {
+    let mut missing = Vec::new();
+    let mut changed = Vec::new();
+    let mut checked = HashSet::new();
+
+    for rel in &manifest.staged_relative_paths {
+        let norm = rel.replace('\\', "/");
+        if !checked.insert(norm.to_ascii_lowercase()) {
+            continue;
+        }
+        let target = game_dir.join(&norm);
+        if !target.is_file() {
+            missing.push(norm);
+            continue;
+        }
+        let expected_opt = manifest.file_hashes.get(&norm).or_else(|| {
+            manifest
+                .file_hashes
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&norm))
+                .map(|(_, v)| v)
+        });
+        if let Some(expected) = expected_opt {
+            if let Ok(bytes) = fs::read(&target) {
+                let actual_sha = compute_sha256_hex(&bytes);
+                if !actual_sha.eq_ignore_ascii_case(&expected.sha256) {
+                    changed.push(norm);
+                }
+            }
+        }
+    }
+
+    (missing, changed)
 }
 
 #[derive(Debug, Clone)]
@@ -267,14 +561,26 @@ pub fn inspect_game_dlss5_on_disk(
             detected_stack_label: None,
             present_files: Vec::new(),
             missing_files: Vec::new(),
+            changed_files: Vec::new(),
             original_state_backed_up: has_backups,
             in_game_hotkeys: Vec::new(),
+            mod_loaded_status: "not_verified".to_string(),
+            mod_loaded_detail: Some("Game folder not found".to_string()),
+            neural_verified_status: "not_verified".to_string(),
+            neural_verified_detail: Some("Game folder not found".to_string()),
             summary: "Game installation directory was not found on disk.".to_string(),
         };
     }
 
     let manifest_path = game_dir.join(MANIFEST_FILE);
     let has_manifest = manifest_path.exists();
+    let parsed_manifest: Option<StagedManifest> = if has_manifest {
+        fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<StagedManifest>(&raw).ok())
+    } else {
+        None
+    };
 
     let has_dxgi = game_dir.join("dxgi.dll").is_file();
     let has_opengl = game_dir.join("opengl32.dll").is_file();
@@ -403,6 +709,49 @@ pub fn inspect_game_dlss5_on_disk(
         || complete_64bit_feeder
         || complete_64bit_optiscaler;
 
+    // Check against the recorded manifest first so post-update file replacements or missing files
+    // are caught accurately even if an overwritten DLL still shares the same filename.
+    if let Some(ref manifest) = parsed_manifest {
+        if !manifest.staged_relative_paths.is_empty() {
+            let (drift_missing, drift_changed) = compare_manifest_drift(&game_dir, manifest);
+            if !drift_changed.is_empty() || !drift_missing.is_empty() {
+                let mut detail_parts = Vec::new();
+                if !drift_changed.is_empty() {
+                    detail_parts.push(format!("modified: {}", drift_changed.join(", ")));
+                }
+                if !drift_missing.is_empty() {
+                    detail_parts.push(format!("missing: {}", drift_missing.join(", ")));
+                }
+                return Dlss5DiskInspection {
+                    install_status: "files_changed".to_string(),
+                    installed: false,
+                    exe_architecture: pe.architecture,
+                    detected_api,
+                    proxy_dll_name,
+                    consumer_dll_name: secondary_consumer,
+                    detected_stack_label: None,
+                    present_files,
+                    missing_files: drift_missing,
+                    changed_files: drift_changed,
+                    original_state_backed_up: has_backups,
+                    in_game_hotkeys: Vec::new(),
+                    mod_loaded_status: "not_verified".to_string(),
+                    mod_loaded_detail: Some(
+                        "Files changed since last installation".to_string(),
+                    ),
+                    neural_verified_status: "not_verified".to_string(),
+                    neural_verified_detail: Some(
+                        "Files changed since last installation".to_string(),
+                    ),
+                    summary: format!(
+                        "Files changed since last installation ({}). Nothing was overwritten automatically — click Repair to restore the selected DLSS 5 stack.",
+                        detail_parts.join("; ")
+                    ),
+                };
+            }
+        }
+    }
+
     if is_complete {
         let (stack_label, consumer_label, hotkeys) = if complete_32bit_host64 {
             (
@@ -448,6 +797,12 @@ pub fn inspect_game_dlss5_on_disk(
             "external_detected"
         };
 
+        let runtime_verif = verify_runtime_logs_in_game_dir(
+            &game_dir,
+            &proxy_dll_name,
+            parsed_manifest.as_ref(),
+        );
+
         return Dlss5DiskInspection {
             install_status: status.to_string(),
             installed: true,
@@ -458,12 +813,17 @@ pub fn inspect_game_dlss5_on_disk(
             detected_stack_label: Some(stack_label.clone()),
             present_files,
             missing_files: Vec::new(),
+            changed_files: Vec::new(),
             original_state_backed_up: has_backups,
             in_game_hotkeys: hotkeys,
+            mod_loaded_status: runtime_verif.mod_loaded_status,
+            mod_loaded_detail: runtime_verif.mod_loaded_detail,
+            neural_verified_status: runtime_verif.neural_verified_status,
+            neural_verified_detail: runtime_verif.neural_verified_detail,
             summary: if status == "verified" {
-                format!("Verified active DLSS 5 installation on disk ({stack_label}).")
+                format!("Verified staged DLSS 5 files on disk ({stack_label}).")
             } else {
-                format!("Detected pre-existing external DLSS 5 installation in game folder ({stack_label}).")
+                format!("Detected pre-existing external DLSS 5 files in game folder ({stack_label}).")
             },
         };
     }
@@ -523,10 +883,15 @@ pub fn inspect_game_dlss5_on_disk(
             detected_stack_label: None,
             present_files,
             missing_files: missing.clone(),
+            changed_files: Vec::new(),
             original_state_backed_up: has_backups,
             in_game_hotkeys: Vec::new(),
+            mod_loaded_status: "not_verified".to_string(),
+            mod_loaded_detail: Some("Incomplete installation on disk".to_string()),
+            neural_verified_status: "not_verified".to_string(),
+            neural_verified_detail: Some("Incomplete installation on disk".to_string()),
             summary: format!(
-                "Incomplete DLSS 5 files detected for {} executable — missing: {}. Click Repair & Install to deploy the full pipeline.",
+                "Incomplete DLSS 5 files detected for {} executable — missing: {}. Click Repair to deploy the full pipeline.",
                 pe.architecture,
                 missing.join(", ")
             ),
@@ -543,8 +908,13 @@ pub fn inspect_game_dlss5_on_disk(
         detected_stack_label: None,
         present_files: Vec::new(),
         missing_files: Vec::new(),
+        changed_files: Vec::new(),
         original_state_backed_up: has_backups,
         in_game_hotkeys: Vec::new(),
+        mod_loaded_status: "not_verified".to_string(),
+        mod_loaded_detail: Some("Mod files are not installed".to_string()),
+        neural_verified_status: "not_verified".to_string(),
+        neural_verified_detail: Some("Neural runtime not installed".to_string()),
         summary: "Clean vanilla game folder — no DLSS 5 hooks or shaders present.".to_string(),
     }
 }
@@ -741,17 +1111,41 @@ where
     fs::create_dir_all(&backup_dir)
         .map_err(|e| format!("Failed creating backup folder: {e}"))?;
 
-    // Read any previously staged relative paths so re-installing/repairing NEVER overwrites a vanilla backup with our own modded DLL!
-    let prior_staged_set: HashSet<String> = fs::read_to_string(game_dir.join(MANIFEST_FILE))
+    // Capture existing runtime log modification timestamps BEFORE staging so older logs
+    // are never mistaken for post-install launch evidence.
+    let pre_install_log_mtimes = collect_log_mtimes(&game_dir);
+
+    let prior_manifest: Option<StagedManifest> = fs::read_to_string(game_dir.join(MANIFEST_FILE))
         .ok()
-        .and_then(|raw| serde_json::from_str::<StagedManifest>(&raw).ok())
+        .and_then(|raw| serde_json::from_str::<StagedManifest>(&raw).ok());
+
+    // If repairing after a game update or external modification, preserve any modified files
+    // into a separate subfolder without overwriting the original vanilla backup.
+    if let Some(ref pm) = prior_manifest {
+        let (_missing, modified_since_install) = compare_manifest_drift(&game_dir, pm);
+        if !modified_since_install.is_empty() {
+            let modified_backup_dir = backup_dir.join("pre_repair_modified");
+            let _ = fs::create_dir_all(&modified_backup_dir);
+            for rel in &modified_since_install {
+                let src = game_dir.join(rel);
+                if src.is_file() {
+                    let safe_leaf = rel.replace(['/', '\\'], "__");
+                    let _ = fs::copy(&src, modified_backup_dir.join(safe_leaf));
+                }
+            }
+        }
+    }
+
+    // Read any previously staged relative paths so re-installing/repairing NEVER overwrites a vanilla backup with our own modded DLL!
+    let prior_staged_set: HashSet<String> = prior_manifest
+        .as_ref()
         .map(|m| {
             let mut set = HashSet::new();
-            for rel in m.staged_relative_paths {
+            for rel in &m.staged_relative_paths {
                 set.insert(rel.to_lowercase());
             }
-            for f in m.staged_files {
-                let clean = f.split(" (").next().unwrap_or(&f).trim().to_lowercase();
+            for f in &m.staged_files {
+                let clean = f.split(" (").next().unwrap_or(f).trim().to_lowercase();
                 set.insert(clean);
             }
             set
@@ -1115,6 +1509,22 @@ where
         record_file("OptiScaler.ini", None);
     }
 
+    let mut file_hashes = HashMap::new();
+    for rel in &staged_rel_paths {
+        if is_hash_tracked_artifact(rel) {
+            let full = game_dir.join(rel);
+            if let Ok(bytes) = fs::read(&full) {
+                file_hashes.insert(
+                    rel.clone(),
+                    StagedFileRecord {
+                        sha256: compute_sha256_hex(&bytes),
+                        size_bytes: bytes.len() as u64,
+                    },
+                );
+            }
+        }
+    }
+
     let manifest = StagedManifest {
         game_id: req.game_id.clone(),
         override_stack: req.override_stack.clone(),
@@ -1126,6 +1536,10 @@ where
         staged_dirs,
         backed_up_files: backed_up_files.clone(),
         backup_dir: backup_dir.to_string_lossy().to_string(),
+        installed_at_epoch_ms: now_epoch_ms(),
+        last_launched_at_epoch_ms: 0,
+        pre_install_log_mtimes,
+        file_hashes,
     };
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| format!("Failed serializing manifest: {e}"))?;
@@ -1801,6 +2215,118 @@ mod tests {
         );
         assert!(check.installed);
         assert_eq!(check.install_status, "external_detected");
+        assert_eq!(check.mod_loaded_status, "not_verified");
+        assert_eq!(check.neural_verified_status, "not_verified");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detects_post_update_file_changes_and_verifies_fresh_vs_stale_runtime_logs() {
+        let (tmp, paths) = setup_test_paths("drift_and_logs");
+
+        let sr_dir = paths.dlss_cache_dir.join("dlss_310_9_1_0");
+        fs::create_dir_all(&sr_dir).unwrap();
+        fs::write(sr_dir.join("nvngx_dlss.dll"), b"DLSS_SR_STAGE_BYTES").unwrap();
+
+        let nr_dir = paths.dlss_cache_dir.join("dlss5_nr_5_1_0");
+        fs::create_dir_all(&nr_dir).unwrap();
+        fs::write(nr_dir.join("nvngx_dlssnr.dll"), b"DLSS5_NR_STAGE_BYTES").unwrap();
+
+        let reshade_dir = paths.deps_cache_dir.join("reshade_addon");
+        fs::create_dir_all(&reshade_dir).unwrap();
+        fs::write(reshade_dir.join("ReShade64.dll"), make_mock_pe_bytes(0x8664)).unwrap();
+
+        let renodx_dir = paths.deps_cache_dir.join("renodx");
+        fs::create_dir_all(&renodx_dir).unwrap();
+        fs::write(renodx_dir.join("renodx-dlss5.addon64"), b"RENODX_STAGE_BYTES").unwrap();
+
+        let game_dir = tmp.join("Control");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(game_dir.join("Control_DX12.exe"), make_mock_pe_bytes(0x8664)).unwrap();
+        fs::write(game_dir.join("nvngx_dlss.dll"), b"VANILLA_DLSS_BYTES").unwrap();
+
+        // Pre-existing older ReShade.log from a prior session must NOT count as verified after install
+        fs::write(
+            game_dir.join("ReShade.log"),
+            b"ReShade 6.3.3 initialized\nLoaded addon renodx-dlss5.addon64\nnvngx_dlssnr initialized\n",
+        )
+        .unwrap();
+
+        let req = InstallDlss5Request {
+            game_id: "game_control".to_string(),
+            game_title: "Control".to_string(),
+            install_path: game_dir.to_string_lossy().to_string(),
+            executable: "Control_DX12.exe".to_string(),
+            api: "DX12".to_string(),
+            override_stack: "renodx".to_string(),
+            selected_dlss_sr_version: "310.9.1.0".to_string(),
+            selected_dlss_neural_version: "5.1.0.2".to_string(),
+            upscaler_mode: "DLSS Quality".to_string(),
+            neural_model_scale: 85,
+            nexus222_fg_mode: "off".to_string(),
+            nexus222_perf_profile: "Balanced Pacing".to_string(),
+            auto_download_missing: false,
+        };
+
+        let install_res = install_dlss5_to_game_dir(&paths, &req).unwrap();
+        let post_install = install_res.inspection.unwrap();
+        assert_eq!(post_install.install_status, "verified");
+        assert_eq!(post_install.mod_loaded_status, "not_verified");
+        assert_eq!(post_install.neural_verified_status, "not_verified");
+
+        // Simulate fresh game launch writing a new log entry (ensure mtime advances)
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        record_game_launch_in_manifest(&game_dir);
+        fs::write(
+            game_dir.join("ReShade.log"),
+            b"ReShade 6.3.3 initialized\nLoaded addon renodx-dlss5.addon64\nnvngx_dlssnr runtime initialized\n",
+        )
+        .unwrap();
+
+        let verified_runtime = inspect_game_dlss5_on_disk(
+            &paths,
+            &req.game_id,
+            &req.install_path,
+            &req.executable,
+        );
+        assert_eq!(verified_runtime.install_status, "verified");
+        assert_eq!(verified_runtime.mod_loaded_status, "loaded");
+        assert_eq!(verified_runtime.neural_verified_status, "verified");
+
+        // Simulate a game update overwriting nvngx_dlss.dll and removing renodx-dlss5.addon64
+        fs::write(game_dir.join("nvngx_dlss.dll"), b"UPDATED_GAME_DLSS_DLL").unwrap();
+        fs::remove_file(game_dir.join("renodx-dlss5.addon64")).unwrap();
+
+        let drift_check = inspect_game_dlss5_on_disk(
+            &paths,
+            &req.game_id,
+            &req.install_path,
+            &req.executable,
+        );
+        assert_eq!(drift_check.install_status, "files_changed");
+        assert!(!drift_check.installed);
+        assert_eq!(drift_check.changed_files, vec!["nvngx_dlss.dll".to_string()]);
+        assert_eq!(
+            drift_check.missing_files,
+            vec!["renodx-dlss5.addon64".to_string()]
+        );
+        assert!(!drift_check.summary.to_lowercase().contains("steam update"));
+        assert_eq!(drift_check.mod_loaded_status, "not_verified");
+        assert_eq!(drift_check.neural_verified_status, "not_verified");
+
+        // Repair preserves the externally changed file in pre_repair_modified and restores verified stack
+        let repair_res = install_dlss5_to_game_dir(&paths, &req).unwrap();
+        assert_eq!(
+            repair_res.inspection.unwrap().install_status,
+            "verified"
+        );
+        assert!(paths
+            .backups_dir
+            .join(slugify(&req.game_id))
+            .join("pre_repair_modified")
+            .join("nvngx_dlss.dll")
+            .is_file());
 
         let _ = fs::remove_dir_all(&tmp);
     }

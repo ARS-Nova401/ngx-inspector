@@ -53,6 +53,18 @@ pub struct GameDlss5Payload {
     pub install_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_stack_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_loaded_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_loaded_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neural_verified_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neural_verified_detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,7 +163,7 @@ pub struct NipFileImportResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Dlss5DiskInspection {
-    /// "verified" | "external_detected" | "incomplete" | "not_installed"
+    /// "verified" | "external_detected" | "files_changed" | "incomplete" | "not_installed"
     pub install_status: String,
     pub installed: bool,
     /// "x64" | "x86"
@@ -165,8 +177,18 @@ pub struct Dlss5DiskInspection {
     pub detected_stack_label: Option<String>,
     pub present_files: Vec<String>,
     pub missing_files: Vec<String>,
+    #[serde(default)]
+    pub changed_files: Vec<String>,
     pub original_state_backed_up: bool,
     pub in_game_hotkeys: Vec<String>,
+    #[serde(default)]
+    pub mod_loaded_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_loaded_detail: Option<String>,
+    #[serde(default)]
+    pub neural_verified_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neural_verified_detail: Option<String>,
     pub summary: String,
 }
 

@@ -8,6 +8,8 @@ import type {
   GameProfile,
   GraphicsApi,
   LauncherName,
+  ModLoadedStatus,
+  NeuralVerifiedStatus,
   RtxGpuSpec,
   ScanFolderEntry,
   ThemeMode,
@@ -88,8 +90,13 @@ export interface Dlss5DiskInspection {
   detectedStackLabel?: string;
   presentFiles: string[];
   missingFiles: string[];
+  changedFiles?: string[];
   originalStateBackedUp: boolean;
   inGameHotkeys: string[];
+  modLoadedStatus?: ModLoadedStatus;
+  modLoadedDetail?: string;
+  neuralVerifiedStatus?: NeuralVerifiedStatus;
+  neuralVerifiedDetail?: string;
   summary: string;
 }
 
@@ -211,6 +218,12 @@ interface RawScannedGame {
     restoredToOriginalAt?: string;
     installStatus?: string;
     detectedStackLabel?: string;
+    missingFiles?: string[];
+    changedFiles?: string[];
+    modLoadedStatus?: string;
+    modLoadedDetail?: string;
+    neuralVerifiedStatus?: string;
+    neuralVerifiedDetail?: string;
   };
 }
 
@@ -261,9 +274,24 @@ function normalizeInstallStatus(raw?: string): Dlss5InstallStatus | undefined {
   if (
     raw === 'verified' ||
     raw === 'external_detected' ||
+    raw === 'files_changed' ||
     raw === 'incomplete' ||
     raw === 'not_installed'
   ) {
+    return raw;
+  }
+  return undefined;
+}
+
+function normalizeModLoadedStatus(raw?: string): ModLoadedStatus | undefined {
+  if (raw === 'loaded' || raw === 'not_verified' || raw === 'error') {
+    return raw;
+  }
+  return undefined;
+}
+
+function normalizeNeuralVerifiedStatus(raw?: string): NeuralVerifiedStatus | undefined {
+  if (raw === 'verified' || raw === 'not_verified' || raw === 'error') {
     return raw;
   }
   return undefined;
@@ -315,6 +343,12 @@ function normalizeScannedGame(raw: RawScannedGame): GameProfile {
       restoredToOriginalAt: raw.dlss5.restoredToOriginalAt,
       installStatus: normalizeInstallStatus(raw.dlss5.installStatus),
       detectedStackLabel: raw.dlss5.detectedStackLabel,
+      missingFiles: Array.isArray(raw.dlss5.missingFiles) ? raw.dlss5.missingFiles : [],
+      changedFiles: Array.isArray(raw.dlss5.changedFiles) ? raw.dlss5.changedFiles : [],
+      modLoadedStatus: normalizeModLoadedStatus(raw.dlss5.modLoadedStatus),
+      modLoadedDetail: raw.dlss5.modLoadedDetail,
+      neuralVerifiedStatus: normalizeNeuralVerifiedStatus(raw.dlss5.neuralVerifiedStatus),
+      neuralVerifiedDetail: raw.dlss5.neuralVerifiedDetail,
     },
     lastModified: raw.lastModified,
   };

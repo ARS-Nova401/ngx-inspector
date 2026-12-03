@@ -272,6 +272,8 @@ pub fn launch_installed_game(req: &LaunchGameRequest) -> Result<LaunchGameResult
             let _ = Command::new("xdg-open").arg(&steam_uri).spawn();
         }
 
+        crate::dlss5::record_game_launch_in_manifest(&game_dir);
+
         return Ok(LaunchGameResult {
             success: true,
             method: "steam_protocol".to_string(),
@@ -291,6 +293,8 @@ pub fn launch_installed_game(req: &LaunchGameRequest) -> Result<LaunchGameResult
     cmd.current_dir(&game_dir);
     cmd.spawn()
         .map_err(|e| format!("Failed launching {}: {e}", exe_path.display()))?;
+
+    crate::dlss5::record_game_launch_in_manifest(&game_dir);
 
     Ok(LaunchGameResult {
         success: true,

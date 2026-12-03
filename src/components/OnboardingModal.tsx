@@ -233,12 +233,13 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   </div>
 
                   {theme === 'dark' && (
-                    <div className="grid grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-2 gap-1.5">
                       {(
                         [
-                          { id: 'obsidian', label: 'Obsidian' },
+                          { id: 'obsidian', label: 'OLED Obsidian' },
                           { id: 'slate', label: 'Aero Slate' },
                           { id: 'graphite', label: 'Graphite' },
+                          { id: 'acrylic_dark', label: 'Dark Aero Acrylic' },
                         ] as const
                       ).map((v) => (
                         <button
@@ -246,7 +247,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                           type="button"
                           aria-pressed={darkVariant === v.id}
                           onClick={() => onSetDarkVariant(v.id)}
-                          className={`py-1.5 min-h-[34px] text-xs rounded-md border cursor-pointer ${
+                          className={`py-1.5 min-h-[34px] text-xs rounded-md border cursor-pointer whitespace-nowrap ${
                             darkVariant === v.id
                               ? 'border-lime-500 bg-lime-950/40 text-lime-300 font-semibold'
                               : 'border-slate-800 text-slate-400'

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Activity, Layers, Settings2, ShieldCheck, X } from 'lucide-react';
 import type { GameProfile, GpuTelemetrySample, RtxGpuSpec } from '../types/domain';
+import { deriveThreePartGameStatus } from '../utils/diagnosticsAndStatus';
 import { DLSS5_MOD_STACKS } from '../utils/dlss5Engine';
 
 interface StatusOverlaysProps {
@@ -51,26 +52,44 @@ export const StatusOverlays: React.FC<StatusOverlaysProps> = ({
   const showCompactPerf = showPerfOverlay && !isOnMonitorTab;
   if (!showDlssOverlay && !showCompactPerf) return null;
 
-  const activeDlssGames = games.filter((g) => g.dlss5.enabled && g.dlss5.installed);
+  const selectedThreePart = selectedGame ? deriveThreePartGameStatus(selectedGame) : null;
+  const verifiedNeuralGames = games.filter(
+    (g) => deriveThreePartGameStatus(g).neuralRenderingVerified.state === 'verified'
+  );
+  const installedFilesGames = games.filter((g) => deriveThreePartGameStatus(g).hasFilesOnDisk);
   const latestSample = telemetrySamples[telemetrySamples.length - 1];
   const totalVram = effectiveVramGb && effectiveVramGb > 0 ? effectiveVramGb : activeGpu.vramGb;
   const sparklinePoints = buildSparklinePoints(telemetrySamples.slice(-12));
 
-  const isTargetOverrideActive = selectedGame
-    ? selectedGame.dlss5.enabled && selectedGame.dlss5.installed
-    : activeDlssGames.length > 0;
+  const isTargetOverrideActive = selectedThreePart
+    ? selectedThreePart.neuralRenderingVerified.state === 'verified'
+    : verifiedNeuralGames.length > 0;
+
+  const overlayHeadline = selectedThreePart
+    ? selectedThreePart.neuralRenderingVerified.state === 'verified'
+      ? 'Neural Rendering: Verified'
+      : selectedThreePart.needsRepair
+        ? 'DLSS Files: Changed'
+        : selectedThreePart.hasFilesOnDisk
+          ? 'DLSS Files: Installed · Not Verified'
+          : 'DLSS Files: Not Installed'
+    : verifiedNeuralGames.length > 0
+      ? `Neural Verified (${verifiedNeuralGames.length})`
+      : installedFilesGames.length > 0
+        ? `Files Installed (${installedFilesGames.length}) · Not Verified`
+        : 'No Mod Files Installed';
 
   const stackShortName = selectedGame
     ? DLSS5_MOD_STACKS[selectedGame.dlss5.overrideStack]?.shortName ?? 'DLSS 5'
     : 'DLSS 5';
 
-  const targetSubtitle = selectedGame
-    ? selectedGame.dlss5.enabled && selectedGame.dlss5.installed
-      ? `${selectedGame.title} · ${stackShortName} · v${selectedGame.dlss5.selectedDlssSrVersion}`
-      : `${selectedGame.title} · Original Game State (Override Off)`
-    : activeDlssGames.length > 0
-      ? `${activeDlssGames.length} of ${games.length} profiles active · Latest DLL v${activeDlssGames[0].dlss5.selectedDlssSrVersion}`
-      : 'No active game overrides · All profiles in original state';
+  const targetSubtitle = selectedGame && selectedThreePart
+    ? selectedThreePart.hasFilesOnDisk
+      ? `${selectedGame.title} · ${stackShortName} · SR v${selectedGame.dlss5.selectedDlssSrVersion}`
+      : `${selectedGame.title} · Original Game State`
+    : installedFilesGames.length > 0
+      ? `${installedFilesGames.length} of ${games.length} titles have files staged · Launch to verify`
+      : 'All game folders in original unmodified state';
 
   return (
     <aside
@@ -152,9 +171,7 @@ export const StatusOverlays: React.FC<StatusOverlaysProps> = ({
                 <ShieldCheck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
               )}
               <span className="text-xs font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                {isTargetOverrideActive
-                  ? 'DLSS Override: Active'
-                  : 'DLSS Override: Inactive'}
+                {overlayHeadline}
               </span>
             </div>
 
