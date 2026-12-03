@@ -188,16 +188,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
     game.exeArchitecture === 'x86'
       ? '32-bit x86 (Uses 64-bit Neural Host Companion)'
       : '64-bit x64';
-  const activeHotkeys =
-    game.dlss5.inGameHotkeys && game.dlss5.inGameHotkeys.length > 0
-      ? game.dlss5.inGameHotkeys
-      : [
-          'Alt + C — Toggle DLSS 5 Feeder Live Neural Menu',
-          'Home — Toggle ReShade Overlay & Depth Buffer Inspector',
-          ...(game.exeArchitecture === 'x86'
-            ? []
-            : ['Insert — Toggle OptiScaler Upscaler & Neural Menu']),
-        ];
+  const activeHotkeys = game.dlss5.inGameHotkeys ?? [];
 
   const activeMatrixRowKey =
     game.api === 'DX12' && game.hasNativeDlss
@@ -486,11 +477,11 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                 <span>How to Verify DLSS 5 Neural Rendering In-Game</span>
               </div>
               <div className="text-slate-600 dark:text-slate-400 font-mono text-[11px] leading-relaxed">
-                {activeHotkeys.join('   ·   ')}
+                {activeHotkeys.length ? activeHotkeys.join('   ·   ') : 'No overlay detected on disk.'}
               </div>
             </div>
             <span className="text-slate-500 dark:text-slate-400 shrink-0">
-              ReShade banner appears at top of screen on game startup
+              Confirm the overlay and frame delivery in game.
             </span>
           </div>
         )}
@@ -590,16 +581,17 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
             </button>
           </div>
 
-          {(!expert || readOnly) && <div className="space-y-2 text-sm">
+          <div className="space-y-2 text-sm">
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-              <dt>SR / NR recipe</dt><dd>{planned ? runtimePair.sr + ' / ' + runtimePair.nr : 'No verified recipe'}</dd>
+              <dt>SR recipe</dt><dd>{planned ? runtimePair.sr : 'No verified recipe'}</dd>
+              <dt>NR recipe</dt><dd>{planned ? runtimePair.nr : 'No verified recipe'}</dd>
               <dt>Detected stack</dt><dd>{game.dlss5.detectedStackLabel ?? 'Not detected'}</dd>
-              <dt>Planned stack</dt><dd>{planned ? activeStackSpec.shortName : 'No automatic route'}</dd>
+              <dt>Planned stack</dt><dd>{planned ? activeStackSpec.shortName : game.dlss5.detectedStackLabel ? 'Review the existing stack to replace its add-on' : 'No automatic route'}</dd>
               <dt>Disk status</dt><dd>{installedFiles.length} files detected · {canRestore ? 'originals restorable' : 'original restoration unavailable'}</dd>
             </dl>
             <p>{game.dlss5.automaticDescription ?? 'Refresh the game folder to check the available route.'}</p>
-            {!readOnly && <p>Automatic selection is active. Enable expert mode to change the recipe.</p>}
-          </div>}
+            {!expert && !readOnly && <p>Automatic selection is active. Enable expert mode to change the recipe.</p>}
+          </div>
           {expert && !readOnly && <div className="space-y-3">
             <div>
               <label

@@ -229,6 +229,19 @@ fn plausible_reno(game: &Path, path: &Path) -> bool {
     let Ok(bytes) = fs::read(path) else {
         return false;
     };
+    let nt = bytes
+        .get(0x3c..0x40)
+        .and_then(|v| v.try_into().ok())
+        .map(u32::from_le_bytes)
+        .unwrap_or(0) as usize;
+    if !bytes
+        .get(nt + 22..nt + 24)
+        .and_then(|v| v.try_into().ok())
+        .map(u16::from_le_bytes)
+        .is_some_and(|flags| flags & 0x2000 != 0)
+    {
+        return false;
+    }
     [
         b"ReShadeRegisterAddon".as_slice(),
         b"renodx-dlss5",

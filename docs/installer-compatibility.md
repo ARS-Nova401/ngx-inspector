@@ -66,3 +66,20 @@ Expert and automatic installations use the same verified SR/NR pair. Available r
 New managed installations write an independent receipt in the app backup directory bound to the canonical game directory, the game manifest and hashes of original backups and managed binaries. Missing managed files can be repaired. Missing, changed or foreign restoration records block mutation. Earlier releases stored their inventory in the game folder with no independently authenticated copy or original-file digests. This build preserves those installations for manual review. Review external mods and backups shows exact selectable files from the pinned RenoDX, OptiScaler and Feeder releases. Remove quarantines selected matches. Replace also runs the managed recipe and rolls back on failure. An external backup can be restored after managed uninstall. Shared ReShade loaders, unrelated configuration and native game runtimes remain in place. Steam file verification repairs distributed originals and can leave extra DLLs in place.
 
 The published [Gemini v0.7.0](https://github.com/ARS-Nova401/ngx-inspector/releases/tag/v0.7.0) points to b61c121. Its native DX12 default copied ReShade as dxgi.dll, the RenoDX addon, SR and NR next to the executable. The RenoDX installer backed up an existing dbghelp.dll without deploying to that path. Download fallbacks and an existing cache make the precise bytes used on a particular PC unknowable from the tag. Its uninstall used available inventory and backups and could return success with neither present. The installer now verifies a load route before deployment and previews external intake independently of managed restoration.
+
+### Comparison with the v0.7.0 release
+
+The parity build continues from ae067e4 to preserve the Cyberpunk route Max confirmed in game. Both the published b61c121 inspector and the candidate inspected the same temporary inputs.
+
+| Input | v0.7.0 | Candidate |
+|---|---|---|
+| BioShock Remastered installed by the installer at 07881e0 | DX11, installed, nine files | DX11, installed, ten listed files including the nested support library. Retains the old inventory and backup. A missing independent receipt leaves original restoration unavailable. |
+| Stellar Blade, Steam 3489700, SB/Binaries/Win64, x64, DXGI import, external stack | DX12, six external files | DX12 from the constrained Steam profile, six external files. Preview permits selective add-on replacement, quarantine and undo. |
+| Death Stranding 2, DS2.exe, x64 D3D12 import, same external layout | DX12, six external files | DX12, six external files. Same management entry point. |
+| BioShock classic, Steam 7670, Builds/Release, x86, mixed D3D9 and D3D10 imports | Legacy DX9/10, no stack installed | Legacy DX9/10. Installer stages the pinned dgVoodoo D3D9 wrapper and Feeder. Launch Game requests DX9 for this game while the managed wrapper is installed. |
+
+The historical manifest fixture was emitted by 07881e0 using the pinned packages. Only its machine-specific backup directory was replaced by a placeholder. That schema records names without independent original-file digests. The candidate can remove or reinstall the identified Feeder add-on while preserving historical backup material. A complete live-game stack and an authenticated vanilla backup are separate observations.
+
+Archive hashes in renodx-archives.json identify the extracted add-on from each named RankFTW/rhi-repo release after checking the archive against GitHub's release digest. Self-identifying x64 DLL add-ons with unknown hashes require explicit selection and display the SHA-256. Neither intake nor identification executes a candidate. The dedicated add-on replacement acts on the approved add-on path alone. Shared ReShade and native runtimes stay in place. Runtime rendering and launch behavior require an in-game check.
+
+[Stellar Blade PC requirements](https://store.steampowered.com/app/3489700/Stellar_Blade/) · [BioShock Steam listing](https://store.steampowered.com/app/7670/BioShock/) · [Historical RenoDX archive](https://github.com/RankFTW/rhi-repo/releases/tag/renodx-dlss5-8.5.0-rc10)

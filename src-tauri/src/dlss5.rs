@@ -401,7 +401,30 @@ pub(crate) fn classic_bioshock(pe: &PeInspection, dir: &Path, exe: &str, id: Opt
         && id.is_none_or(|id| id == "7670")
         && crate::scanner::matches_steam_install(dir, "7670")
         && dir.ends_with("Builds/Release")
-        && pe.imported_dlls.iter().any(|d| d == "d3d9.dll")
+        && (pe.imported_dlls.iter().any(|d| d == "d3d9.dll")
+            || pe.imported_dlls.iter().any(|name| {
+                let Some(version) = name
+                    .strip_prefix("d3dx9_")
+                    .and_then(|v| v.strip_suffix(".dll"))
+                else {
+                    return false;
+                };
+                if version.len() != 2 || !version.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                let helper = dir.join(name);
+                if helper.ancestors().any(linked)
+                    || !helper
+                        .metadata()
+                        .is_ok_and(|m| m.is_file() && m.len() < 16 * 1024 * 1024)
+                {
+                    return false;
+                }
+                let dependency = inspect_pe_executable(&helper);
+                dependency.is_valid_pe
+                    && dependency.architecture == "x86"
+                    && dependency.imported_dlls.iter().any(|d| d == "d3d9.dll")
+            }))
         && !pe.imported_dlls.iter().any(|d| {
             matches!(
                 d.as_str(),
@@ -1082,7 +1105,12 @@ pub fn inspect_game_dlss5_on_disk(
     // Only a managed inventory can establish expected files for an incomplete install.
     if has_manifest || damaged_records {
         return Dlss5DiskInspection {
-            install_status: if damaged_records { "recovery_blocked" } else { "incomplete" }.into(),
+            install_status: if damaged_records {
+                "recovery_blocked"
+            } else {
+                "incomplete"
+            }
+            .into(),
             installed: false,
             exe_architecture: pe.architecture.clone(),
             automatic_stack,
@@ -1096,11 +1124,15 @@ pub fn inspect_game_dlss5_on_disk(
             missing_files: missing.clone(),
             original_state_backed_up: has_backups,
             in_game_hotkeys: Vec::new(),
-            summary: format!(
+            summary: if damaged_records {
+                "Original restoration records could not be verified. Review the files found on disk.".into()
+            } else {
+                format!(
                 "Incomplete DLSS 5 files detected for {} executable — missing: {}. Click Repair & Install to deploy the full pipeline.",
                 pe.architecture,
                 missing.join(", ")
-            ),
+            )
+            },
         };
     }
 
@@ -1343,8 +1375,9 @@ fn install_locked<F: FnMut(Dlss5InstallProgressEvent)>(
     {
         return Err("Selected stack does not match the executable renderer.".into());
     }
-    let wants_d3d9_wrapper =
-        effective_api == "DX9_10" && pe.imported_dlls.iter().any(|d| d == "d3d9.dll");
+    let wants_d3d9_wrapper = effective_api == "DX9_10"
+        && (pe.imported_dlls.iter().any(|d| d == "d3d9.dll")
+            || classic_bioshock(&pe, &game_dir, &req.executable, req.steam_app_id.as_deref()));
 
     // STEP 2: Verify & Auto-Fetch Required Upstream Packages
     emit(
