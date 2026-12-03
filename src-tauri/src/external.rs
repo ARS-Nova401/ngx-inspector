@@ -19,6 +19,7 @@ pub struct Preview {
     pub retained: Vec<String>,
     pub undo_available: bool,
     pub backup: Option<String>,
+    pub legacy: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -201,6 +202,76 @@ fn pinned_files() -> Vec<(&'static str, &'static str)> {
     candidates
 }
 
+fn reno_name(name: &str) -> bool {
+    matches!(name, "renodx-dlss5.addon64" | "renodx.addon64")
+}
+fn archived_reno(hash: &str) -> bool {
+    static ARCHIVES: std::sync::OnceLock<BTreeMap<String, String>> = std::sync::OnceLock::new();
+    ARCHIVES
+        .get_or_init(|| {
+            serde_json::from_str(include_str!("renodx-archives.json")).expect("release hashes")
+        })
+        .values()
+        .any(|h| h == hash)
+}
+fn plausible_reno(game: &Path, path: &Path) -> bool {
+    if !["dxgi.dll", "ReShade.ini", "nvngx_dlssnr.dll"]
+        .iter()
+        .all(|n| check(game, n).is_ok_and(|p| p.is_file()))
+        || !path.metadata().is_ok_and(|m| m.len() <= 32 * 1024 * 1024)
+    {
+        return false;
+    }
+    let pe = inspect_pe_executable(path);
+    if !pe.is_valid_pe || pe.architecture != "x64" {
+        return false;
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    [
+        b"ReShadeRegisterAddon".as_slice(),
+        b"renodx-dlss5",
+        b"nvngx_dlssnr.dll",
+    ]
+    .iter()
+    .all(|marker| {
+        bytes
+            .windows(marker.len())
+            .any(|window| window.eq_ignore_ascii_case(marker))
+    })
+}
+
+// A legacy inventory identifies an old layout; only independent file identities authorize quarantine.
+fn legacy_layout(paths: &AppPaths, game: &Path, id: &str) -> bool {
+    let backup = paths.backups_dir.join(slugify(id));
+    let manifest = game.join(MANIFEST_FILE);
+    if backup.ancestors().any(linked)
+        || linked(&manifest)
+        || fs::symlink_metadata(backup.join(RECEIPT)).is_ok()
+        || !manifest
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() < 1024 * 1024)
+    {
+        return false;
+    }
+    fs::read(manifest)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<StagedManifest>(&data).ok())
+        .is_some_and(|m| {
+            m.game_id == id
+                && Path::new(&m.backup_dir).ends_with(Path::new("backups").join(slugify(id)))
+                && m.exe_architecture == "x86"
+                && m.override_stack == "dlss5_dx11_bridge"
+                && ["dlss5-feed.addon32", "host64/dlss5-feed-host64.exe"]
+                    .iter()
+                    .all(|n| {
+                        m.staged_relative_paths
+                            .iter()
+                            .any(|p| p.replace('\\', "/") == *n)
+                    })
+        })
+}
 fn inventory(game: &Path) -> Result<(Vec<Item>, Vec<String>), String> {
     let mut choices = BTreeMap::new();
     let mut keep = Vec::new();
@@ -212,6 +283,15 @@ fn inventory(game: &Path) -> Result<(Vec<Item>, Vec<String>), String> {
             continue;
         }
         let hash = digest_file(&p)?;
+        if hash != pin && reno_name(name) {
+            let known = archived_reno(&hash);
+            if known || plausible_reno(game, &p) {
+                choices.insert(name,Item{path:name.into(),sha256:hash,after:None,change:if known {
+                    "Move archived RenoDX release to backup"
+                }else{"Review candidate: unverified RenoDX build (ReShade registration and DLSS-NR markers); quarantine only"}.into()});
+                continue;
+            }
+        }
         if hash != pin {
             let detail = if hash == RESHADE64 || hash == RESHADE32 {
                 "shared ReShade loader"
@@ -299,10 +379,16 @@ fn load(record: &Path, game: &Path, id: &str) -> Result<Record, String> {
             "OptiScaler.ini" | "host64/OptiScaler.ini" | "ReShadePreset.ini"
         );
         let valid_hash = |v: &str| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit());
-        let valid = if settings {
+        let valid = if item.after.as_deref() == Some(RENODX) && reno_name(&item.path)
+            || item.after.as_deref() == Some(FEED32) && item.path == "dlss5-feed.addon32"
+        {
+            valid_hash(&item.sha256)
+        } else if settings {
             valid_hash(&item.sha256) && item.after.as_deref().is_some_and(valid_hash)
         } else {
-            item.after.is_none() && pins.contains(&(item.path.as_str(), item.sha256.as_str()))
+            item.after.is_none()
+                && (pins.contains(&(item.path.as_str(), item.sha256.as_str()))
+                    || (reno_name(&item.path) && valid_hash(&item.sha256)))
         };
         if !valid || !seen.insert(&item.path) {
             return Err("Invalid external recovery inventory.".into());
@@ -323,7 +409,8 @@ pub fn preview(paths: &AppPaths, req: &InstallDlss5Request) -> Result<Preview, S
     } else {
         None
     };
-    let (items, retained) = if game.join(MANIFEST_FILE).exists() || backup.is_some() {
+    let legacy = legacy_layout(paths, &game, &req.game_id);
+    let (items, retained) = if (!legacy && game.join(MANIFEST_FILE).exists()) || backup.is_some() {
         (Vec::new(), Vec::new())
     } else {
         inventory(&game)?
@@ -331,7 +418,8 @@ pub fn preview(paths: &AppPaths, req: &InstallDlss5Request) -> Result<Preview, S
     Ok(Preview {
         items,
         retained,
-        undo_available: backup.is_some() && !game.join(MANIFEST_FILE).exists(),
+        legacy,
+        undo_available: backup.is_some() && (legacy || !game.join(MANIFEST_FILE).exists()),
         backup,
     })
 }
@@ -446,7 +534,11 @@ pub fn change(
     let _lock = INSTALL_LOCK.lock().map_err(err)?;
     let (game, receipt) = context(paths, req)?;
     let _process_lock = operation_lock(paths, &game)?;
-    if game.join(MANIFEST_FILE).exists() || paths.backups_dir.join(slugify(&req.game_id)).exists() {
+    let legacy = legacy_layout(paths, &game, &req.game_id);
+    if !(legacy && matches!(action, "undo" | "remove" | "addon"))
+        && (game.join(MANIFEST_FILE).exists()
+            || paths.backups_dir.join(slugify(&req.game_id)).exists())
+    {
         return Err(
             "Finish managed restoration or review its records before changing external files."
                 .into(),
@@ -458,7 +550,8 @@ pub fn change(
         undo(&game, &receipt, &r)?;
         return Ok("External backup restored.".into());
     }
-    if !matches!(action, "remove" | "replace") || selected.is_empty() || receipt.exists() {
+    if !matches!(action, "remove" | "replace" | "addon") || selected.is_empty() || receipt.exists()
+    {
         return Err("Select verified files or undo the existing external backup first.".into());
     }
     let (live, _) = inventory(&game)?;
@@ -468,6 +561,54 @@ pub fn change(
         .all(|i| live.contains(i) && seen.insert(&i.path))
     {
         return Err("The selection changed. Refresh the preview.".into());
+    }
+    let mut items = selected.to_vec();
+    let mut replacement = None;
+    if action == "addon" {
+        if items.len() != 1 {
+            return Err("Select one add-on to replace.".into());
+        }
+        let item = &mut items[0];
+        let pe = inspect_pe_executable(&check(&game, &req.executable)?);
+        let api =
+            infer_api_from_pe_and_dir(&pe, &game, &req.executable, req.steam_app_id.as_deref());
+        let (pkg, repo, asset, hash) = if reno_name(&item.path)
+            && pe.architecture == "x64"
+            && api.as_deref() == Some("DX12")
+            && [
+                "dxgi.dll",
+                "nvngx_dlss.dll",
+                "nvngx_dlssnr.dll",
+                "ReShade.ini",
+            ]
+            .iter()
+            .all(|name| check(&game, name).is_ok_and(|p| p.is_file()))
+        {
+            ("renodx", "RankFTW/rhi-repo", "renodx-dlss5.addon64", RENODX)
+        } else if legacy
+            && item.path == "dlss5-feed.addon32"
+            && pe.architecture == "x86"
+            && api.as_deref() == Some("DX11")
+            && verify_pinned(&check(&game, "host64/dlss5-feed-host64.exe")?, FEED_HOST).is_ok()
+        {
+            (
+                "dlss5_feeder",
+                "jlrouzies-fr/DLSS5-Feeder",
+                "dlss5-feed.addon32",
+                FEED32,
+            )
+        } else {
+            return Err(
+                "The existing add-on route or matching host could not be confirmed.".into(),
+            );
+        };
+        ensure_package(paths, pkg, repo, &[(asset, hash)], true, || {})?;
+        let bytes = fs::read(paths.deps_cache_dir.join(pkg).join(asset)).map_err(err)?;
+        if digest(&bytes) != hash {
+            return Err("Replacement package changed.".into());
+        }
+        item.after = Some(hash.into());
+        replacement = Some(bytes);
     }
     let _dirs = pin_directories(&game, selected)?;
     let tmp = tempfile::Builder::new()
@@ -484,13 +625,13 @@ pub fn change(
         game: game.clone(),
         id: req.game_id.clone(),
         folder: tmp.path().file_name().unwrap().to_string_lossy().into(),
-        items: selected.to_vec(),
+        items,
     };
     fs::create_dir_all(receipt.parent().unwrap()).map_err(err)?;
     publish(&serde_json::to_vec(&r).map_err(err)?, &receipt)?;
     let backup = tmp.keep();
     let apply = (|| -> Result<(), String> {
-        for item in selected {
+        for item in &r.items {
             let src = check(&game, &item.path)?;
             let saved = check(&backup, &item.path)?;
             fs::create_dir_all(saved.parent().unwrap()).map_err(err)?;
@@ -501,7 +642,9 @@ pub fn change(
             if digest_file(&saved)? != item.sha256 {
                 return Err(format!("File changed during move: {}", item.path));
             }
-            if let Some(hash) = &item.after {
+            if let Some(bytes) = replacement.as_ref() {
+                publish(bytes, &src)?;
+            } else if let Some(hash) = &item.after {
                 let data = edited(&item.path, &fs::read(&saved).map_err(err)?)
                     .ok_or("Settings changed")?;
                 if digest(&data) != *hash {

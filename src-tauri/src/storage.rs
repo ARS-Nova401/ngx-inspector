@@ -252,12 +252,16 @@ pub fn launch_installed_game(req: &LaunchGameRequest) -> Result<LaunchGameResult
         .map(str::trim)
         .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()));
 
+    let classic_dx9 = exe_name.eq_ignore_ascii_case("Bioshock.exe") && game_dir.join("d3d9.dll").is_file()
+        && crate::dlss5::classic_bioshock(&crate::dlss5::inspect_pe_executable(&exe_path),&game_dir,exe_name,valid_steam_id)
+        && fs::read(game_dir.join(crate::dlss5::MANIFEST_FILE)).ok().and_then(|data|serde_json::from_slice::<serde_json::Value>(&data).ok())
+            .is_some_and(|m|m["overrideStack"]=="dxvk_dlss5_feeder");
     if !req.prefer_direct_exe
         && req.launcher.eq_ignore_ascii_case("Steam")
         && valid_steam_id.is_some()
     {
         let app_id = valid_steam_id.unwrap();
-        let steam_uri = format!("steam://rungameid/{app_id}");
+        let steam_uri = if classic_dx9 { format!("steam://run/{app_id}//-dx9/") } else { format!("steam://rungameid/{app_id}") };
 
         #[cfg(windows)]
         {
@@ -288,6 +292,7 @@ pub fn launch_installed_game(req: &LaunchGameRequest) -> Result<LaunchGameResult
     }
 
     let mut cmd = Command::new(&exe_path);
+    if classic_dx9 { cmd.arg("-dx9"); }
     cmd.current_dir(&game_dir);
     cmd.spawn()
         .map_err(|e| format!("Failed launching {}: {e}", exe_path.display()))?;

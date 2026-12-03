@@ -9,7 +9,7 @@ export function ExternalModActions({ game, refresh }: { game: GameProfile; refre
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const button = 'rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-50';
-  async function run(action?: 'remove' | 'replace' | 'undo') {
+  async function run(action?: 'remove' | 'replace' | 'undo' | 'addon') {
     setBusy(true);
     setError('');
     setMessage('');
@@ -21,7 +21,7 @@ export function ExternalModActions({ game, refresh }: { game: GameProfile; refre
       }
       const next = await previewExternalMods(game);
       setPreview(next);
-      setSelected(next.items.map(item => item.path));
+      setSelected(next.items.filter(item => !item.change.startsWith("Review candidate")).map(item => item.path));
     } catch (e) {
       setError(String(e));
     } finally { setBusy(false); }
@@ -43,10 +43,12 @@ export function ExternalModActions({ game, refresh }: { game: GameProfile; refre
           {preview.items.map(item => <label key={item.path} className="flex gap-2 items-start break-all">
             <input type="checkbox" disabled={busy} checked={selected.includes(item.path)}
               onChange={e => setSelected(list => e.target.checked ? [...list, item.path] : list.filter(p => p !== item.path))}/>
-            {item.path} · {item.change}
+            {item.path} · {item.change} <code>{item.sha256}</code>
           </label>)}
           <div className="flex gap-2 flex-wrap">
-            <button className={button} disabled={busy || !selected.length} onClick={() => void run('replace')}>Back up and replace selected</button>
+            {preview.items.some(i => /^(renodx(-dlss5)?\.addon64|dlss5-feed\.addon32)$/.test(i.path)) &&
+              <button className={button} disabled={busy || selected.length !== 1 || !/^(renodx(-dlss5)?\.addon64|dlss5-feed\.addon32)$/.test(selected[0])} onClick={() => void run('addon')}>Replace selected add-on only (keeps settings)</button>}
+            {preview.legacy ? <p>Older inventory found. Remove or restore selected mod files while keeping the original backup records.</p> : <button className={button} disabled={busy || !selected.length} onClick={() => void run('replace')}>Back up and replace selected</button>}
             <button className={button} disabled={busy || !selected.length} onClick={() => void run('remove')}>Back up and remove selected</button>
           </div>
         </> : <p>No verified external files available for selection. Review unrecognized files with their original installer.</p>}

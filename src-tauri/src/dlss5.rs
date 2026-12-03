@@ -394,6 +394,22 @@ fn cyberpunk_steam_profile(
             .any(|d| matches!(d.as_str(), "vulkan-1.dll" | "opengl32.dll" | "d3d9.dll"))
 }
 
+pub(crate) fn classic_bioshock(pe: &PeInspection, dir: &Path, exe: &str, id: Option<&str>) -> bool {
+    exe.eq_ignore_ascii_case("Bioshock.exe")
+        && pe.is_valid_pe
+        && pe.architecture == "x86"
+        && id.is_none_or(|id| id == "7670")
+        && crate::scanner::matches_steam_install(dir, "7670")
+        && dir.ends_with("Builds/Release")
+        && pe.imported_dlls.iter().any(|d| d == "d3d9.dll")
+        && !pe.imported_dlls.iter().any(|d| {
+            matches!(
+                d.as_str(),
+                "vulkan-1.dll" | "opengl32.dll" | "d3d11.dll" | "d3d12.dll"
+            )
+        })
+}
+
 pub fn infer_api_from_pe_and_dir(
     pe: &PeInspection,
     game_dir: &Path,
@@ -407,6 +423,23 @@ pub fn infer_api_from_pe_and_dir(
         })
     {
         return Some("DXVK".into());
+    }
+    if classic_bioshock(pe, game_dir, exe, steam_id) {
+        return Some("DX9_10".into());
+    }
+    if pe.is_valid_pe
+        && pe.architecture == "x64"
+        && !pe.imported_dlls.is_empty()
+        && !pe
+            .imported_dlls
+            .iter()
+            .any(|d| matches!(d.as_str(), "vulkan-1.dll" | "opengl32.dll" | "d3d9.dll"))
+        && exe.eq_ignore_ascii_case("SB-Win64-Shipping.exe")
+        && game_dir.ends_with("SB/Binaries/Win64")
+        && steam_id.is_none_or(|id| id == "3489700")
+        && crate::scanner::matches_steam_install(game_dir, "3489700")
+    {
+        return Some("DX12".into());
     }
     if cyberpunk_steam_profile(pe, game_dir, exe, steam_id) {
         return Some("DX12".into());
@@ -699,6 +732,7 @@ pub fn inspect_game_dlss5_on_disk(
     let direct_native = automatic_stack.as_deref() == Some("optiscaler_native")
         && !game_dir.join("dxgi.dll").exists();
     let automatic_description = match (automatic_stack.as_deref(), detected_api.as_str()) {
+        (Some(_),"DX9_10") if classic_bioshock(&pe,&game_dir,executable,steam_id) => "BioShock classic uses dgVoodoo + ReShade/Feeder in DX9 mode. Launch Game supplies -dx9 for this managed installation.".into(),
         (Some(_), _) if !candidates.is_empty() => {
             let selected = &candidates[0];
             let mut description=format!("Native DX12 / NGX via {}.",selected.proxy);
@@ -744,13 +778,12 @@ pub fn inspect_game_dlss5_on_disk(
     for (label, relative) in cache_locations {
         let file = paths.dlss_cache_dir.join(relative);
         automatic_description.push_str(&format!(
-            " App cache {label}: {} ({}).",
+            " · {label} cache: {}",
             if file.is_file() {
                 "present; hash checked at install"
             } else {
                 "absent at pinned path"
-            },
-            file.display()
+            }
         ));
     }
     let direct_opti = installed_direct_loader.is_some();
@@ -968,9 +1001,6 @@ pub fn inspect_game_dlss5_on_disk(
         }
     }
 
-    if damaged_records {
-        missing.push(RECOVERY.into());
-    }
     if is_complete && missing.is_empty() {
         let (stack_label, consumer_label, hotkeys) = if complete_32bit_host64 {
             (
@@ -1016,7 +1046,9 @@ pub fn inspect_game_dlss5_on_disk(
             )
         };
 
-        let status = if has_manifest {
+        let status = if damaged_records {
+            "recovery_blocked"
+        } else if has_manifest {
             "verified"
         } else {
             "external_detected"
@@ -1037,7 +1069,9 @@ pub fn inspect_game_dlss5_on_disk(
             missing_files: Vec::new(),
             original_state_backed_up: has_backups,
             in_game_hotkeys: hotkeys,
-            summary: if status == "verified" {
+            summary: if damaged_records {
+                format!("Detected {stack_label} files. Original restoration unavailable.")
+            } else if status == "verified" {
                 format!("Files installed; runtime confirmation pending ({stack_label}).")
             } else {
                 format!("Detected pre-existing external DLSS 5 installation in game folder ({stack_label}).")
@@ -2599,6 +2633,84 @@ mod tests {
         }
     }
 
+    fn archived_addon_roundtrip(paths: &AppPaths, template: &InstallDlss5Request, asset: &Path) {
+        let temp = tempfile::tempdir().unwrap();
+        for (id, title, exe, sub) in [
+            (
+                "3489700",
+                "Stellar Blade",
+                "SB-Win64-Shipping.exe",
+                "SB/Binaries/Win64",
+            ),
+            ("3280350", "Death Stranding 2", "DS2.exe", ""),
+        ] {
+            let apps = temp.path().join("steamapps");
+            let dir = apps.join("common").join(title).join(sub);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                apps.join(format!("appmanifest_{id}.acf")),
+                format!("\"appid\" \"{id}\"\n\"installdir\" \"{title}\""),
+            )
+            .unwrap();
+            let (tmp, _, _) = game_fixture(
+                title,
+                0x8664,
+                if id == "3489700" {
+                    "dxgi.dll"
+                } else {
+                    "d3d12.dll"
+                },
+                "auto",
+            );
+            fs::copy(tmp.join("game/game.exe"), dir.join(exe)).unwrap();
+            fs::remove_dir_all(tmp).unwrap();
+            let mut req = template.clone();
+            req.game_id = id.into();
+            req.steam_app_id = Some(id.into());
+            req.install_path = dir.display().to_string();
+            req.executable = exe.into();
+            for n in [
+                "nvngx_dlss.dll",
+                "nvngx_dlssnr.dll",
+                "ReShade.ini",
+                "dxgi.dll",
+            ] {
+                fs::write(dir.join(n), b"preserved").unwrap();
+            }
+            let addon = dir.join("renodx-dlss5.addon64");
+            let mut bytes = fs::read(asset).unwrap();
+            if id == "3280350" {
+                bytes.extend_from_slice(b"test-only unknown build");
+            }
+            fs::write(&addon, &bytes).unwrap();
+            let disk = inspect_game_dlss5_on_disk(paths, id, &req.install_path, exe, Some(id));
+            assert_eq!(disk.detected_api, "DX12");
+            assert!(disk.installed);
+            let preview = external::preview(paths, &req).unwrap();
+            let item = &preview.items[0];
+            assert_eq!(item.path, "renodx-dlss5.addon64");
+            assert_eq!(item.change.starts_with("Review candidate"), id == "3280350");
+            for action in ["addon", "remove"] {
+                external::change(paths, &req, action, std::slice::from_ref(item)).unwrap();
+                if action == "remove" {
+                    assert!(!addon.exists());
+                } else {
+                    assert!(verify_pinned(&addon, RENODX).is_ok());
+                }
+                external::change(paths, &req, "undo", &[]).unwrap();
+                assert_eq!(fs::read(&addon).unwrap(), bytes);
+            }
+            for n in [
+                "nvngx_dlss.dll",
+                "nvngx_dlssnr.dll",
+                "ReShade.ini",
+                "dxgi.dll",
+            ] {
+                assert_eq!(fs::read(dir.join(n)).unwrap(), b"preserved");
+            }
+        }
+    }
+
     fn external_intake_roundtrip(paths: &AppPaths, req: &InstallDlss5Request, game: &Path) {
         let rename = "renodx-dlss5.addon64";
         let cache = |id: &str, name: &str| paths.deps_cache_dir.join(id).join(name);
@@ -2760,6 +2872,28 @@ mod tests {
                 paths.deps_cache_dir = clean_cache.path().join("deps");
                 paths.dlss_cache_dir = clean_cache.path().join("dlss");
             }
+            if tag == "legacy-dx9" {
+                let steam = tmp.join("Steam/steamapps");
+                let bin = steam.join("common/Bioshock/Builds/Release");
+                fs::create_dir_all(&bin).unwrap();
+                let mut bytes = fs::read(Path::new(&req.install_path).join("game.exe")).unwrap();
+                let i = bytes.windows(9).position(|w| w == b"winmm.dll").unwrap();
+                bytes[i..i + 9].copy_from_slice(b"d3d10.dll");
+                fs::write(bin.join("Bioshock.exe"), bytes).unwrap();
+                req.install_path = bin.to_str().unwrap().into();
+                req.executable = "Bioshock.exe".into();
+                req.steam_app_id = Some("7670".into());
+                let pe = inspect_pe_executable(&bin.join("Bioshock.exe"));
+                assert!(
+                    infer_api_from_pe_and_dir(&pe, &bin, &req.executable, Some("7670")).is_none()
+                );
+                fs::write(
+                    steam.join("appmanifest_7670.acf"),
+                    "\"appid\" \"7670\"\n\"installdir\" \"Bioshock\"",
+                )
+                .unwrap();
+                assert!(classic_bioshock(&pe, &bin, &req.executable, Some("7670")));
+            }
             if tag == "cyberpunk-steam" {
                 let steamapps = tmp.join("SteamLibrary/steamapps");
                 let bin = steamapps.join("common/Cyberpunk 2077/bin/x64");
@@ -2853,6 +2987,44 @@ mod tests {
                 assert!(!game.join("d3d9.dll").exists());
                 assert!(!game.join("dgVoodoo.conf").exists());
             }
+            if tag == "bioshock-style-dx11" {
+                let backup = paths.backups_dir.join(slugify(&req.game_id));
+                let record = backup.join(RECEIPT);
+                let receipt = fs::read(&record).unwrap();
+                let manifest = fs::read(game.join(MANIFEST_FILE)).unwrap();
+                let mut old: serde_json::Value =
+                    serde_json::from_str(include_str!("../tests/fixtures/bioshock-07881e0.json"))
+                        .unwrap();
+                old["backupDir"] = backup.to_string_lossy().into_owned().into();
+                fs::write(game.join(MANIFEST_FILE), serde_json::to_vec(&old).unwrap()).unwrap();
+                fs::remove_file(&record).unwrap();
+                let disk = inspect_game_dlss5_on_disk(
+                    &paths,
+                    &req.game_id,
+                    &req.install_path,
+                    &req.executable,
+                    Some("409710"),
+                );
+                assert!(
+                    disk.installed
+                        && !disk.original_state_backed_up
+                        && disk.missing_files.is_empty()
+                );
+                let preview = external::preview(&paths, &req).unwrap();
+                assert!(preview.legacy);
+                let addon = preview
+                    .items
+                    .into_iter()
+                    .find(|i| i.path == "dlss5-feed.addon32")
+                    .unwrap();
+                external::change(&paths, &req, "addon", std::slice::from_ref(&addon)).unwrap();
+                external::change(&paths, &req, "undo", &[]).unwrap();
+                external::change(&paths, &req, "remove", &[addon]).unwrap();
+                assert!(!game.join("dlss5-feed.addon32").exists());
+                external::change(&paths, &req, "undo", &[]).unwrap();
+                fs::write(game.join(MANIFEST_FILE), manifest).unwrap();
+                fs::write(record, receipt).unwrap();
+            }
             if arch == 0x014c {
                 assert!(fs::read_to_string(game.join("host64/OptiScaler.ini"))
                     .unwrap()
@@ -2932,6 +3104,9 @@ mod tests {
             }
             if tag == "cyberpunk-steam" && paths.deps_cache_dir.starts_with(clean_cache.path()) {
                 prepare_cache(&paths, |_| {}).unwrap();
+                if let Some(asset) = std::env::var_os("NGX_PARITY_RENODX") {
+                    archived_addon_roundtrip(&paths, &req, Path::new(&asset));
+                }
                 external_intake_roundtrip(&paths, &req, game);
                 let collateral = game.join("OptiScaler/amd_fidelityfx_framegeneration_dx12.dll");
                 fs::create_dir_all(collateral.parent().unwrap()).unwrap();

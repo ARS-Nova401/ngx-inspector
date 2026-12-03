@@ -489,13 +489,13 @@ function runtimeRequest(game: GameProfile, expert = false) {
 }
 
 export interface ExternalItem { path: string; sha256: string; change: string; after: string | null }
-export interface ExternalPreview { items: ExternalItem[]; retained: string[]; undoAvailable: boolean; backup: string | null }
+export interface ExternalPreview { legacy?: boolean; items: ExternalItem[]; retained: string[]; undoAvailable: boolean; backup: string | null }
 
 export function previewExternalMods(game: GameProfile) {
   return invoke<ExternalPreview>('preview_external_mods', { req: runtimeRequest(game) });
 }
 
-export function changeExternalMods(game: GameProfile, action: 'remove' | 'replace' | 'undo', selected: ExternalItem[]) {
+export function changeExternalMods(game: GameProfile, action: 'remove' | 'replace' | 'undo' | 'addon', selected: ExternalItem[]) {
   return invoke<string>('change_external_mods', { req: runtimeRequest(game), action, selected });
 }
 

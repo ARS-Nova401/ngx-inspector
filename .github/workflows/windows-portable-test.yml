@@ -77,6 +77,16 @@ jobs:
           powershell -NoProfile -NonInteractive -File src-tauri/src/verify-dbghelp.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Fetch historical RenoDX fixture
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'renodx-parity.zip'
+          Invoke-WebRequest 'https://github.com/RankFTW/rhi-repo/releases/download/renodx-dlss5-8.5.0-rc10/renodx-dlss5_8.5.0-rc10.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'a745040cb2e93e3a1500a6c5a322972acc4c5c667108fcea31c748285d6364a9') { throw 'Archive identity mismatch' }
+          $dir = Join-Path $env:RUNNER_TEMP 'renodx-parity'
+          Expand-Archive $zip $dir
+          "NGX_PARITY_RENODX=$dir/renodx-dlss5.addon64" >> $env:GITHUB_ENV
+
       - name: Build Windows x64 executable
         working-directory: src-tauri
         shell: pwsh

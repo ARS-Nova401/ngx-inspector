@@ -181,7 +181,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
     game.dlss5.installStatus ?? (game.dlss5.installed ? 'verified' : 'not_installed');
   const isExternalInstall = installStatus === 'external_detected';
   const blockedRecovery = installStatus === 'recovery_blocked';
-  const isIncompleteInstall = installStatus === 'incomplete' || blockedRecovery;
+  const isIncompleteInstall = installStatus === 'incomplete';
   const canRestore = game.dlss5.originalStateBackedUp && (installStatus === 'verified' || installStatus === 'incomplete');
   const readOnly = blockedRecovery || isExternalInstall;
   const exeArchLabel =
@@ -227,7 +227,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
         <div className="flex flex-col gap-4">
           <div className="space-y-1.5">
             <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-              {blockedRecovery ? 'Restoration records could not be verified' : isExternalInstall
+              {blockedRecovery ? (game.dlss5.detectedStackLabel ?? 'Existing installation records') + ' · original restoration unavailable' : isExternalInstall
                 ? `Pre-Existing DLSS 5 Installation Detected (${game.dlss5.detectedStackLabel ?? activeStackSpec.shortName})`
                 : game.dlss5.installed
                   ? `Files installed · Neural rendering unconfirmed (${game.dlss5.detectedStackLabel ?? activeStackSpec.shortName})`
@@ -251,7 +251,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
               >
                 {isExternalInstall
                   ? 'External stack files detected'
-                  : game.dlss5.installed
+                  : blockedRecovery ? (game.dlss5.installed ? 'Stack detected on disk' : 'Installation records need review') : game.dlss5.installed
                     ? 'Managed files found on disk'
                     : isIncompleteInstall
                       ? 'Partial / Missing Runtime Files'
@@ -344,7 +344,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
           </div>
         </div>
 
-        {isDesktop && !locked && !blockedRecovery && !isInstalling && <ExternalModActions key={game.installPath} game={game} refresh={onVerifyDiskStatus} />}
+        {isDesktop && !locked && (!blockedRecovery || !!game.dlss5.detectedStackLabel || !!installedFiles.length) && !isInstalling && <ExternalModActions key={game.installPath} game={game} refresh={onVerifyDiskStatus} />}
 
         {/* Incomplete Install Missing Files Diagnostic */}
         {isIncompleteInstall && game.dlss5.missingFiles && game.dlss5.missingFiles.length > 0 && (
@@ -590,6 +590,16 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
             </button>
           </div>
 
+          {(!expert || readOnly) && <div className="space-y-2 text-sm">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+              <dt>SR / NR recipe</dt><dd>{planned ? runtimePair.sr + ' / ' + runtimePair.nr : 'No verified recipe'}</dd>
+              <dt>Detected stack</dt><dd>{game.dlss5.detectedStackLabel ?? 'Not detected'}</dd>
+              <dt>Planned stack</dt><dd>{planned ? activeStackSpec.shortName : 'No automatic route'}</dd>
+              <dt>Disk status</dt><dd>{installedFiles.length} files detected · {canRestore ? 'originals restorable' : 'original restoration unavailable'}</dd>
+            </dl>
+            <p>{game.dlss5.automaticDescription ?? 'Refresh the game folder to check the available route.'}</p>
+            {!readOnly && <p>Automatic selection is active. Enable expert mode to change the recipe.</p>}
+          </div>}
           {expert && !readOnly && <div className="space-y-3">
             <div>
               <label
