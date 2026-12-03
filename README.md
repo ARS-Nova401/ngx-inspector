@@ -1,8 +1,22 @@
-# ngx-inspector
-
-**A simple, one-click desktop tool for DLSS 5 Neural Rendering injection and management, paired with a modern Windows 11 frontend for NVIDIA Profile Inspector.**
+<div align="center">
+  <img src="./src-tauri/icons/icon.png" alt="ngx-inspector logo" width="96" height="96" />
+  <h1>ngx-inspector</h1>
+  <p><strong>A simple, one-click desktop tool for DLSS 5 Neural Rendering injection and management, paired with a modern Windows 11 frontend for NVIDIA Profile Inspector.</strong></p>
+</div>
 
 `ngx-inspector` brings per-game NVIDIA driver tweaking, curated optimization presets, official DLSS binary updates, and full DLSS 5 Neural Rendering setup together in one fast, lightweight desktop app.
+
+<p align="center">
+  <img src="./docs/images/preview-library.png" alt="ngx-inspector Game Library" width="100%" />
+</p>
+
+<details>
+  <summary><strong>More Screenshots — Profile Hub &amp; 1-Click DRS Presets</strong></summary>
+  <br />
+  <p align="center">
+    <img src="./docs/images/preview-profile-hub.png" alt="ngx-inspector Profile Hub" width="100%" />
+  </p>
+</details>
 
 ---
 
