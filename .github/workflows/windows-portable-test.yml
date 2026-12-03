@@ -61,19 +61,22 @@ jobs:
           }
           if (-not (Test-Path -LiteralPath 'dist/index.html')) { throw 'Frontend output missing' }
 
-      - name: Inspect Windows debugger fixture identity
-        shell: powershell
+      - name: Prepare signed alternate Microsoft debugger fixture
+        shell: pwsh
         run: |
-          $p = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Debuggers/x64/dbghelp.dll'
-          if (Test-Path -LiteralPath $p) {
-            (Get-Item -LiteralPath $p).VersionInfo | Format-List OriginalFilename,CompanyName,FileVersion
-            $s = Get-AuthenticodeSignature -LiteralPath $p
-            Write-Output "SDK Authenticode: $($s.Status) $($s.SignerCertificate.Subject)"
-            $env:NGX_VERIFY_DEBUG_LIBRARY = $p
-            powershell -NoProfile -NonInteractive -File src-tauri/src/verify-dbghelp.ps1
-            Write-Output "Static identity verifier exit: $LASTEXITCODE"
-            exit 0
-          }
+          $archive = Join-Path $env:RUNNER_TEMP 'debugger-fixture.zip'
+          $stage = Join-Path $env:RUNNER_TEMP 'debugger-fixture'
+          Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/microsoft.debugging.platform.dbgeng/20260319.1511.0/microsoft.debugging.platform.dbgeng.20260319.1511.0.nupkg' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '875678516f9ceed4a1c8b9b106d165106fcaa38723ad7c584c47b95b231600de') { throw 'Unexpected Microsoft fixture package' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $stage
+          $dll = Join-Path $stage 'content/amd64/dbghelp.dll'
+          if ((Get-FileHash $dll).Hash -ne 'ed7323e007e863dd71e7b405e587969f37e5a146bb0fbcbf885031176bce401d') { throw 'Unexpected Microsoft fixture image' }
+          "NGX_TEST_MICROSOFT_DEBUGGER=$dll" >> $env:GITHUB_ENV
+          $env:NGX_VERIFY_DEBUG_LIBRARY = $dll
+          (Get-AuthenticodeSignature -LiteralPath $dll) | Format-List Status,StatusMessage
+          powershell -NoProfile -NonInteractive -File src-tauri/src/verify-dbghelp.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build Windows x64 executable
         working-directory: src-tauri
         shell: pwsh

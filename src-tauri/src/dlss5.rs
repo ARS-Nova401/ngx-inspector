@@ -2961,16 +2961,21 @@ mod tests {
                 #[cfg(windows)]
                 {
                     let system = system_dbghelp().unwrap();
-                    if let Some(sdk) = std::env::var_os("ProgramFiles(x86)")
-                        .map(PathBuf::from)
-                        .map(|p| p.join("Windows Kits/10/Debuggers/x64/dbghelp.dll"))
-                        .filter(|p| p.is_file())
-                    {
+                    if let Some(sdk) = std::env::var_os("NGX_TEST_MICROSOFT_DEBUGGER") {
                         fs::copy(&sdk, &occupied).unwrap();
                         assert!(
                             signed_debug_library(&occupied),
-                            "Could not verify Microsoft Windows SDK dbghelp"
+                            "Could not verify signed Microsoft debugger fixture"
                         );
+                        assert!(!same_contents(&system, &occupied).unwrap());
+                        let result = install_dlss5_to_game_dir(&paths, &req).unwrap();
+                        assert_eq!(
+                            result.inspection.unwrap().automatic_stack.as_deref(),
+                            Some("renodx")
+                        );
+                        uninstall_dlss5_from_game_dir(&paths, &req.game_id, &req.install_path)
+                            .unwrap();
+                        assert!(same_contents(Path::new(&sdk), &occupied).unwrap());
                     }
                     fs::copy(&system, &occupied).unwrap();
                     let exe = game.join(&req.executable);
