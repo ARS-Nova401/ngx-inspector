@@ -61,6 +61,19 @@ jobs:
           }
           if (-not (Test-Path -LiteralPath 'dist/index.html')) { throw 'Frontend output missing' }
 
+      - name: Inspect Windows debugger fixture identity
+        shell: powershell
+        run: |
+          $p = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Debuggers/x64/dbghelp.dll'
+          if (Test-Path -LiteralPath $p) {
+            (Get-Item -LiteralPath $p).VersionInfo | Format-List OriginalFilename,CompanyName,FileVersion
+            $s = Get-AuthenticodeSignature -LiteralPath $p
+            Write-Output "SDK Authenticode: $($s.Status) $($s.SignerCertificate.Subject)"
+            $env:NGX_VERIFY_DEBUG_LIBRARY = $p
+            powershell -NoProfile -NonInteractive -File src-tauri/src/verify-dbghelp.ps1
+            Write-Output "Static identity verifier exit: $LASTEXITCODE"
+            exit 0
+          }
       - name: Build Windows x64 executable
         working-directory: src-tauri
         shell: pwsh
