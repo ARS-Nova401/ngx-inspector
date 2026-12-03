@@ -49,6 +49,7 @@ import {
   uninstallAndRestoreOriginalDlss5,
   updateGamesDlssVersionsNonDestructively,
 } from '../utils/dlss5Engine';
+import { type BackupEntry, validateClientRegistryUrl } from '../utils/drsPresets';
 
 export interface AppState {
   activeNav: MainNavTab;
@@ -98,6 +99,11 @@ export interface AppState {
   dependencies: ModDependencyRecord[];
   scanFolders: ScanFolderEntry[];
   lastScanAddedCount: number | null;
+
+  // v0.8.0 Profile Hub, DRS Presets & Remote Sync
+  monitorRefreshRateHz: number;
+  profileRegistryUrls: string[];
+  profileBackupsPreview: BackupEntry[];
 }
 
 export type AppAction =
@@ -216,7 +222,11 @@ export type AppAction =
       missingFiles?: string[];
       inGameHotkeys?: string[];
       timestamp: string;
-    };
+    }
+  | { type: 'SET_MONITOR_REFRESH_RATE'; hz: number }
+  | { type: 'ADD_PROFILE_REGISTRY_URL'; url: string }
+  | { type: 'REMOVE_PROFILE_REGISTRY_URL'; url: string }
+  | { type: 'ADD_PREVIEW_PROFILE_BACKUP'; entry: BackupEntry };
 
 export function createInitialAppState(options?: {
   detectedGpuId?: RtxGpuSpec['id'];
@@ -268,6 +278,10 @@ export function createInitialAppState(options?: {
     dependencies: INITIAL_DEPENDENCIES,
     scanFolders: INITIAL_SCAN_FOLDERS,
     lastScanAddedCount: null,
+
+    monitorRefreshRateHz: 144,
+    profileRegistryUrls: [],
+    profileBackupsPreview: [],
   };
 }
 
@@ -784,6 +798,25 @@ export function sanitizeHydratedState(
     dlssCatalog: sanitizeDlssCatalog(parsed.dlssCatalog, defaults.dlssCatalog),
     dependencies: sanitizedDeps,
     scanFolders: sanitizedFolders.length > 0 ? sanitizedFolders : defaults.scanFolders,
+    monitorRefreshRateHz:
+      typeof parsed.monitorRefreshRateHz === 'number' &&
+      Number.isFinite(parsed.monitorRefreshRateHz) &&
+      parsed.monitorRefreshRateHz >= 33 &&
+      parsed.monitorRefreshRateHz <= 540
+        ? Math.round(parsed.monitorRefreshRateHz)
+        : defaults.monitorRefreshRateHz,
+    profileRegistryUrls: Array.isArray(parsed.profileRegistryUrls)
+      ? Array.from(
+          new Set(
+            parsed.profileRegistryUrls
+              .filter((u): u is string => typeof u === 'string')
+              .map((u) => validateClientRegistryUrl(u))
+              .filter((r): r is { ok: true; url: string } => r.ok)
+              .map((r) => r.url),
+          ),
+        )
+      : defaults.profileRegistryUrls,
+    profileBackupsPreview: defaults.profileBackupsPreview,
   };
 }
 
@@ -1462,6 +1495,40 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         ...state,
         games: [...newlyDiscovered, ...state.games],
         lastScanAddedCount: newlyDiscovered.length,
+      };
+    }
+
+    case 'SET_MONITOR_REFRESH_RATE': {
+      const clamped = Math.max(33, Math.min(540, Math.round(action.hz || 144)));
+      return {
+        ...state,
+        monitorRefreshRateHz: clamped,
+      };
+    }
+
+    case 'ADD_PROFILE_REGISTRY_URL': {
+      const check = validateClientRegistryUrl(action.url);
+      if (!check.ok) return state;
+      if (state.profileRegistryUrls.some((u) => u.toLowerCase() === check.url.toLowerCase())) {
+        return state;
+      }
+      return {
+        ...state,
+        profileRegistryUrls: [...state.profileRegistryUrls, check.url],
+      };
+    }
+
+    case 'REMOVE_PROFILE_REGISTRY_URL': {
+      return {
+        ...state,
+        profileRegistryUrls: state.profileRegistryUrls.filter((u) => u !== action.url),
+      };
+    }
+
+    case 'ADD_PREVIEW_PROFILE_BACKUP': {
+      return {
+        ...state,
+        profileBackupsPreview: [action.entry, ...state.profileBackupsPreview].slice(0, 20),
       };
     }
 

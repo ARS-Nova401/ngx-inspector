@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version label (e.g. 0.7.0)"
+        description: "Release version label (e.g. 0.8.0)"
         required: false
-        default: "0.7.0"
+        default: "0.8.0"
 
 permissions:
   contents: write
@@ -90,7 +90,7 @@ jobs:
             if ($cargo -match 'version\s*=\s*"([^"]+)"') {
               $ver = $Matches[1]
             } else {
-              $ver = "0.7.0"
+              $ver = "0.8.0"
             }
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append

@@ -8,7 +8,7 @@ import { GameDetailPage } from './components/GameDetailPage';
 import { GameLibraryView } from './components/GameLibraryView';
 import { GpuMonitorView } from './components/GpuMonitorView';
 import { OnboardingModal } from './components/OnboardingModal';
-import { OnlinePresetsView } from './components/OnlinePresetsView';
+import { ProfileHubView } from './components/ProfileHubView';
 import { SettingsView } from './components/SettingsView';
 import { StatusOverlays } from './components/StatusOverlays';
 import { TopBar } from './components/TopBar';
@@ -32,12 +32,15 @@ import {
   type DisplayMetrics,
   type Dlss5InstallProgressEvent,
   desktopApplyNipProfile,
+  desktopApplyNipWithBackup,
   desktopApplyWindowAppearance,
   desktopCheckAppUpdate,
   desktopDownloadAndApplyAppUpdate,
+  desktopDownloadAndVerifyNip,
   desktopDownloadDlssVersion,
   desktopExportNipFile,
   desktopFetchGithubDlssReleases,
+  desktopFetchProfileRegistry,
   desktopGetDefaultScanFolders,
   desktopGetDisplayMetrics,
   desktopGetInfo,
@@ -46,6 +49,7 @@ import {
   desktopInstallDlss5ToGame,
   desktopLaunchGame,
   desktopListCachedItems,
+  desktopListProfileBackups,
   desktopListenDisplayMetrics,
   desktopListenDlss5Progress,
   desktopListenGameScanBatch,
@@ -55,6 +59,8 @@ import {
   desktopPickGameExecutable,
   desktopPickScanFolder,
   desktopPollGpuTelemetry,
+  desktopPreviewNipDiff,
+  desktopRestoreProfileBackup,
   desktopSavePersistedState,
   desktopScanGamesOnDisk,
   desktopSyncDependency,
@@ -62,6 +68,21 @@ import {
   isDesktopRuntime,
   parseGithubAppReleaseUpdate,
 } from './utils/desktopBridge';
+import {
+  type BackupEntry,
+  DEFAULT_STARTER_REGISTRY,
+  type NipDiffResult,
+  type ProfileRegistryManifest,
+  type RemoteProfileEntry,
+  collectMatchingExecutables,
+  computeClientNipDiff,
+  computeSha256HexSync,
+  filterNipXmlBySettingIds,
+  isValidRegistryManifest,
+  mapNipXmlToInspectorOverrides,
+  parseClientNipXml,
+  verifyStarterProfileSha256,
+} from './utils/drsPresets';
 import {
   isWeeklyDlssCheckDue,
   parseNvidiaDlssGithubReleases,
@@ -165,6 +186,8 @@ function serializePersistedState(state: AppState): string {
     dlssCatalog: state.dlssCatalog,
     dependencies: state.dependencies,
     scanFolders: state.scanFolders,
+    monitorRefreshRateHz: state.monitorRefreshRateHz,
+    profileRegistryUrls: state.profileRegistryUrls,
   });
 }
 
@@ -212,6 +235,14 @@ export default function App() {
   const [checkingAppUpdate, setCheckingAppUpdate] = useState(false);
   const [installingAppUpdate, setInstallingAppUpdate] = useState(false);
   const [appUpdateStatusNote, setAppUpdateStatusNote] = useState<string | null>(null);
+
+  // v0.8.0 Profile Hub state
+  const [remoteRegistriesByUrl, setRemoteRegistriesByUrl] = useState<
+    Record<string, ProfileRegistryManifest>
+  >({});
+  const [isRefreshingRegistries, setIsRefreshingRegistries] = useState(false);
+  const [desktopProfileBackups, setDesktopProfileBackups] = useState<BackupEntry[]>([]);
+  const [profileHubExeFilter, setProfileHubExeFilter] = useState<string | null>(null);
 
   const weeklyCheckRanRef = useRef(false);
   const weeklyAbortRef = useRef<AbortController | null>(null);
@@ -568,6 +599,8 @@ export default function App() {
     state.dlssCatalog,
     state.dependencies,
     state.scanFolders,
+    state.monitorRefreshRateHz,
+    state.profileRegistryUrls,
   ]);
 
   const activeGpu =
@@ -1149,6 +1182,231 @@ export default function App() {
     }
   }, [appUpdateInfo, isDesktop]);
 
+  // v0.8.0 Profile Hub: active registries, matching executables, backups, and .nip diff/apply/restore handlers
+  const activeRegistries = useMemo<ProfileRegistryManifest[]>(() => {
+    const customList = state.profileRegistryUrls
+      .map((u) => remoteRegistriesByUrl[u])
+      .filter((m): m is ProfileRegistryManifest => Boolean(m));
+    return [DEFAULT_STARTER_REGISTRY, ...customList];
+  }, [state.profileRegistryUrls, remoteRegistriesByUrl]);
+
+  const matchingProfileExes = useMemo(
+    () => collectMatchingExecutables(activeRegistries),
+    [activeRegistries],
+  );
+
+  const activeProfileBackups = isDesktop ? desktopProfileBackups : state.profileBackupsPreview;
+
+  const handleRefreshProfileBackups = useCallback(async () => {
+    if (!isDesktop) return;
+    try {
+      const list = await desktopListProfileBackups();
+      if (list) setDesktopProfileBackups(list);
+    } catch {
+      // Ignore transient disk read errors
+    }
+  }, [isDesktop]);
+
+  const fetchSingleRegistry = useCallback(
+    async (url: string): Promise<ProfileRegistryManifest> => {
+      if (isDesktop) {
+        const res = await desktopFetchProfileRegistry(url);
+        if (!res) throw new Error('Desktop IPC unavailable.');
+        return res;
+      }
+      const response = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} fetching registry manifest.`);
+      }
+      const parsed: unknown = await response.json();
+      if (!isValidRegistryManifest(parsed)) {
+        throw new Error(
+          'Invalid profiles-index.json schema (requires registry_name, updated_at, and valid SHA-256 profile entries).',
+        );
+      }
+      return parsed;
+    },
+    [isDesktop],
+  );
+
+  const handleRefreshRegistries = useCallback(async () => {
+    setIsRefreshingRegistries(true);
+    try {
+      const updates: Record<string, ProfileRegistryManifest> = {};
+      for (const url of state.profileRegistryUrls) {
+        try {
+          updates[url] = await fetchSingleRegistry(url);
+        } catch {
+          // Keep previously cached manifest if one feed is temporarily unreachable
+        }
+      }
+      setRemoteRegistriesByUrl((prev) => ({ ...prev, ...updates }));
+    } finally {
+      setIsRefreshingRegistries(false);
+    }
+  }, [fetchSingleRegistry, state.profileRegistryUrls]);
+
+  useEffect(() => {
+    if (isDesktop) {
+      void handleRefreshProfileBackups();
+    }
+  }, [isDesktop, handleRefreshProfileBackups]);
+
+  useEffect(() => {
+    if (state.profileRegistryUrls.length > 0) {
+      void handleRefreshRegistries();
+    }
+  }, [state.profileRegistryUrls.length, handleRefreshRegistries]);
+
+  const handleAddRegistryUrl = useCallback(
+    async (url: string): Promise<{ ok: boolean; message: string }> => {
+      try {
+        const manifest = await fetchSingleRegistry(url);
+        dispatch({ type: 'ADD_PROFILE_REGISTRY_URL', url });
+        setRemoteRegistriesByUrl((prev) => ({ ...prev, [url]: manifest }));
+        return {
+          ok: true,
+          message: `Added registry "${manifest.registry_name}" (${manifest.profiles.length} verified profile(s)).`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message:
+            err instanceof Error ? err.message : 'Failed validating remote profiles-index.json.',
+        };
+      }
+    },
+    [fetchSingleRegistry],
+  );
+
+  const handlePreviewNipDiff = useCallback(
+    async (targetExe: string, incomingNipXml: string): Promise<NipDiffResult> => {
+      if (isDesktop) {
+        const nativeDiff = await desktopPreviewNipDiff(targetExe, incomingNipXml);
+        if (nativeDiff) return nativeDiff;
+      }
+      const matchedGame =
+        targetExe.toLowerCase() === 'global'
+          ? null
+          : state.games.find(
+              (g) => g.executable.toLowerCase() === targetExe.trim().toLowerCase(),
+            ) ?? null;
+      return computeClientNipDiff(targetExe, incomingNipXml, matchedGame);
+    },
+    [isDesktop, state.games],
+  );
+
+  const handleDownloadAndVerifyRemoteProfile = useCallback(
+    async (profile: RemoteProfileEntry): Promise<{ xml: string; sha256: string }> => {
+      // Built-in starter registry profiles are bundled offline and verified with SHA-256
+      const starterCheck = verifyStarterProfileSha256(profile);
+      if (starterCheck.xml) {
+        if (!starterCheck.ok) {
+          throw new Error(`SHA-256 integrity mismatch for bundled profile "${profile.title}".`);
+        }
+        return { xml: starterCheck.xml, sha256: starterCheck.actualSha256 ?? profile.sha256 };
+      }
+
+      if (isDesktop) {
+        const verifiedXml = await desktopDownloadAndVerifyNip(profile.nip_url, profile.sha256);
+        if (!verifiedXml) throw new Error('Desktop IPC unavailable.');
+        return { xml: verifiedXml, sha256: profile.sha256 };
+      }
+
+      const res = await fetch(profile.nip_url);
+      if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${profile.nip_url}.`);
+      const xmlText = await res.text();
+      const actualSha = computeSha256HexSync(xmlText);
+      if (actualSha.toLowerCase() !== profile.sha256.trim().toLowerCase()) {
+        throw new Error(
+          `SHA-256 verification failed: expected ${profile.sha256.slice(0, 12)}..., got ${actualSha.slice(0, 12)}...`,
+        );
+      }
+      return { xml: xmlText, sha256: actualSha };
+    },
+    [isDesktop],
+  );
+
+  const handleApplyNipWithBackup = useCallback(
+    async (
+      targetExe: string,
+      incomingNipXml: string,
+      selectedSettingIds: number[],
+    ): Promise<string> => {
+      const matchedGame =
+        targetExe.toLowerCase() === 'global'
+          ? null
+          : state.games.find(
+              (g) => g.executable.toLowerCase() === targetExe.trim().toLowerCase(),
+            ) ?? null;
+
+      let message: string;
+      if (isDesktop) {
+        const res = await desktopApplyNipWithBackup(
+          targetExe,
+          incomingNipXml,
+          selectedSettingIds,
+        );
+        message = res ?? 'Applied profile with automatic rollback backup.';
+      } else {
+        const nowLabel = formatNow();
+        const safeSlug = (targetExe || 'global_base_profile')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_|_$/g, '');
+        const stamp = nowLabel.replace(/[^0-9]/g, '');
+        const filteredXml = filterNipXmlBySettingIds(incomingNipXml, selectedSettingIds);
+        const parsedFiltered = parseClientNipXml(filteredXml);
+        const backupFile = `${safeSlug}_${stamp}.nip`;
+
+        dispatch({
+          type: 'ADD_PREVIEW_PROFILE_BACKUP',
+          entry: {
+            fileName: backupFile,
+            backupPath: `backups/profiles/${backupFile}`,
+            targetLabel: matchedGame?.title ?? targetExe,
+            createdAt: `${nowLabel} UTC`,
+            sizeBytes: new TextEncoder().encode(filteredXml).length,
+            settingCount: parsedFiltered.settings.length,
+            previewXml: filteredXml,
+          },
+        });
+
+        message = `Saved rollback backup (${backupFile}) and merged ${selectedSettingIds.length} setting(s). Run the Windows .exe to apply live to NVIDIA DRS via UAC.`;
+      }
+
+      // Keep local game Inspector overrides synchronized with applied DRS settings
+      if (matchedGame) {
+        const mappedOverrides = mapNipXmlToInspectorOverrides(
+          incomingNipXml,
+          selectedSettingIds,
+        );
+        if (Object.keys(mappedOverrides).length > 0) {
+          dispatch({
+            type: 'IMPORT_GAME_DRIVER_OVERRIDES',
+            gameId: matchedGame.id,
+            overrides: mappedOverrides,
+            timestamp: formatNow(),
+          });
+        }
+      }
+
+      return message;
+    },
+    [isDesktop, state.games],
+  );
+
+  const handleRestoreProfileBackup = useCallback(
+    async (backup: BackupEntry): Promise<string> => {
+      if (isDesktop) {
+        await desktopRestoreProfileBackup(backup.backupPath);
+        return `Restored rollback backup ${backup.fileName} to NVIDIA DRS via UAC elevation.`;
+      }
+      return `Verified rollback snapshot ${backup.fileName} (${backup.settingCount} settings). Run the Windows .exe to re-import into NVIDIA DRS.`;
+    },
+    [isDesktop],
+  );
+
   return (
     <div className="min-h-screen flex flex-col aero-mica-bg text-slate-900 dark:text-slate-100 transition-colors">
       <TopBar
@@ -1157,6 +1415,9 @@ export default function App() {
         onSelectNav={(nav) => {
           if (nav === 'library') {
             dispatch({ type: 'CLOSE_GAME_PAGE' });
+          }
+          if (nav === 'presets') {
+            setProfileHubExeFilter(null);
           }
           dispatch({ type: 'SET_NAV', nav });
         }}
@@ -1212,6 +1473,11 @@ export default function App() {
             onLoadDemoLibrary={
               !isDesktop ? () => dispatch({ type: 'LOAD_DEMO_LIBRARY' }) : undefined
             }
+            matchingProfileExes={matchingProfileExes}
+            onOpenProfileHubForExe={(exe) => {
+              setProfileHubExeFilter(exe);
+              dispatch({ type: 'SET_NAV', nav: 'presets' });
+            }}
           />
         )}
 
@@ -1333,18 +1599,32 @@ export default function App() {
         )}
 
         {state.activeNav === 'presets' && (
-          <OnlinePresetsView
+          <ProfileHubView
+            key={profileHubExeFilter ?? 'profile-hub-default'}
             games={state.games}
             dpi={dpi}
             workspaceWidth={state.workspaceWidth}
-            onSyncPreset={(preset) =>
-              dispatch({
-                type: 'SYNC_ONLINE_PRESET',
-                preset,
-                timestamp: formatNow(),
-              })
+            isDesktop={isDesktop}
+            monitorRefreshRateHz={state.monitorRefreshRateHz}
+            registryUrls={state.profileRegistryUrls}
+            registries={activeRegistries}
+            backups={activeProfileBackups}
+            initialExeFilter={profileHubExeFilter}
+            isRefreshingRegistries={isRefreshingRegistries}
+            onSetMonitorRefreshRate={(hz) =>
+              dispatch({ type: 'SET_MONITOR_REFRESH_RATE', hz })
             }
-            onOpenSyncedGame={(gameId) =>
+            onAddRegistryUrl={handleAddRegistryUrl}
+            onRemoveRegistryUrl={(url) =>
+              dispatch({ type: 'REMOVE_PROFILE_REGISTRY_URL', url })
+            }
+            onRefreshRegistries={handleRefreshRegistries}
+            onRefreshBackups={handleRefreshProfileBackups}
+            onPreviewNipDiff={handlePreviewNipDiff}
+            onDownloadAndVerifyRemoteProfile={handleDownloadAndVerifyRemoteProfile}
+            onApplyNipWithBackup={handleApplyNipWithBackup}
+            onRestoreBackup={handleRestoreProfileBackup}
+            onOpenGameInspector={(gameId) =>
               dispatch({ type: 'OPEN_GAME_PAGE', gameId, initialTab: 'inspector' })
             }
           />

@@ -2,6 +2,8 @@ mod dlss5;
 mod downloads;
 mod inspector;
 mod models;
+mod nip_manager;
+mod profile_sync;
 mod scanner;
 mod storage;
 mod telemetry;
@@ -13,6 +15,8 @@ use models::{
     GithubDlssReleaseItem, InstallDlss5Request, LaunchGameRequest, LaunchGameResult,
     LiveGpuTelemetry, NipFileImportResult, ScanFolderInput, ScanGamesResult, ScannedGameProfile,
 };
+use nip_manager::{BackupEntry, NipDiffResult};
+use profile_sync::ProfileRegistryManifest;
 use storage::AppPaths;
 use tauri::{Emitter, Manager};
 
@@ -179,6 +183,67 @@ async fn import_nip_file() -> Result<Option<NipFileImportResult>, String> {
 }
 
 #[tauri::command]
+async fn preview_nip_diff(
+    target_exe: String,
+    incoming_nip_xml: String,
+) -> Result<NipDiffResult, String> {
+    run_blocking(move || {
+        let paths = AppPaths::resolve();
+        nip_manager::preview_nip_diff(&paths, &target_exe, &incoming_nip_xml)
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn apply_nip_with_backup(
+    target_exe: String,
+    incoming_nip_xml: String,
+    selected_setting_ids: Option<Vec<u32>>,
+) -> Result<String, String> {
+    run_blocking(move || {
+        let paths = AppPaths::resolve();
+        nip_manager::apply_nip_with_backup(
+            &paths,
+            &target_exe,
+            &incoming_nip_xml,
+            selected_setting_ids,
+        )
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn list_profile_backups() -> Result<Vec<BackupEntry>, String> {
+    run_blocking(|| {
+        let paths = AppPaths::resolve();
+        nip_manager::list_profile_backups(&paths)
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn restore_profile_backup(backup_path: String) -> Result<(), String> {
+    run_blocking(move || {
+        let paths = AppPaths::resolve();
+        nip_manager::restore_profile_backup(&paths, &backup_path)
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn fetch_profile_registry(url: String) -> Result<ProfileRegistryManifest, String> {
+    run_blocking(move || profile_sync::fetch_profile_registry(&url)).await?
+}
+
+#[tauri::command]
+async fn download_and_verify_nip(
+    nip_url: String,
+    expected_sha256: String,
+) -> Result<String, String> {
+    run_blocking(move || profile_sync::download_and_verify_nip(&nip_url, &expected_sha256)).await?
+}
+
+#[tauri::command]
 async fn install_dlss5_to_game(
     app: tauri::AppHandle,
     req: InstallDlss5Request,
@@ -277,6 +342,12 @@ pub fn run() {
             apply_nip_profile,
             export_nip_file,
             import_nip_file,
+            preview_nip_diff,
+            apply_nip_with_backup,
+            list_profile_backups,
+            restore_profile_backup,
+            fetch_profile_registry,
+            download_and_verify_nip,
             install_dlss5_to_game,
             inspect_game_dlss5_status,
             launch_game,

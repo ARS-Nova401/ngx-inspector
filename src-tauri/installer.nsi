@@ -1,10 +1,10 @@
-; ngx-inspector v0.7.0 NSIS Clean Windows Installer Script (Tauri v2 Native Rust Desktop App)
-; Produces: ngx-inspector-v0.7.0-win64-setup.exe (User-scope install, zero UAC prompt, Desktop Shortcut & Launch prompts)
+; ngx-inspector v0.8.0 NSIS Clean Windows Installer Script (Tauri v2 Native Rust Desktop App)
+; Produces: ngx-inspector-v0.8.0-win64-setup.exe (User-scope install, zero UAC prompt, Desktop Shortcut & Launch prompts)
 
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.7.0"
+  !define VERSION "0.8.0"
 !endif
 
 !ifndef BIN_PATH
@@ -36,7 +36,7 @@ Unicode True
 !define MUI_ICON "${ICON_PATH}"
 !define MUI_UNICON "${ICON_PATH}"
 
-VIProductVersion "0.7.0.0"
+VIProductVersion "0.8.0.0"
 VIAddVersionKey "ProductName" "ngx-inspector"
 VIAddVersionKey "CompanyName" "ARS-Nova401"
 VIAddVersionKey "FileDescription" "ngx-inspector Clean Windows Installer"

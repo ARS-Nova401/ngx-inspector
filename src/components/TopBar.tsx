@@ -17,7 +17,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const navItems: { id: MainNavTab; label: string; shortLabel: string }[] = [
     { id: 'library', label: 'Library', shortLabel: 'Library' },
-    { id: 'presets', label: 'Online Presets', shortLabel: 'Presets' },
+    { id: 'presets', label: 'Profile Hub', shortLabel: 'Profiles' },
     { id: 'monitor', label: 'GPU Monitor', shortLabel: 'Monitor' },
     { id: 'settings', label: 'Settings', shortLabel: 'Settings' },
   ];

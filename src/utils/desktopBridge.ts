@@ -12,6 +12,11 @@ import type {
   ScanFolderEntry,
   ThemeMode,
 } from '../types/domain';
+import type {
+  BackupEntry,
+  NipDiffResult,
+  ProfileRegistryManifest,
+} from './drsPresets';
 
 export interface DesktopInfo {
   version: string;
@@ -777,5 +782,57 @@ export async function desktopDownloadAndApplyAppUpdate(
   return invoke<AppUpdateActionResult>('download_and_apply_app_update', {
     downloadUrl,
     assetName,
+  });
+}
+
+export async function desktopPreviewNipDiff(
+  targetExe: string,
+  incomingNipXml: string,
+): Promise<NipDiffResult | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<NipDiffResult>('preview_nip_diff', {
+    targetExe,
+    incomingNipXml,
+  });
+}
+
+export async function desktopApplyNipWithBackup(
+  targetExe: string,
+  incomingNipXml: string,
+  selectedSettingIds: number[] | null,
+): Promise<string | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<string>('apply_nip_with_backup', {
+    targetExe,
+    incomingNipXml,
+    selectedSettingIds,
+  });
+}
+
+export async function desktopListProfileBackups(): Promise<BackupEntry[] | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<BackupEntry[]>('list_profile_backups');
+}
+
+export async function desktopRestoreProfileBackup(backupPath: string): Promise<void> {
+  if (!isDesktopRuntime()) return;
+  await invoke('restore_profile_backup', { backupPath });
+}
+
+export async function desktopFetchProfileRegistry(
+  url: string,
+): Promise<ProfileRegistryManifest | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<ProfileRegistryManifest>('fetch_profile_registry', { url });
+}
+
+export async function desktopDownloadAndVerifyNip(
+  nipUrl: string,
+  expectedSha256: string,
+): Promise<string | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<string>('download_and_verify_nip', {
+    nipUrl,
+    expectedSha256,
   });
 }

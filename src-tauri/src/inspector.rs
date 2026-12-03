@@ -117,6 +117,47 @@ fn run_inspector_with_uac_if_needed(exe: &Path, nip_path: &Path) -> ElevatedRunO
     }
 }
 
+/// Locates cached `nvidiaProfileInspector.exe` or fetches it from Orbmu2k/nvidiaProfileInspector releases.
+pub fn ensure_nvidia_inspector_exe(paths: &AppPaths) -> Option<std::path::PathBuf> {
+    match paths.nvidia_inspector_exe_path() {
+        Some(existing) => Some(existing),
+        None => {
+            let _ = sync_and_download_github_repo(
+                paths,
+                "nvidiaProfileInspector",
+                "Orbmu2k/nvidiaProfileInspector",
+                true,
+            );
+            paths.nvidia_inspector_exe_path()
+        }
+    }
+}
+
+/// Runs a non-elevated read-only export of customized NVIDIA DRS profiles via `nvidiaProfileInspector.exe`
+/// to `out_path` when the tool is cached on Windows. Returns `Ok(true)` if the export file was produced.
+pub fn export_customized_profiles_to_temp(paths: &AppPaths, out_path: &Path) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let Some(exe) = paths.nvidia_inspector_exe_path() else {
+            return Ok(false);
+        };
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("-exportCustomized")
+            .arg(out_path)
+            .creation_flags(CREATE_NO_WINDOW);
+        match cmd.output() {
+            Ok(out) if out.status.success() && out_path.exists() => Ok(true),
+            _ => Ok(false),
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (paths, out_path);
+        Ok(false)
+    }
+}
+
 /// Saves the generated Orbmu2k .nip XML profile to disk and applies it live to the NVIDIA
 /// Windows driver via official `nvidiaProfileInspector.exe -silentImport` with UAC Administrator
 /// consent (auto-fetched from https://github.com/Orbmu2k/nvidiaProfileInspector/releases if not yet cached).
@@ -136,18 +177,7 @@ pub fn apply_nip_profile_to_driver(
         .map_err(|e| format!("Failed writing .nip profile to {}: {e}", nip_path.display()))?;
 
     // Ensure official Orbmu2k nvidiaProfileInspector.exe is available in local tools cache
-    let inspector_exe = match paths.nvidia_inspector_exe_path() {
-        Some(existing) => Some(existing),
-        None => {
-            let _ = sync_and_download_github_repo(
-                paths,
-                "nvidiaProfileInspector",
-                "Orbmu2k/nvidiaProfileInspector",
-                true,
-            );
-            paths.nvidia_inspector_exe_path()
-        }
-    };
+    let inspector_exe = ensure_nvidia_inspector_exe(paths);
 
     #[cfg(windows)]
     if let Some(exe) = inspector_exe {

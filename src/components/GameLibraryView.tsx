@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   TableProperties,
   Trash2,
@@ -58,6 +59,8 @@ interface GameLibraryViewProps {
   onBrowseFolder: () => void;
   onAddGameExe: () => void;
   onLoadDemoLibrary?: () => void;
+  matchingProfileExes?: Set<string>;
+  onOpenProfileHubForExe?: (exe: string) => void;
 }
 
 const LAUNCHERS: (LauncherName | 'All')[] = [
@@ -115,6 +118,8 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
   onBrowseFolder,
   onAddGameExe,
   onLoadDemoLibrary,
+  matchingProfileExes,
+  onOpenProfileHubForExe,
 }) => {
   const [dlss5ActiveOnly, setDlss5ActiveOnly] = useState(false);
 
@@ -495,6 +500,9 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
             const driveLabel = extractDriveLabel(game.installPath);
             const isDense = gridDensity === 'dense';
             const isCompact = gridDensity === 'compact' || isDense;
+            const hasRegistryProfile = Boolean(
+              matchingProfileExes?.has(game.executable.trim().toLowerCase()),
+            );
             return (
               <article
                 key={`grid-${game.id}`}
@@ -551,6 +559,14 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                         ) : (
                           <span>Original State · DLSS v{game.dlss5.selectedDlssSrVersion}</span>
                         )}
+                      </div>
+                    )}
+                    {hasRegistryProfile && (
+                      <div className="pt-0.5">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-lime-700 dark:text-lime-400">
+                          <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>Profile Available</span>
+                        </span>
                       </div>
                     )}
                   </div>
@@ -640,6 +656,19 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                       <span>{game.api === 'DX9_10' ? 'DX9/10' : game.api}</span>
                       <span aria-hidden="true">·</span>
                       <span>{overrideCount} overrides</span>
+                      {matchingProfileExes?.has(game.executable.trim().toLowerCase()) && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            onClick={() => onOpenProfileHubForExe?.(game.executable)}
+                            className="inline-flex items-center gap-1 font-semibold text-lime-700 dark:text-lime-400 hover:underline cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                            <span>Profile Available</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -709,6 +738,16 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                         · <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
                         {game.antiCheatName ?? 'Online Anti-Cheat'}
                       </span>
+                    )}
+                    {matchingProfileExes?.has(game.executable.trim().toLowerCase()) && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenProfileHubForExe?.(game.executable)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-lime-700 dark:text-lime-400 hover:underline cursor-pointer"
+                      >
+                        · <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Profile Available</span>
+                      </button>
                     )}
                   </div>
 

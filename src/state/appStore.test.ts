@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BUILD_INFO } from '../data/buildInfo';
@@ -24,6 +25,21 @@ import {
   exportGameToNipXml,
   importNipXmlOverrides,
 } from '../utils/dpiAndNip';
+import {
+  DEFAULT_STARTER_REGISTRY,
+  buildCuratedDrsPresets,
+  collectMatchingExecutables,
+  computeClientNipDiff,
+  computeReflexFpsCap,
+  computeSha256HexSync,
+  filterNipXmlBySettingIds,
+  generatePresetsNipXml,
+  getBundledStarterNipXml,
+  isValidRegistryManifest,
+  mapNipXmlToInspectorOverrides,
+  parseClientNipXml,
+  validateClientRegistryUrl,
+} from '../utils/drsPresets';
 import { appReducer, createInitialAppState } from './appStore';
 
 test('Fresh installation starts with zero pre-seeded games and supports adding/removing real scanned games', () => {
@@ -805,7 +821,7 @@ test('v0.7.0 GitHub main release self-updater parser, NSIS finish/desktop shortc
   assert.equal(settingsView.includes('Windows .exe Release: Download Prebuilt'), false);
   assert.ok(settingsView.includes('ngx-inspector Application Updates'));
 
-  // Verify version sync (0.7.0) across manifests
+  // Verify version sync across manifests
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
   const tauriConf = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), 'src-tauri/tauri.conf.json'), 'utf8'),
@@ -813,6 +829,138 @@ test('v0.7.0 GitHub main release self-updater parser, NSIS finish/desktop shortc
   assert.equal(pkg.version, BUILD_INFO.version);
   assert.equal(tauriConf.version, BUILD_INFO.version);
 });
+
+test('v0.8.0 Curated DRS presets calculate (Hz - 3) cap, enforce per-game Power Management scoping, and diff/merge selectively', () => {
+  assert.equal(computeReflexFpsCap(144), 141);
+  assert.equal(computeReflexFpsCap(240), 237);
+  assert.equal(computeReflexFpsCap(120), 117);
+
+  const perGamePresets = buildCuratedDrsPresets(144, false);
+  assert.equal(perGamePresets.length, 3);
+
+  const latency = perGamePresets.find((p) => p.id === 'ultra_low_latency')!;
+  assert.equal(latency.settings.find((s) => s.settingId === 0x0005f543)?.settingValue, '2');
+  assert.equal(latency.settings.find((s) => s.settingId === 0x10835002)?.settingValue, '141');
+  assert.equal(
+    latency.settings.find((s) => s.settingId === 0x00a879cf)?.settingValue,
+    String(0x47814940),
+  );
+
+  const clarity = perGamePresets.find((p) => p.id === 'dlss_max_clarity')!;
+  assert.equal(
+    clarity.settings.find((s) => s.settingId === 0x00738e8f)?.settingValue,
+    String(0xfffffffc),
+  );
+  assert.equal(clarity.settings.find((s) => s.settingId === 0x0019bb68)?.settingValue, '0');
+  assert.equal(clarity.settings.find((s) => s.settingId === 0x101e61a9)?.settingValue, '16');
+  assert.equal(clarity.settings.find((s) => s.settingId === 0x000f00ba)?.settingValue, '1');
+  assert.equal(clarity.settings.find((s) => s.settingId === 0x000f00bb)?.settingValue, '1');
+
+  const stutterPerGame = perGamePresets.find((p) => p.id === 'stutter_shader_opt')!;
+  assert.equal(
+    stutterPerGame.settings.find((s) => s.settingId === 0x00ac8497)?.settingValue,
+    '10240',
+  );
+  assert.equal(
+    stutterPerGame.settings.find((s) => s.settingId === 0x1057eb71)?.settingValue,
+    '1',
+    'Per-game Stutter preset must include Power Management Mode = Prefer Maximum Performance',
+  );
+
+  const globalPresets = buildCuratedDrsPresets(144, true);
+  const stutterGlobal = globalPresets.find((p) => p.id === 'stutter_shader_opt')!;
+  assert.equal(
+    stutterGlobal.settings.some((s) => s.settingId === 0x1057eb71),
+    false,
+    'Global Base Profile must NOT include Prefer Maximum Performance Power Management Mode',
+  );
+
+  // Diff against Cyberpunk 2077 (already has 16x AF, lacks LOD bias -> Unchanged + Added)
+  const state = createInitialAppState({ includeDemoGames: true });
+  const cp = state.games.find((g) => g.id === 'cyberpunk_2077')!;
+  const xml = generatePresetsNipXml([clarity], cp.executable, cp.title);
+  const diff = computeClientNipDiff(cp.executable, xml, cp);
+  assert.equal(diff.items.length, 5);
+  assert.equal(
+    diff.items.find((i) => i.settingId === 0x101e61a9)?.status,
+    'Unchanged',
+  );
+  assert.ok(diff.addedCount >= 3);
+
+  // Selective merge filters strictly to chosen Setting IDs and maps back to Inspector overrides
+  const filteredXml = filterNipXmlBySettingIds(xml, [0x00738e8f, 0x000f00ba]);
+  const parsedFiltered = parseClientNipXml(filteredXml);
+  assert.equal(parsedFiltered.settings.length, 2);
+  const mapped = mapNipXmlToInspectorOverrides(xml, [0x00738e8f, 0x000f00ba]);
+  assert.equal(mapped.lod_bias_dx, 'neg_0_500');
+  assert.equal(mapped.rebar_feature, 'enabled');
+  assert.equal(mapped.anisotropic_filtering, undefined);
+});
+
+test('v0.8.0 Starter profile registry matches strict schema, real Node SHA-256 digests, URL allowlist, and Rust v0.8.0 wiring', () => {
+  assert.equal(isValidRegistryManifest(DEFAULT_STARTER_REGISTRY), true);
+  assert.ok(DEFAULT_STARTER_REGISTRY.profiles.length >= 6);
+
+  for (const profile of DEFAULT_STARTER_REGISTRY.profiles) {
+    const xml = getBundledStarterNipXml(profile.id);
+    assert.ok(xml, `Bundled XML must exist for ${profile.id}`);
+    const nodeSha = crypto.createHash('sha256').update(xml, 'utf8').digest('hex');
+    assert.equal(computeSha256HexSync(xml), nodeSha, 'Pure TS SHA-256 must match Node crypto byte-for-byte');
+    assert.equal(profile.sha256, nodeSha, `Starter profile ${profile.id} sha256 must match exact XML digest`);
+  }
+
+  // URL validator allows GitHub raw HTTPS and rejects HTTP/loopback/arbitrary hosts
+  assert.equal(
+    validateClientRegistryUrl(
+      'https://raw.githubusercontent.com/ARS-Nova401/ngx-inspector/main/profiles-index.json',
+    ).ok,
+    true,
+  );
+  assert.equal(validateClientRegistryUrl('http://raw.githubusercontent.com/a.json').ok, false);
+  assert.equal(validateClientRegistryUrl('https://127.0.0.1/a.json').ok, false);
+  assert.equal(validateClientRegistryUrl('https://169.254.169.254/latest').ok, false);
+  assert.equal(validateClientRegistryUrl('https://untrusted.example.com/a.json').ok, false);
+
+  const matchingExes = collectMatchingExecutables([DEFAULT_STARTER_REGISTRY]);
+  assert.equal(matchingExes.has('cyberpunk2077.exe'), true);
+  assert.equal(matchingExes.has('bioshock2hd.exe'), true);
+
+  // Reducer persists valid registry URLs and ignores invalid ones
+  let state = createInitialAppState();
+  state = appReducer(state, { type: 'SET_MONITOR_REFRESH_RATE', hz: 240 });
+  assert.equal(state.monitorRefreshRateHz, 240);
+  state = appReducer(state, {
+    type: 'ADD_PROFILE_REGISTRY_URL',
+    url: 'https://raw.githubusercontent.com/ARS-Nova401/ngx-profiles/main/profiles-index.json',
+  });
+  state = appReducer(state, {
+    type: 'ADD_PROFILE_REGISTRY_URL',
+    url: 'http://localhost:8080/evil.json',
+  });
+  assert.equal(state.profileRegistryUrls.length, 1);
+
+  // Verify Rust v0.8.0 modules, Cargo deps, command registration, and 0.8.0 version sync
+  assert.equal(BUILD_INFO.version, '0.8.0');
+  const cargoToml = fs.readFileSync(path.resolve(process.cwd(), 'src-tauri/Cargo.toml'), 'utf8');
+  assert.ok(cargoToml.includes('version = "0.8.0"'));
+  assert.ok(cargoToml.includes('quick-xml'));
+  assert.ok(cargoToml.includes('sha2'));
+
+  const libRs = fs.readFileSync(path.resolve(process.cwd(), 'src-tauri/src/lib.rs'), 'utf8');
+  for (const cmd of [
+    'preview_nip_diff',
+    'apply_nip_with_backup',
+    'list_profile_backups',
+    'restore_profile_backup',
+    'fetch_profile_registry',
+    'download_and_verify_nip',
+  ]) {
+    assert.ok(libRs.includes(cmd), `src-tauri/src/lib.rs must register ${cmd}`);
+  }
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src-tauri/src/nip_manager.rs')), true);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src-tauri/src/profile_sync.rs')), true);
+});
+
 
 
 

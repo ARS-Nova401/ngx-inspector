@@ -7,7 +7,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const USER_AGENT: &str = "ngx-inspector/0.7.0 (https://github.com/ARS-Nova401/ngx-inspector)";
+const USER_AGENT: &str = "ngx-inspector/0.8.0 (https://github.com/ARS-Nova401/ngx-inspector)";
 
 pub fn fetch_nvidia_dlss_releases() -> Result<Vec<GithubDlssReleaseItem>, String> {
     let url = "https://api.github.com/repos/NVIDIA/DLSS/releases?per_page=10";
