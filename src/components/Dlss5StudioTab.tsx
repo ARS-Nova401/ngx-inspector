@@ -1,3 +1,4 @@
+import { ExternalModActions } from './ExternalModActions';
 import runtimePair from '../data/installer-runtimes.json';
 import React from 'react';
 import {
@@ -259,7 +260,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               {readOnly
-                ? 'Restoration records are unavailable or could not be verified. Use the original mod manager. Steam verification can repair distributed files and may leave extra DLLs in place.'
+                ? 'Restoration records are unavailable or could not be verified. Review verified external mod files below, or use the original mod manager. Steam verification can repair distributed files and may leave extra DLLs in place.'
                 : game.dlss5.installed
                   ? 'Managed files detected. Runtime operation requires an in-game check.'
                   : isIncompleteInstall
@@ -342,6 +343,8 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
                 </button>)}
           </div>
         </div>
+
+        {isDesktop && !locked && !blockedRecovery && !isInstalling && <ExternalModActions key={game.installPath} game={game} refresh={onVerifyDiskStatus} />}
 
         {/* Incomplete Install Missing Files Diagnostic */}
         {isIncompleteInstall && game.dlss5.missingFiles && game.dlss5.missingFiles.length > 0 && (
@@ -438,8 +441,7 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
-                Upstream Stack Packages ({requiredDeps.length - missingDeps.length}/
-                {requiredDeps.length} Cached)
+                {requiredDeps.length ? `App-cache packages for this route (${requiredDeps.length - missingDeps.length}/${requiredDeps.length} listed in cache)` : 'App cache · no recipe selected'}
               </span>
               {missingDeps.length > 0 && (
                 <button

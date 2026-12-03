@@ -25,7 +25,9 @@ test('external and unverifiable stacks offer read-only actions even with stale b
   for (const status of ['external_detected', 'recovery_blocked'] as const) {
     const html = studio(status, true);
     assert.match(html, /Launch Game/);
-    assert.match(html, /original mod manager/);
+    if (status === 'external_detected') assert.match(html, /Review external mods and backups/);
+    else assert.doesNotMatch(html, /Review external mods and backups/);
+    assert.doesNotMatch(html, /0\/0 cached/);
     assert.doesNotMatch(html, /Uninstall &amp; Restore|Re-Deploy Managed|Update DLSS DLLs Only|All 6 workflow stages verified|Use expert stack/);
   }
 });

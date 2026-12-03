@@ -468,13 +468,8 @@ export async function prepareInstallerCache(report: (message: string) => void): 
   await invoke('prepare_installer_cache', { progress });
 }
 
-export async function desktopInstallDlss5ToGame(
-  game: GameProfile,
-  expert = false,
-): Promise<Dlss5OperationResult | null> {
-  if (!isDesktopRuntime()) return null;
-  return invoke<Dlss5OperationResult>('install_dlss5_to_game', {
-    req: {
+function runtimeRequest(game: GameProfile, expert = false) {
+  return {
       gameId: game.id,
       gameTitle: game.title,
       installPath: game.installPath,
@@ -490,8 +485,23 @@ export async function desktopInstallDlss5ToGame(
       nexus222FgMode: game.dlss5.nexus222FgMode,
       nexus222PerfProfile: game.dlss5.nexus222PerfProfile,
       autoDownloadMissing: true,
-    },
-  });
+  };
+}
+
+export interface ExternalItem { path: string; sha256: string; change: string; after: string | null }
+export interface ExternalPreview { items: ExternalItem[]; retained: string[]; undoAvailable: boolean; backup: string | null }
+
+export function previewExternalMods(game: GameProfile) {
+  return invoke<ExternalPreview>('preview_external_mods', { req: runtimeRequest(game) });
+}
+
+export function changeExternalMods(game: GameProfile, action: 'remove' | 'replace' | 'undo', selected: ExternalItem[]) {
+  return invoke<string>('change_external_mods', { req: runtimeRequest(game), action, selected });
+}
+
+export async function desktopInstallDlss5ToGame(game: GameProfile, expert = false): Promise<Dlss5OperationResult | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<Dlss5OperationResult>('install_dlss5_to_game', { req: runtimeRequest(game, expert) });
 }
 
 export async function desktopInspectGameDlss5(

@@ -187,6 +187,16 @@ async fn prepare_installer_cache(progress: tauri::ipc::Channel<String>) -> Resul
 }
 
 #[tauri::command]
+async fn preview_external_mods(req:InstallDlss5Request)->Result<dlss5::external::Preview,String>{
+    run_blocking(move || dlss5::external::preview(&AppPaths::resolve(),&req)).await?
+}
+
+#[tauri::command]
+async fn change_external_mods(req:InstallDlss5Request,action:String,selected:Vec<dlss5::external::Item>)->Result<String,String>{
+    run_blocking(move || dlss5::external::change(&AppPaths::resolve(),&req,&action,&selected)).await?
+}
+
+#[tauri::command]
 async fn install_dlss5_to_game(
     app: tauri::AppHandle,
     req: InstallDlss5Request,
@@ -287,6 +297,8 @@ pub fn run() {
             export_nip_file,
             import_nip_file,
             prepare_installer_cache,
+            preview_external_mods,
+            change_external_mods,
             install_dlss5_to_game,
             inspect_game_dlss5_status,
             launch_game,
