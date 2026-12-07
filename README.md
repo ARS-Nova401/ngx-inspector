@@ -50,8 +50,8 @@
 ### Option 1: Download Prebuilt Windows x64 `.exe`
 Grab the latest release from **[GitHub Releases](https://github.com/ARS-Nova401/ngx-inspector/releases/latest)**:
 
-- **`ngx-inspector-v0.8.0-win64-portable.exe`** — Standalone portable build. Keeps all settings, backups, and downloaded packages in `./portable_data/` next to the `.exe`.
-- **`ngx-inspector-v0.8.0-win64-setup.exe`** — Standard user-level Windows installer with optional Desktop Shortcut and Launch-After-Install prompts, Start Menu entry, and uninstaller.
+- **`ngx-inspector-v0.9.0-win64-portable.exe`** — Standalone portable build. Keeps all settings, backups, and downloaded packages in `./portable_data/` next to the `.exe`.
+- **`ngx-inspector-v0.9.0-win64-setup.exe`** — Standard user-level Windows installer with optional Desktop Shortcut and Launch-After-Install prompts, Start Menu entry, and uninstaller.
 - **`SHA256SUMS.txt`** — Checksums for verifying your download.
 
 ### Option 2: Build From Source on Windows

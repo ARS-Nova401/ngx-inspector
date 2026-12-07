@@ -975,10 +975,10 @@ test('v0.8.0 Starter profile registry matches strict schema, real Node SHA-256 d
   });
   assert.equal(state.profileRegistryUrls.length, 1);
 
-  // Verify Rust v0.8.0 modules, Cargo deps, command registration, and 0.8.0 version sync
-  assert.equal(BUILD_INFO.version, '0.8.0');
+  // Verify Rust Profile Hub modules, Cargo deps, command registration, and 0.9.0 version sync
+  assert.equal(BUILD_INFO.version, '0.9.0');
   const cargoToml = fs.readFileSync(path.resolve(process.cwd(), 'src-tauri/Cargo.toml'), 'utf8');
-  assert.ok(cargoToml.includes('version = "0.8.0"'));
+  assert.ok(cargoToml.includes('version = "0.9.0"'));
   assert.ok(cargoToml.includes('quick-xml'));
   assert.ok(cargoToml.includes('sha2'));
 

@@ -10,7 +10,11 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-const USER_AGENT: &str = "ngx-inspector/0.8.0 (https://github.com/ARS-Nova401/ngx-inspector)";
+const USER_AGENT: &str = concat!(
+    "ngx-inspector/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/ARS-Nova401/ngx-inspector)"
+);
 
 fn http_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();

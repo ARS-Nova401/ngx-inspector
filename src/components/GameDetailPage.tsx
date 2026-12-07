@@ -197,7 +197,7 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
   game,
   allGames,
   navigableGames,
-  appVersion = '0.8.0',
+  appVersion = '0.9.0',
   activeTab,
   viewComplexity,
   activeGpu,
