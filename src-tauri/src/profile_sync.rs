@@ -3,9 +3,23 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::io::Read;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 const USER_AGENT: &str = "ngx-inspector/0.8.0 (https://github.com/ARS-Nova401/ngx-inspector)";
 const MAX_REMOTE_BYTES: u64 = 2 * 1024 * 1024; // 2 MB hard safety cap for remote JSON / .nip downloads
+
+fn http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(20))
+            .timeout(Duration::from_secs(30))
+            .user_agent(USER_AGENT)
+            .build()
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileRegistryManifest {
@@ -90,8 +104,8 @@ pub fn is_valid_sha256_hex(expected: &str) -> bool {
 }
 
 fn fetch_bytes_capped(url: &str) -> Result<Vec<u8>, String> {
-    let resp = ureq::get(url)
-        .set("User-Agent", USER_AGENT)
+    let resp = http_agent()
+        .get(url)
         .set("Accept", "application/json, application/xml, text/plain, */*")
         .call()
         .map_err(|e| format!("Failed downloading {url}: {e}"))?;

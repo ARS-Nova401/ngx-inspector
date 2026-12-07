@@ -36,7 +36,7 @@ Unicode True
 !define MUI_ICON "${ICON_PATH}"
 !define MUI_UNICON "${ICON_PATH}"
 
-VIProductVersion "0.8.0.0"
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "ngx-inspector"
 VIAddVersionKey "CompanyName" "ARS-Nova401"
 VIAddVersionKey "FileDescription" "ngx-inspector Clean Windows Installer"
@@ -59,6 +59,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 Section "ngx-inspector Application (Required)" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
+  ExecWait 'taskkill /IM ngx-inspector.exe /T /F'
   File "/oname=ngx-inspector.exe" "${BIN_PATH}"
   File /nonfatal "${LICENSE_PATH}"
   File /nonfatal "${README_PATH}"

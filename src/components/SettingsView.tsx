@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowUpCircle,
   CheckCircle2,
   Cpu,
   Download,
   ExternalLink,
+  Eye,
   FolderOpen,
   FolderSearch,
   Layers,
@@ -42,7 +43,13 @@ import {
   getWorkspaceWidthClass,
   validateWindowsScanFolder,
 } from '../utils/dpiAndNip';
-import type { AppReleaseUpdateInfo, DesktopInfo } from '../utils/desktopBridge';
+import {
+  type AppReleaseUpdateInfo,
+  type DesktopInfo,
+  type NgxIndicatorStatus,
+  desktopGetNgxDlssIndicator,
+  desktopSetNgxDlssIndicator,
+} from '../utils/desktopBridge';
 
 interface SettingsViewProps {
   activeCategory: SettingsCategory;
@@ -66,6 +73,7 @@ interface SettingsViewProps {
   gpuPresetOptionalEnabled: boolean;
   showDlssOverlay: boolean;
   showPerfOverlay: boolean;
+  detachedHudOpen?: boolean;
   isDesktop: boolean;
   desktopInfo: DesktopInfo | null;
   liveDriverVersion: string | null;
@@ -80,12 +88,14 @@ interface SettingsViewProps {
   onCheckAppUpdate: () => void;
   onInstallAppUpdate: () => void;
   onToggleCacheDlss: (versionId: string, cached: boolean) => void;
+  onDeleteCachedDlss?: (item: DlssVersionRecord) => Promise<string | null>;
   onDownloadDlssBinary?: (item: DlssVersionRecord) => Promise<string | null>;
   onFetchGithubDlssDesktop?: () => Promise<DlssVersionRecord[] | null>;
   onCheckOnlineDlssUpdates: (extraFetched?: DlssVersionRecord[]) => void;
   onSetWeeklyDlssAutoUpdate: (enabled: boolean) => void;
   onUpdateAllGamesDlssNonDestructive: () => void;
   onSetDependencyInstalled: (dependencyId: DependencyId, installed: boolean) => void;
+  onDeleteCachedDependency?: (dep: ModDependencyRecord) => Promise<string | null>;
   onDownloadSingleDependency?: (dep: ModDependencyRecord) => Promise<string | null>;
   onFetchAllUpstreamDepsDesktop?: () => Promise<string | null>;
   onInstallAllDependencies: () => void;
@@ -106,6 +116,7 @@ interface SettingsViewProps {
   onSetGpuPresetOptional: (enabled: boolean) => void;
   onSetShowDlssOverlay: (visible: boolean) => void;
   onSetShowPerfOverlay: (visible: boolean) => void;
+  onToggleDetachedHud?: () => void;
   onOpenOnboarding: () => void;
   onOpenDiskPath?: (targetPath: string) => void;
 }
@@ -164,6 +175,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   gpuPresetOptionalEnabled,
   showDlssOverlay,
   showPerfOverlay,
+  detachedHudOpen = false,
   isDesktop,
   desktopInfo,
   liveDriverVersion,
@@ -178,12 +190,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onCheckAppUpdate,
   onInstallAppUpdate,
   onToggleCacheDlss,
+  onDeleteCachedDlss,
   onDownloadDlssBinary,
   onFetchGithubDlssDesktop,
   onCheckOnlineDlssUpdates,
   onSetWeeklyDlssAutoUpdate,
   onUpdateAllGamesDlssNonDestructive,
   onSetDependencyInstalled,
+  onDeleteCachedDependency,
   onDownloadSingleDependency,
   onFetchAllUpstreamDepsDesktop,
   onInstallAllDependencies,
@@ -204,6 +218,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSetGpuPresetOptional,
   onSetShowDlssOverlay,
   onSetShowPerfOverlay,
+  onToggleDetachedHud,
   onOpenOnboarding,
   onOpenDiskPath,
 }) => {
@@ -211,10 +226,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [checkingRepo, setCheckingRepo] = useState(false);
   const [syncingUpstreamDeps, setSyncingUpstreamDeps] = useState(false);
   const [repoStatusNote, setRepoStatusNote] = useState<string | null>(null);
+  const [ngxStatus, setNgxStatus] = useState<NgxIndicatorStatus | null>(null);
+  const [ngxBusy, setNgxBusy] = useState(false);
 
   const [newScanPath, setNewScanPath] = useState('');
   const [newScanLauncher, setNewScanLauncher] = useState<LauncherName>('Custom');
   const [scanPathError, setScanPathError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isDesktop || activeCategory !== 'hardware_setup') return;
+    let cancelled = false;
+    void desktopGetNgxDlssIndicator()
+      .then((res) => {
+        if (!cancelled && res) setNgxStatus(res);
+      })
+      .catch(() => {
+        // Optional on unsupported environments
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktop, activeCategory]);
 
   const handleFetchUpstreamDependencies = async () => {
     setSyncingUpstreamDeps(true);
@@ -427,7 +459,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="font-semibold text-lime-700 dark:text-lime-400">
                       Newer build available
                       {appUpdateInfo.assetSizeMb && appUpdateInfo.assetSizeMb !== '0.0'
-                        ? ` (${appUpdateInfo.assetSizeMb} MB)`
+                        ? ` (${appUpdateInfo.assetSizeMb.replace(/\s*MB$/i, '')} MB)`
                         : ''}
                     </span>
                   </>
@@ -654,7 +686,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                       <span className="font-mono">{item.binaryName}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{item.sizeMb} MB</span>
+                      <span>{String(item.sizeMb).replace(/\s*MB$/i, '')} MB</span>
                       <span aria-hidden="true">·</span>
                       <span>Released {item.releaseDate}</span>
                       <span aria-hidden="true">·</span>
@@ -687,9 +719,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </span>
                         <button
                           type="button"
-                          onClick={() => onToggleCacheDlss(item.id, false)}
+                          disabled={busyDlssId === item.id}
+                          onClick={async () => {
+                            if (onDeleteCachedDlss) {
+                              const msg = await onDeleteCachedDlss(item);
+                              if (msg) setRepoStatusNote(msg);
+                            } else {
+                              onToggleCacheDlss(item.id, false);
+                            }
+                          }}
                           aria-label={`Remove ${item.binaryName} v${item.version} from local cache`}
-                          className="p-2 min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-red-600 cursor-pointer"
+                          className="p-2 min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-red-600 disabled:opacity-50 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
@@ -750,13 +790,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={onInstallAllDependencies}
-                    className="px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                  >
-                    Quick Stage Local Cache
-                  </button>
+                  {!isDesktop && (
+                    <button
+                      type="button"
+                      onClick={onInstallAllDependencies}
+                      className="px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Quick Stage Local Cache
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -802,30 +844,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busyDepId === dep.id}
-                        aria-pressed={dep.installed}
-                        onClick={async () => {
-                          if (!dep.installed && isDesktop && onDownloadSingleDependency) {
-                            const msg = await onDownloadSingleDependency(dep);
-                            if (msg) setRepoStatusNote(msg);
-                          } else {
-                            onSetDependencyInstalled(dep.id, !dep.installed);
-                          }
-                        }}
-                        className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap ${
-                          dep.installed
-                            ? 'bg-lime-50 dark:bg-lime-950/40 border-lime-600/50 text-lime-800 dark:text-lime-300'
-                            : 'bg-amber-50 dark:bg-amber-950/40 border-amber-500/60 text-amber-800 dark:text-amber-300'
-                        }`}
-                      >
-                        {busyDepId === dep.id
-                          ? 'Downloading...'
-                          : dep.installed
-                            ? 'Present & Verified'
-                            : 'Missing — Click to Fetch'}
-                      </button>
+                      {dep.installed ? (
+                        <>
+                          <span className="px-3 py-2 min-h-[38px] inline-flex items-center text-xs font-semibold rounded-lg border bg-lime-50 dark:bg-lime-950/40 border-lime-600/50 text-lime-800 dark:text-lime-300 whitespace-nowrap">
+                            Present &amp; Verified
+                          </span>
+                          {isDesktop && onDownloadSingleDependency && (
+                            <button
+                              type="button"
+                              disabled={busyDepId === dep.id}
+                              onClick={async () => {
+                                const msg = await onDownloadSingleDependency(dep);
+                                if (msg) setRepoStatusNote(msg);
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${busyDepId === dep.id ? 'animate-spin' : ''}`}
+                                aria-hidden="true"
+                              />
+                              <span>Re-download</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyDepId === dep.id}
+                            aria-label={`Delete cached ${dep.name}`}
+                            onClick={async () => {
+                              if (onDeleteCachedDependency) {
+                                const msg = await onDeleteCachedDependency(dep);
+                                if (msg) setRepoStatusNote(msg);
+                              } else {
+                                onSetDependencyInstalled(dep.id, false);
+                              }
+                            }}
+                            className="p-2 min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-red-600 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyDepId === dep.id}
+                          aria-pressed={false}
+                          onClick={async () => {
+                            if (isDesktop && onDownloadSingleDependency) {
+                              const msg = await onDownloadSingleDependency(dep);
+                              if (msg) setRepoStatusNote(msg);
+                            } else {
+                              onSetDependencyInstalled(dep.id, true);
+                            }
+                          }}
+                          className="px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border bg-amber-50 dark:bg-amber-950/40 border-amber-500/60 text-amber-800 dark:text-amber-300 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          {busyDepId === dep.id ? 'Downloading...' : 'Missing — Click to Fetch'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -937,7 +1012,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {/* Toggleable In-App Overlays (DLSS Override Indicator & Mini Telemetry HUD) */}
+            {/* Toggleable In-App Overlays (DLSS Override Indicator, Mini Telemetry HUD, Detached HUD & NGX Registry) */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4">
               <div>
                 <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
@@ -945,7 +1020,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <span>Status &amp; Hardware Overlays</span>
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  Toggle compact floating indicators showing whether DLSS override injection is active and live GPU clock/temp telemetry.
+                  Toggle compact floating indicators showing whether DLSS override injection is active, live GPU clock/temp telemetry, and Windows global NGX DLSS HUD watermark.
                 </p>
               </div>
 
@@ -999,6 +1074,88 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {showPerfOverlay ? 'Shown' : 'Hidden'}
                   </button>
                 </div>
+
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/60 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <Monitor className="w-3.5 h-3.5 text-lime-700 dark:text-lime-400 shrink-0" aria-hidden="true" />
+                      <span>Detached Always-On-Top Perf HUD</span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Opens a draggable borderless 300×110 hardware telemetry window across all apps.
+                    </p>
+                  </div>
+                  {isDesktop && onToggleDetachedHud ? (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={detachedHudOpen}
+                      aria-label="Toggle Detached Always-On-Top Performance HUD Window"
+                      onClick={onToggleDetachedHud}
+                      className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border transition-colors cursor-pointer shrink-0 ${
+                        detachedHudOpen
+                          ? 'bg-lime-700 dark:bg-lime-600 border-lime-700 dark:border-lime-500 text-white dark:text-slate-950'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {detachedHudOpen ? 'Window Open' : 'Open Window'}
+                    </button>
+                  ) : (
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                      Desktop Only
+                    </span>
+                  )}
+                </div>
+
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/60 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <Eye className="w-3.5 h-3.5 text-lime-700 dark:text-lime-400 shrink-0" aria-hidden="true" />
+                      <span>NVIDIA NGX DLSS Registry Indicator</span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                      {ngxStatus
+                        ? ngxStatus.message
+                        : 'Global ShowDlssIndicator registry flag (0x400 / 0x0) for in-game DLSS SDK watermark.'}
+                    </p>
+                  </div>
+                  {isDesktop ? (
+                    <button
+                      type="button"
+                      disabled={ngxBusy}
+                      role="switch"
+                      aria-checked={ngxStatus?.enabled ?? false}
+                      aria-label="Toggle NVIDIA NGX DLSS Registry Indicator"
+                      onClick={async () => {
+                        setNgxBusy(true);
+                        try {
+                          const updated = await desktopSetNgxDlssIndicator(!(ngxStatus?.enabled ?? false));
+                          if (updated) {
+                            setNgxStatus(updated);
+                            setRepoStatusNote(updated.message);
+                          }
+                        } catch (err) {
+                          setRepoStatusNote(
+                            err instanceof Error ? err.message : 'Failed updating NGX registry key.',
+                          );
+                        } finally {
+                          setNgxBusy(false);
+                        }
+                      }}
+                      className={`px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
+                        ngxStatus?.enabled
+                          ? 'bg-lime-700 dark:bg-lime-600 border-lime-700 dark:border-lime-500 text-white dark:text-slate-950'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {ngxBusy ? 'Updating...' : ngxStatus?.enabled ? 'ON (0x400)' : 'OFF (0x0)'}
+                    </button>
+                  ) : (
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                      Windows Registry
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           </section>
@@ -1013,7 +1170,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   Real-Time High-DPI &amp; Monitor Resolution
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 tabular-nums">
-                  Reads physical monitor pixels ({dpi.physicalWidth}×{dpi.physicalHeight} · {dpi.resolutionTierLabel}) and live OS scale factor ({Math.round(displayEnv.devicePixelRatio * 100)}%) in real time without double-scaling text on 4K displays.
+                  Reads physical monitor pixels ({dpi.physicalWidth}×{dpi.physicalHeight} · {dpi.resolutionTierLabel}
+                  {displayEnv.refreshRateHz ? ` · ${displayEnv.refreshRateHz} Hz` : ''}) and live OS scale factor ({Math.round(displayEnv.devicePixelRatio * 100)}%) in real time without double-scaling text on 4K displays.
                 </p>
               </div>
 
@@ -1025,6 +1183,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                     {dpi.resolutionTierLabel}
+                    {displayEnv.refreshRateHz ? ` · ${displayEnv.refreshRateHz} Hz` : ''}
                     {displayEnv.monitorName ? ` · ${displayEnv.monitorName}` : ''}
                   </div>
                 </div>
@@ -1334,7 +1493,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     id="custom-scan-launcher"
                     value={newScanLauncher}
                     onChange={(e) => setNewScanLauncher(e.target.value as LauncherName)}
-                    className="w-full sm:w-40 px-3 py-2 min-h-[40px] text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800"
+                    className="w-full sm:w-44 px-3 py-2 min-h-[40px] text-xs rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800"
                   >
                     <option value="Custom">Custom Folder</option>
                     <option value="Steam">Steam Library</option>
@@ -1342,6 +1501,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <option value="Xbox">Xbox Games</option>
                     <option value="Battle.net">Battle.net</option>
                     <option value="GOG">GOG Galaxy</option>
+                    <option value="EA App">EA App</option>
+                    <option value="Ubisoft Connect">Ubisoft Connect</option>
+                    <option value="Rockstar Games">Rockstar Games</option>
                   </select>
                 </div>
                 <button

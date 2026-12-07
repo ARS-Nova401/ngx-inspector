@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AeroEffectLevel,
+  DetectedDlssVersions,
   Dlss5InstallStatus,
   Dlss5StackId,
   ExeArchitecture,
@@ -20,6 +21,8 @@ import type {
   ProfileRegistryManifest,
 } from './drsPresets';
 
+export type { DetectedDlssVersions };
+
 export interface DesktopInfo {
   version: string;
   isPortable: boolean;
@@ -31,20 +34,35 @@ export interface DesktopInfo {
   hasNvidiaInspectorTool: boolean;
 }
 
+export interface GpuAdapterSummary {
+  index: number;
+  name: string;
+  seriesId: RtxGpuSpec['id'];
+  driverVersion: string;
+  vramTotalGb: number;
+  backend: string;
+}
+
 export interface LiveGpuTelemetry {
   available: boolean;
+  gpuIndex?: number;
+  gpuCount?: number;
   gpuName: string;
   seriesId: RtxGpuSpec['id'];
   driverVersion: string;
   coreClockMhz: number;
   memoryClockMhz: number;
   tempC: number;
-  hotspotTempC: number;
+  hotspotTempC?: number | null;
   vramUsedGb: number;
   vramTotalGb: number;
   gpuUtilPct: number;
+  memUtilPct?: number | null;
   powerW: number;
+  powerLimitW?: number | null;
   fanPct: number;
+  pstate?: string | null;
+  telemetryBackend?: string;
 }
 
 export interface GithubDlssReleaseItem {
@@ -72,12 +90,54 @@ export interface ApplyNipResult {
   nipPath: string;
   appliedToDriver: boolean;
   usedInspectorTool: boolean;
+  backendUsed?: string;
   message: string;
 }
 
 export interface NipFileImportResult {
   fileName: string;
   content: string;
+}
+
+export interface DlssSwapResult {
+  success: boolean;
+  swappedFiles: string[];
+  message: string;
+  versions: DetectedDlssVersions;
+}
+
+export interface NgxIndicatorStatus {
+  enabled: boolean;
+  rawValue: number;
+  registryPath: string;
+  requiresAdmin: boolean;
+  message: string;
+}
+
+export interface BackupRestoreDiffItem {
+  settingId: string;
+  settingName: string;
+  currentValue?: string | null;
+  backupValue?: string | null;
+  changeKind: string;
+}
+
+export interface BackupRestoreDiff {
+  backupPath: string;
+  profileName: string;
+  totalBackupSettings: number;
+  totalCurrentSettings: number;
+  changes: BackupRestoreDiffItem[];
+}
+
+export interface GameSessionEndedEvent {
+  gameId?: string | null;
+  installPath: string;
+  executable: string;
+  modLoadedStatus: ModLoadedStatus;
+  modLoadedDetail?: string | null;
+  neuralVerifiedStatus: NeuralVerifiedStatus;
+  neuralVerifiedDetail?: string | null;
 }
 
 export interface Dlss5DiskInspection {
@@ -98,6 +158,7 @@ export interface Dlss5DiskInspection {
   neuralVerifiedStatus?: NeuralVerifiedStatus;
   neuralVerifiedDetail?: string;
   summary: string;
+  detectedDlssVersions?: DetectedDlssVersions;
 }
 
 export interface Dlss5InstallProgressEvent {
@@ -140,6 +201,7 @@ export interface DisplayMetrics {
   viewportHeight: number;
   scaleFactor: number;
   monitorName?: string;
+  refreshRateHz?: number | null;
 }
 
 export interface ScanBatchProgressEvent {
@@ -225,6 +287,7 @@ interface RawScannedGame {
     neuralVerifiedStatus?: string;
     neuralVerifiedDetail?: string;
   };
+  detectedDlssVersions?: DetectedDlssVersions;
 }
 
 interface RawScanGamesResult {
@@ -256,6 +319,9 @@ function normalizeLauncher(raw: string): LauncherName {
     raw === 'Xbox' ||
     raw === 'Battle.net' ||
     raw === 'GOG' ||
+    raw === 'EA App' ||
+    raw === 'Ubisoft Connect' ||
+    raw === 'Rockstar Games' ||
     raw === 'Custom'
   ) {
     return raw;
@@ -350,6 +416,17 @@ function normalizeScannedGame(raw: RawScannedGame): GameProfile {
       neuralVerifiedStatus: normalizeNeuralVerifiedStatus(raw.dlss5.neuralVerifiedStatus),
       neuralVerifiedDetail: raw.dlss5.neuralVerifiedDetail,
     },
+    detectedDlssVersions: raw.detectedDlssVersions
+      ? {
+          srVersion: raw.detectedDlssVersions.srVersion ?? undefined,
+          fgVersion: raw.detectedDlssVersions.fgVersion ?? undefined,
+          rrVersion: raw.detectedDlssVersions.rrVersion ?? undefined,
+          srPath: raw.detectedDlssVersions.srPath ?? undefined,
+          fgPath: raw.detectedDlssVersions.fgPath ?? undefined,
+          rrPath: raw.detectedDlssVersions.rrPath ?? undefined,
+          hasSwappedBackup: Boolean(raw.detectedDlssVersions.hasSwappedBackup),
+        }
+      : undefined,
     lastModified: raw.lastModified,
   };
 }
@@ -436,9 +513,18 @@ export async function desktopScanGamesOnDisk(
   };
 }
 
-export async function desktopPollGpuTelemetry(): Promise<LiveGpuTelemetry | null> {
+export async function desktopListGpus(): Promise<GpuAdapterSummary[] | null> {
   if (!isDesktopRuntime()) return null;
-  return invoke<LiveGpuTelemetry>('poll_gpu_telemetry');
+  return invoke<GpuAdapterSummary[]>('list_gpus');
+}
+
+export async function desktopPollGpuTelemetry(
+  gpuIndex?: number,
+): Promise<LiveGpuTelemetry | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<LiveGpuTelemetry>('poll_gpu_telemetry', {
+    gpuIndex: typeof gpuIndex === 'number' ? gpuIndex : null,
+  });
 }
 
 export async function desktopFetchGithubDlssReleases(): Promise<GithubDlssReleaseItem[] | null> {
@@ -459,6 +545,11 @@ export async function desktopDownloadDlssVersion(
   });
 }
 
+export async function desktopDeleteCachedDlssVersion(versionSlug: string): Promise<void> {
+  if (!isDesktopRuntime()) return;
+  await invoke('delete_cached_dlss_version', { versionSlug });
+}
+
 export async function desktopSyncDependency(
   depId: string,
   githubRepo: string,
@@ -468,6 +559,11 @@ export async function desktopSyncDependency(
     depId,
     githubRepo,
   });
+}
+
+export async function desktopDeleteCachedDependency(depId: string): Promise<void> {
+  if (!isDesktopRuntime()) return;
+  await invoke('delete_cached_dependency', { depId });
 }
 
 export async function desktopApplyNipProfile(
@@ -530,9 +626,15 @@ export async function desktopInspectGameDlss5(
     detectedStackLabel?: string;
     presentFiles: string[];
     missingFiles: string[];
+    changedFiles?: string[];
     originalStateBackedUp: boolean;
     inGameHotkeys: string[];
+    modLoadedStatus?: string;
+    modLoadedDetail?: string;
+    neuralVerifiedStatus?: string;
+    neuralVerifiedDetail?: string;
     summary: string;
+    detectedDlssVersions?: DetectedDlssVersions;
   }>('inspect_game_dlss5_status', {
     gameId,
     installPath,
@@ -543,6 +645,8 @@ export async function desktopInspectGameDlss5(
     installStatus: normalizeInstallStatus(raw.installStatus) ?? 'not_installed',
     exeArchitecture: raw.exeArchitecture === 'x86' ? 'x86' : 'x64',
     detectedApi: normalizeApi(raw.detectedApi),
+    modLoadedStatus: normalizeModLoadedStatus(raw.modLoadedStatus),
+    neuralVerifiedStatus: normalizeNeuralVerifiedStatus(raw.neuralVerifiedStatus),
   };
 }
 
@@ -553,6 +657,7 @@ export async function desktopLaunchGame(
   if (!isDesktopRuntime()) return null;
   return invoke<LaunchGameResult>('launch_game', {
     req: {
+      gameId: game.id,
       title: game.title,
       installPath: game.installPath,
       executable: game.executable,
@@ -572,14 +677,39 @@ export async function desktopListenDlss5Progress(
   });
 }
 
+export async function desktopListenGameSessionEnded(
+  handler: (evt: GameSessionEndedEvent) => void,
+): Promise<UnlistenFn | null> {
+  if (!isDesktopRuntime()) return null;
+  return listen<{
+    gameId?: string | null;
+    installPath: string;
+    executable: string;
+    modLoadedStatus: string;
+    modLoadedDetail?: string | null;
+    neuralVerifiedStatus: string;
+    neuralVerifiedDetail?: string | null;
+  }>('game-session-ended', (event) => {
+    const p = event.payload;
+    handler({
+      ...p,
+      modLoadedStatus: normalizeModLoadedStatus(p.modLoadedStatus) ?? 'not_verified',
+      neuralVerifiedStatus:
+        normalizeNeuralVerifiedStatus(p.neuralVerifiedStatus) ?? 'not_verified',
+    });
+  });
+}
+
 export async function desktopUninstallDlss5FromGame(
   gameId: string,
   installPath: string,
+  executable?: string,
 ): Promise<Dlss5OperationResult | null> {
   if (!isDesktopRuntime()) return null;
   return invoke<Dlss5OperationResult>('uninstall_dlss5_from_game', {
     gameId,
     installPath,
+    executable: executable ?? null,
   });
 }
 
@@ -629,24 +759,57 @@ export async function desktopListenGameScanBatch(
 }
 
 export function compareSemverVersions(a: string, b: string): number {
-  const clean = (v: string) =>
-    v
-      .trim()
-      .replace(/^[vV]/, '')
-      .split('-')[0]
-      .split('.')
-      .map((part) => {
-        const n = Number.parseInt(part, 10);
-        return Number.isFinite(n) ? n : 0;
-      });
-  const pa = clean(a);
-  const pb = clean(b);
-  const len = Math.max(pa.length, pb.length, 3);
+  const splitSemver = (v: string): { nums: number[]; pre: string[] } => {
+    const noBuild = v.trim().replace(/^[vV]/, '').split('+')[0];
+    const dashIdx = noBuild.indexOf('-');
+    const coreRaw = dashIdx >= 0 ? noBuild.slice(0, dashIdx) : noBuild;
+    const preRaw = dashIdx >= 0 ? noBuild.slice(dashIdx + 1) : '';
+    const nums = coreRaw.split('.').map((part) => {
+      const n = Number.parseInt(part, 10);
+      return Number.isFinite(n) ? n : 0;
+    });
+    const pre = preRaw
+      ? preRaw
+          .split('.')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    return { nums, pre };
+  };
+
+  const sa = splitSemver(a);
+  const sb = splitSemver(b);
+  const len = Math.max(sa.nums.length, sb.nums.length, 3);
   for (let i = 0; i < len; i += 1) {
-    const da = pa[i] ?? 0;
-    const db = pb[i] ?? 0;
+    const da = sa.nums[i] ?? 0;
+    const db = sb.nums[i] ?? 0;
     if (da > db) return 1;
     if (da < db) return -1;
+  }
+
+  // SemVer 2.0.0: normal version has higher precedence than a pre-release version
+  if (sa.pre.length === 0 && sb.pre.length === 0) return 0;
+  if (sa.pre.length === 0) return 1;
+  if (sb.pre.length === 0) return -1;
+
+  const preLen = Math.max(sa.pre.length, sb.pre.length);
+  for (let i = 0; i < preLen; i += 1) {
+    const ia = sa.pre[i];
+    const ib = sb.pre[i];
+    if (ia === undefined) return -1;
+    if (ib === undefined) return 1;
+    const numA = /^\d+$/.test(ia) ? Number.parseInt(ia, 10) : null;
+    const numB = /^\d+$/.test(ib) ? Number.parseInt(ib, 10) : null;
+    if (numA !== null && numB !== null) {
+      if (numA !== numB) return numA > numB ? 1 : -1;
+    } else if (numA !== null) {
+      // Numeric identifiers always have lower precedence than non-numeric identifiers
+      return -1;
+    } else if (numB !== null) {
+      return 1;
+    } else if (ia !== ib) {
+      return ia > ib ? 1 : -1;
+    }
   }
   return 0;
 }
@@ -848,9 +1011,21 @@ export async function desktopListProfileBackups(): Promise<BackupEntry[] | null>
   return invoke<BackupEntry[]>('list_profile_backups');
 }
 
+export async function desktopPreviewBackupRestoreDiff(
+  backupPath: string,
+): Promise<BackupRestoreDiff | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<BackupRestoreDiff>('preview_backup_restore_diff', { backupPath });
+}
+
 export async function desktopRestoreProfileBackup(backupPath: string): Promise<void> {
   if (!isDesktopRuntime()) return;
   await invoke('restore_profile_backup', { backupPath });
+}
+
+export async function desktopDeleteProfileBackup(backupPath: string): Promise<void> {
+  if (!isDesktopRuntime()) return;
+  await invoke('delete_profile_backup', { backupPath });
 }
 
 export async function desktopFetchProfileRegistry(
@@ -870,3 +1045,77 @@ export async function desktopDownloadAndVerifyNip(
     expectedSha256,
   });
 }
+
+export async function desktopGetNgxDlssIndicator(): Promise<NgxIndicatorStatus | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<NgxIndicatorStatus>('get_ngx_dlss_indicator');
+}
+
+export async function desktopSetNgxDlssIndicator(
+  enabled: boolean,
+): Promise<NgxIndicatorStatus | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<NgxIndicatorStatus>('set_ngx_dlss_indicator', { enabled });
+}
+
+export async function desktopInspectGameDlssVersions(
+  gameId: string,
+  installPath: string,
+): Promise<DetectedDlssVersions | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<DetectedDlssVersions>('inspect_game_dlss_versions', {
+    gameId,
+    installPath,
+  });
+}
+
+export async function desktopSwapGameDlssDlls(
+  gameId: string,
+  installPath: string,
+  executable: string,
+  srVersion?: string | null,
+  fgVersion?: string | null,
+  rrVersion?: string | null,
+): Promise<DlssSwapResult | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<DlssSwapResult>('swap_game_dlss_dlls', {
+    gameId,
+    installPath,
+    executable,
+    srVersion: srVersion ?? null,
+    fgVersion: fgVersion ?? null,
+    rrVersion: rrVersion ?? null,
+  });
+}
+
+export async function desktopRestoreGameDlssDlls(
+  gameId: string,
+  installPath: string,
+  executable: string,
+): Promise<DlssSwapResult | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<DlssSwapResult>('restore_game_dlss_dlls', {
+    gameId,
+    installPath,
+    executable,
+  });
+}
+
+export async function desktopSaveCustomArtwork(
+  gameId: string,
+  bytes: number[],
+): Promise<string | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<string>('save_custom_artwork', { gameId, bytes });
+}
+
+export async function desktopRemoveCustomArtwork(gameId: string): Promise<void> {
+  if (!isDesktopRuntime()) return;
+  await invoke('remove_custom_artwork', { gameId });
+}
+
+export async function desktopToggleDetachedPerfHud(): Promise<boolean | null> {
+  if (!isDesktopRuntime()) return null;
+  return invoke<boolean>('toggle_detached_perf_hud');
+}
+

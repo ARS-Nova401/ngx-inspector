@@ -1,4 +1,6 @@
-use crate::inspector::{apply_nip_profile_to_driver, export_customized_profiles_to_temp};
+use crate::inspector::{apply_nip_profile_to_driver, apply_nip_profile_to_driver_with_mode, export_customized_profiles_to_temp};
+use crate::models::{BackupRestoreDiff, BackupRestoreDiffItem};
+use crate::nvapi::read_profile_via_nvapi;
 use crate::scanner::slugify;
 use crate::storage::AppPaths;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
@@ -9,6 +11,8 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_BACKUPS_PER_PROFILE: usize = 25;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,35 +72,49 @@ pub struct BackupEntry {
     pub setting_count: usize,
 }
 
-/// Built-in lookup map of well-known NVIDIA DRS Setting IDs -> human-readable titles.
+/// Built-in lookup map of verified NVIDIA DRS Setting IDs -> human-readable titles.
 pub fn lookup_drs_setting_name(setting_id: u32) -> Option<&'static str> {
     match setting_id {
         0x0005_F543 => Some("Ultra Low Latency (Low Latency Mode)"),
         0x1083_5002 => Some("Frame Rate Limiter V3"),
         0x00A8_79CF => Some("Vertical Sync"),
-        0x1094_F157 => Some("G-SYNC - Application Mode"),
-        0x1094_F1F7 => Some("G-SYNC - Application State"),
+        0x005A_375C => Some("Vertical Sync - Tear Control"),
+        0x1194_F158 => Some("G-SYNC - Application Mode"),
+        0x10A8_79CF => Some("G-SYNC - Application State"),
         0x007B_A09E => Some("Maximum Pre-Rendered Frames"),
-        0x0055_3AF6 => Some("Triple Buffering (OpenGL)"),
-        0x10E4_1F82 => Some("NVIDIA Smooth Motion"),
-        0x10E4_1F83 => Some("Smooth Motion - Low Latency Pacing"),
+        0x20FD_D1F9 => Some("Triple Buffering (OpenGL)"),
+        0xB0D3_84C0 => Some("NVIDIA Smooth Motion"),
+        0xB0CC_0875 => Some("Smooth Motion - Enabled APIs"),
+        0x104D_6667 => Some("DLSS-MFG - Fixed Frame Generation Count"),
+        0x1030_8298 => Some("DLSS-MFG - Frame Generation Mode"),
+        0x1056_2D0F => Some("DLSS-MFG - Dynamic Frame Generation Count"),
+        0x10CF_4125 => Some("DLSS-MFG - Dynamic Target FPS"),
         0x10E4_1E01 => Some("NGX - DLSS-SR Override"),
+        0x10E4_1E02 => Some("NGX - DLSS-RR Override"),
+        0x10E4_1E03 => Some("NGX - DLSS-FG Override"),
+        0x10E4_1E04 => Some("NGX - DLSS-NR DLL Override"),
+        0x10E4_1E05 => Some("NGX - DLSS-NR Streamline Override"),
+        0x10E4_1DF1 => Some("NGX - DLSS-FG Forced Preset"),
         0x10E4_1DF3 => Some("NGX - DLSS-SR Forced Render Preset"),
+        0x10E4_1DF4 => Some("NGX - DLSS-SR Force DLAA"),
+        0x10E4_1DF5 => Some("NGX - DLSS-SR Forced Scaling Ratio"),
         0x10E4_1DF7 => Some("NGX - DLSS-RR Forced Ray Reconstruction Preset"),
-        0x10E4_1E05 => Some("NGX - DLSS-FG Multi-Frame Override"),
-        0x1094_F1F4 => Some("NGX - Show On-Screen DLSS Indicator"),
+        0x10E4_1DF8 => Some("NGX - DLSS-NR Forced Preset"),
+        0x10AF_B768 => Some("NGX - DLSS-SR Forced Quality"),
+        0x0063_4291 => Some("NGX - Model Preset Profile"),
         0x00D5_6821 => Some("DSR / DLDSR - Resolution Factors"),
         0x0011_79F1 => Some("DSR - Smoothness"),
         0x0064_B541 => Some("Preferred Refresh Rate"),
-        0x1084_32A1 => Some("RTX HDR - AI Inverse Tone Mapping"),
-        0x00D8_A6B2 => Some("Vulkan/OpenGL Present Method"),
+        0x00DD_48FB => Some("RTX HDR - Enable"),
+        0x0043_2F84 => Some("RTX HDR - Driver Flags"),
+        0x20D6_90F8 => Some("Vulkan/OpenGL Present Method"),
         0x107E_FC5B => Some("Antialiasing - Mode"),
-        0x107A_FC5B => Some("Antialiasing - Setting"),
+        0x10D7_73D2 => Some("Antialiasing - Setting"),
         0x00D5_5F7D => Some("Antialiasing Compatibility (DX9)"),
-        0x00D5_5F7E => Some("Antialiasing Compatibility (DX1x)"),
+        0x00E3_2F8A => Some("Antialiasing Compatibility (DX1x)"),
         0x10D4_8A85 => Some("Antialiasing - Transparency Supersampling"),
-        0x101A_E763 => Some("Multi-Frame Sampled AA (MFAA)"),
-        0x1068_FB9C => Some("NVIDIA Predefined FXAA Usage"),
+        0x0098_C1AC => Some("Multi-Frame Sampled AA (MFAA)"),
+        0x1074_C972 => Some("Enable FXAA"),
         0x10D2_BB16 => Some("Anisotropic Filtering Mode"),
         0x101E_61A9 => Some("Anisotropic Filtering Setting"),
         0x00CE_2691 => Some("Texture Filtering - Quality"),
@@ -106,11 +124,11 @@ pub fn lookup_drs_setting_name(setting_id: u32) -> Option<&'static str> {
         0x002E_CAF2 => Some("Texture Filtering - Trilinear Optimization"),
         0x1057_EB71 => Some("Power Management Mode"),
         0x00AC_8497 => Some("Shader Cache Size"),
-        0x0059_89F8 => Some("Threaded Optimization"),
+        0x20C1_221E => Some("Threaded Optimization"),
         0x000F_00BA => Some("rBAR - Feature"),
         0x000F_00BB => Some("rBAR - Options"),
         0x000F_00FF => Some("rBAR - Size Limit"),
-        0x1057_EB72 => Some("CUDA - Force P2 State"),
+        0x5016_6C5E => Some("CUDA - Force P2 State"),
         _ => None,
     }
 }
@@ -139,7 +157,26 @@ pub fn format_drs_value_label(setting_id: u32, raw_value: &str) -> String {
             0x0841_6747 => "Force Off".to_string(),
             0x4781_4940 => "Force On".to_string(),
             0x1888_8888 => "Fast Sync".to_string(),
-            0x0000_0001 => "Adaptive".to_string(),
+            0x3261_0244 => "1/2 Refresh Rate".to_string(),
+            _ => format!("0x{num:08X}"),
+        },
+        0x005A_375C => match num {
+            0x9686_1077 => "Standard".to_string(),
+            0x9994_1284 => "Adaptive".to_string(),
+            _ => format!("0x{num:08X}"),
+        },
+        0x1194_F158 => match num {
+            0 => "Off".to_string(),
+            1 => "Fullscreen Only".to_string(),
+            2 => "Fullscreen + Windowed".to_string(),
+            _ => format!("0x{num:08X}"),
+        },
+        0x10A8_79CF => match num {
+            0 => "Allow".to_string(),
+            1 => "Force Off".to_string(),
+            2 => "Disallow".to_string(),
+            3 => "ULMB".to_string(),
+            4 => "Fixed Refresh Rate".to_string(),
             _ => format!("0x{num:08X}"),
         },
         0x101E_61A9 => match num {
@@ -183,6 +220,18 @@ pub fn format_drs_value_label(setting_id: u32, raw_value: &str) -> String {
             5 => "Adaptive (0x5)".to_string(),
             _ => format!("0x{num:08X}"),
         },
+        0x20C1_221E => match num {
+            0 => "Auto".to_string(),
+            1 => "On".to_string(),
+            2 => "Off".to_string(),
+            _ => format!("0x{num:08X}"),
+        },
+        0x20D6_90F8 => match num {
+            0 => "Prefer Native".to_string(),
+            1 => "Prefer Layered on DXGI Swapchain".to_string(),
+            2 => "Auto".to_string(),
+            _ => format!("0x{num:08X}"),
+        },
         0x000F_00BA => match num {
             0 => "Disabled (0x0)".to_string(),
             1 => "Enabled (0x1)".to_string(),
@@ -200,9 +249,9 @@ pub fn format_drs_value_label(setting_id: u32, raw_value: &str) -> String {
             0x8000_0000 => "2.0 GB Cap (0x80000000)".to_string(),
             _ => format!("0x{num:08X}"),
         },
-        0x10E4_1E01 => match num {
+        0x10E4_1E01 | 0x10E4_1E02 | 0x10E4_1E03 | 0x10E4_1E04 | 0x10E4_1E05 => match num {
             0 => "Application-Controlled".to_string(),
-            1 => "Force Latest Driver NGX Model".to_string(),
+            1 => "Force Latest Driver NGX Override".to_string(),
             _ => format!("0x{num:08X}"),
         },
         0x10E4_1DF3 => match num {
@@ -214,9 +263,31 @@ pub fn format_drs_value_label(setting_id: u32, raw_value: &str) -> String {
             11 => "Preset K (Latest Transformer)".to_string(),
             _ => format!("Preset 0x{num:02X}"),
         },
-        0x10E4_1F82 => match num {
+        0x104D_6667 => match num {
+            0 => "N/A".to_string(),
+            1 => "2x Frame Gen".to_string(),
+            2 => "3x Frame Gen".to_string(),
+            3 => "4x Frame Gen".to_string(),
+            4 => "5x Frame Gen".to_string(),
+            5 => "6x Frame Gen".to_string(),
+            _ => format!("{num} (0x{num:08X})"),
+        },
+        0x1030_8298 => match num {
+            0 => "N/A".to_string(),
+            2 => "Fixed Multiplier".to_string(),
+            4 => "Dynamic Target FPS".to_string(),
+            _ => format!("0x{num:08X}"),
+        },
+        0xB0D3_84C0 => match num {
             0 => "Off".to_string(),
             1 => "On (Driver Smooth Motion)".to_string(),
+            _ => format!("0x{num:08X}"),
+        },
+        0x0043_2F84 => match num {
+            0x00 => "Off".to_string(),
+            0x06 => "On — No Deband".to_string(),
+            0x0A => "On — Medium Deband".to_string(),
+            0x02 => "On — Very High Deband".to_string(),
             _ => format!("0x{num:08X}"),
         },
         _ => format!("0x{num:08X} ({num})"),
@@ -243,11 +314,46 @@ pub fn parse_u32_flexible(raw: &str) -> Option<u32> {
     None
 }
 
-fn normalize_setting_value(raw: &str) -> String {
-    if let Some(num) = parse_u32_flexible(raw) {
-        num.to_string()
-    } else {
-        raw.trim().to_string()
+pub fn parse_u64_flexible(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        return u64::from_str_radix(hex.trim(), 16).ok();
+    }
+    if let Ok(v) = trimmed.parse::<u64>() {
+        return Some(v);
+    }
+    if let Ok(signed) = trimmed.parse::<i64>() {
+        return Some(signed as u64);
+    }
+    None
+}
+
+fn canonicalize_value_type(raw_type: &str) -> String {
+    match raw_type.trim().to_ascii_lowercase().as_str() {
+        "qword" => "Qword".to_string(),
+        "string" | "wstring" => "String".to_string(),
+        "ansistring" => "AnsiString".to_string(),
+        "binary" => "Binary".to_string(),
+        // Legacy "Bitmask" is invalid in NVIDIA Profile Inspector XML; emit valid Dword.
+        _ => "Dword".to_string(),
+    }
+}
+
+fn normalize_setting_value_for_type(value_type: &str, raw: &str) -> String {
+    match value_type.trim().to_ascii_lowercase().as_str() {
+        "qword" => parse_u64_flexible(raw)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| raw.trim().to_string()),
+        "string" | "wstring" | "ansistring" | "binary" => raw.trim().to_string(),
+        _ => parse_u32_flexible(raw)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| raw.trim().to_string()),
     }
 }
 
@@ -288,6 +394,7 @@ pub fn parse_nip_xml(xml: &str) -> Result<Vec<NipProfile>, String> {
     let mut in_executables = false;
     let mut in_setting = false;
     let mut current_tag = String::new();
+    let mut current_text = String::new();
 
     let mut cur_profile = NipProfile {
         profile_name: String::new(),
@@ -307,6 +414,8 @@ pub fn parse_nip_xml(xml: &str) -> Result<Vec<NipProfile>, String> {
                 match tag.as_str() {
                     "Profile" => {
                         in_profile = true;
+                        in_executables = false;
+                        in_setting = false;
                         cur_profile = NipProfile {
                             profile_name: String::new(),
                             executables: Vec::new(),
@@ -326,32 +435,49 @@ pub fn parse_nip_xml(xml: &str) -> Result<Vec<NipProfile>, String> {
                     _ => {}
                 }
                 current_tag = tag;
+                current_text.clear();
+            }
+            Ok(Event::Empty(e)) => {
+                let tag = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                if tag == "Profile" && in_profile {
+                    // Nothing inside an empty <Profile />
+                } else if (tag == "Executeables" || tag == "Executables") && in_profile {
+                    in_executables = false;
+                } else if tag == "ProfileSetting" && in_setting {
+                    in_setting = false;
+                }
+                current_tag.clear();
+                current_text.clear();
             }
             Ok(Event::Text(e)) => {
                 let decoded = e
                     .unescape()
                     .map(|c| c.into_owned())
                     .unwrap_or_else(|_| String::from_utf8_lossy(e.as_ref()).into_owned());
-                let text = decoded.trim();
-                if text.is_empty() {
-                    continue;
-                }
-                if in_setting {
-                    match current_tag.as_str() {
-                        "SettingNameInfo" => cur_name_info.push_str(text),
-                        "SettingID" => cur_id_str.push_str(text),
-                        "SettingValue" => cur_value_str.push_str(text),
-                        "ValueType" => cur_value_type.push_str(text),
-                        _ => {}
-                    }
-                } else if in_executables && current_tag == "string" {
-                    cur_profile.executables.push(text.to_string());
-                } else if in_profile && current_tag == "ProfileName" {
-                    cur_profile.profile_name.push_str(text);
-                }
+                current_text.push_str(&decoded);
+            }
+            Ok(Event::CData(e)) => {
+                let decoded = String::from_utf8_lossy(e.as_ref());
+                current_text.push_str(&decoded);
             }
             Ok(Event::End(e)) => {
                 let tag = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let val_trimmed = current_text.trim();
+                if !val_trimmed.is_empty() && tag == current_tag {
+                    if in_setting {
+                        match tag.as_str() {
+                            "SettingNameInfo" => cur_name_info.push_str(val_trimmed),
+                            "SettingID" => cur_id_str.push_str(val_trimmed),
+                            "SettingValue" => cur_value_str.push_str(val_trimmed),
+                            "ValueType" => cur_value_type.push_str(val_trimmed),
+                            _ => {}
+                        }
+                    } else if in_executables && tag == "string" {
+                        cur_profile.executables.push(val_trimmed.to_string());
+                    } else if in_profile && tag == "ProfileName" {
+                        cur_profile.profile_name.push_str(val_trimmed);
+                    }
+                }
                 match tag.as_str() {
                     "Executeables" | "Executables" => {
                         in_executables = false;
@@ -370,13 +496,16 @@ pub fn parse_nip_xml(xml: &str) -> Result<Vec<NipProfile>, String> {
                             let val_type = if cur_value_type.is_empty() {
                                 "Dword".to_string()
                             } else {
-                                cur_value_type.clone()
+                                canonicalize_value_type(&cur_value_type)
                             };
                             cur_profile.settings.push(NipProfileSetting {
                                 setting_name_info: name_info,
                                 setting_id,
                                 setting_id_hex,
-                                setting_value: normalize_setting_value(&cur_value_str),
+                                setting_value: normalize_setting_value_for_type(
+                                    &val_type,
+                                    &cur_value_str,
+                                ),
                                 value_type: val_type,
                             });
                         }
@@ -391,6 +520,7 @@ pub fn parse_nip_xml(xml: &str) -> Result<Vec<NipProfile>, String> {
                     _ => {}
                 }
                 current_tag.clear();
+                current_text.clear();
             }
             Ok(Event::Eof) => break,
             Err(e) => {
@@ -410,12 +540,12 @@ pub fn parse_nip_xml(xml: &str) -> Result<Vec<NipProfile>, String> {
     Ok(profiles)
 }
 
-/// Serializes a `NipProfile` into standard Orbmu2k `.nip` XML using `quick-xml`.
+/// Serializes a `NipProfile` into standard Orbmu2k `.nip` XML (UTF-8 encoded) using `quick-xml`.
 pub fn serialize_nip_profile(profile: &NipProfile) -> Result<String, String> {
     let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
 
     writer
-        .write_event(Event::Decl(BytesDecl::new("1.0", Some("utf-16"), None)))
+        .write_event(Event::Decl(BytesDecl::new("1.0", Some("utf-8"), None)))
         .map_err(|e| format!("XML write error: {e}"))?;
 
     writer
@@ -455,19 +585,15 @@ pub fn serialize_nip_profile(profile: &NipProfile) -> Result<String, String> {
         } else {
             s.setting_name_info.clone()
         };
+        let val_type = canonicalize_value_type(&s.value_type);
         write_text_element(&mut writer, "SettingNameInfo", &name_info)?;
         write_text_element(&mut writer, "SettingID", &s.setting_id.to_string())?;
         write_text_element(
             &mut writer,
             "SettingValue",
-            &normalize_setting_value(&s.setting_value),
+            &normalize_setting_value_for_type(&val_type, &s.setting_value),
         )?;
-        let val_type = if s.value_type.trim().is_empty() {
-            "Dword"
-        } else {
-            s.value_type.trim()
-        };
-        write_text_element(&mut writer, "ValueType", val_type)?;
+        write_text_element(&mut writer, "ValueType", &val_type)?;
         writer
             .write_event(Event::End(BytesEnd::new("ProfileSetting")))
             .map_err(|e| format!("XML write error: {e}"))?;
@@ -520,7 +646,11 @@ fn match_profile_for_target<'a>(profiles: &'a [NipProfile], target_exe: &str) ->
             .or_else(|| profiles.first());
     }
 
-    let needle = target_exe.trim().to_lowercase();
+    let needle = Path::new(target_exe.trim())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(target_exe.trim())
+        .to_lowercase();
     profiles.iter().find(|p| {
         p.executables.iter().any(|e| {
             let el = e.trim().to_lowercase();
@@ -529,10 +659,46 @@ fn match_profile_for_target<'a>(profiles: &'a [NipProfile], target_exe: &str) ->
     })
 }
 
-/// Exports the current active DRS profile for `target_exe` (or Global Base if none exists)
-/// via `nvidiaProfileInspector.exe` to a temp file, falling back cleanly to locally saved
-/// `profiles/` snapshots or a clean driver-defaults baseline.
+fn empty_baseline_profile(target_exe: &str) -> NipProfile {
+    let is_global = is_global_target(target_exe);
+    NipProfile {
+        profile_name: if is_global {
+            "Base Profile".to_string()
+        } else {
+            target_exe.trim().to_string()
+        },
+        executables: if is_global {
+            Vec::new()
+        } else {
+            vec![target_exe.trim().to_lowercase()]
+        },
+        settings: Vec::new(),
+    }
+}
+
+/// Reads the current active DRS profile for `target_exe` directly via NVAPI DRS (`nvapi64.dll`),
+/// falling back to `nvidiaProfileInspector.exe` custom export or local saved `.nip` files.
+/// Never falls back to Global Base Profile when inspecting a per-game executable target.
 fn load_current_active_profile(paths: &AppPaths, target_exe: &str) -> (NipProfile, String) {
+    let is_global = is_global_target(target_exe);
+
+    // 1. Direct native NVAPI DRS query
+    match read_profile_via_nvapi(
+        None,
+        if is_global { None } else { Some(target_exe) },
+        is_global,
+    ) {
+        Ok(Some(prof)) => return (prof, "Live NVIDIA NVAPI DRS Store".to_string()),
+        Ok(None) => {
+            return (
+                empty_baseline_profile(target_exe),
+                "NVIDIA Driver Store (No Active Profile Overrides)".to_string(),
+            );
+        }
+        Err(_) => {}
+    }
+
+    // 2. Fallback: nvidiaProfileInspector.exe -exportCustomized
     let temp_export = std::env::temp_dir().join(format!(
         "ngx_inspector_export_{}_{}.nip",
         std::process::id(),
@@ -550,16 +716,11 @@ fn load_current_active_profile(paths: &AppPaths, target_exe: &str) -> (NipProfil
                             "Live NVIDIA DRS Driver Export".to_string(),
                         );
                     }
-                    if let Some(global) = match_profile_for_target(&exported, "Global") {
-                        let mut base = global.clone();
-                        if !is_global_target(target_exe) {
-                            base.executables = vec![target_exe.trim().to_lowercase()];
-                        }
-                        return (
-                            base,
-                            "Live NVIDIA Global Base Profile (Fallback)".to_string(),
-                        );
-                    }
+                    // Per-game targets must never compare against Global Base Profile
+                    return (
+                        empty_baseline_profile(target_exe),
+                        "NVIDIA Driver Export (No Game-Specific Overrides)".to_string(),
+                    );
                 }
             }
         } else {
@@ -567,7 +728,7 @@ fn load_current_active_profile(paths: &AppPaths, target_exe: &str) -> (NipProfil
         }
     }
 
-    // Check locally persisted profiles_dir for a matching saved profile
+    // 3. Fallback: locally persisted profiles_dir for matching saved profile
     if let Ok(entries) = fs::read_dir(&paths.profiles_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -595,22 +756,10 @@ fn load_current_active_profile(paths: &AppPaths, target_exe: &str) -> (NipProfil
         }
     }
 
-    // Clean baseline with zero overrides
-    let baseline = NipProfile {
-        profile_name: if is_global_target(target_exe) {
-            "Base Profile".to_string()
-        } else {
-            target_exe.trim().to_string()
-        },
-        executables: if is_global_target(target_exe) {
-            Vec::new()
-        } else {
-            vec![target_exe.trim().to_lowercase()]
-        },
-        settings: Vec::new(),
-    };
-
-    (baseline, "NVIDIA Driver Defaults (No Active Overrides)".to_string())
+    (
+        empty_baseline_profile(target_exe),
+        "NVIDIA Driver Defaults (No Active Overrides)".to_string(),
+    )
 }
 
 pub fn compute_nip_diff(
@@ -639,11 +788,12 @@ pub fn compute_nip_diff(
                     format!("DRS Setting ({})", inc.setting_id_hex)
                 }
             });
-        let inc_norm = normalize_setting_value(&inc.setting_value);
+        let val_type = canonicalize_value_type(&inc.value_type);
+        let inc_norm = normalize_setting_value_for_type(&val_type, &inc.setting_value);
         let inc_label = format_drs_value_label(inc.setting_id, &inc_norm);
 
         if let Some(cur) = current_map.get(&inc.setting_id) {
-            let cur_norm = normalize_setting_value(&cur.setting_value);
+            let cur_norm = normalize_setting_value_for_type(&val_type, &cur.setting_value);
             let cur_label = format_drs_value_label(cur.setting_id, &cur_norm);
             let status = if cur_norm == inc_norm {
                 unchanged_count += 1;
@@ -656,7 +806,7 @@ pub fn compute_nip_diff(
                 setting_id: inc.setting_id,
                 setting_id_hex: inc.setting_id_hex.clone(),
                 setting_name,
-                value_type: inc.value_type.clone(),
+                value_type: val_type,
                 status,
                 current_value: Some(cur_norm),
                 current_value_label: Some(cur_label),
@@ -669,7 +819,7 @@ pub fn compute_nip_diff(
                 setting_id: inc.setting_id,
                 setting_id_hex: inc.setting_id_hex.clone(),
                 setting_name,
-                value_type: inc.value_type.clone(),
+                value_type: val_type,
                 status: "Added".to_string(),
                 current_value: None,
                 current_value_label: None,
@@ -714,8 +864,40 @@ pub fn profile_backups_dir(paths: &AppPaths) -> PathBuf {
     paths.backups_dir.join("profiles")
 }
 
+fn prune_old_backups_for_slug(backups_dir: &Path, target_slug: &str, keep: usize) {
+    let prefix = format!("{target_slug}_");
+    let Ok(read_dir) = fs::read_dir(backups_dir) else {
+        return;
+    };
+    let mut matching: Vec<(SystemTime, PathBuf)> = read_dir
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_file() {
+                return None;
+            }
+            let name = p.file_name()?.to_str()?;
+            if !name.starts_with(&prefix) || !name.to_ascii_lowercase().ends_with(".nip") {
+                return None;
+            }
+            let mtime = fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            Some((mtime, p))
+        })
+        .collect();
+
+    if matching.len() <= keep {
+        return;
+    }
+    matching.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old_path) in matching.into_iter().skip(keep) {
+        let _ = fs::remove_file(old_path);
+    }
+}
+
 /// Prepares the mandatory timestamped rollback backup in `backups/profiles/` and produces
-/// the selectively merged `.nip` XML ready to hand to `nvidiaProfileInspector.exe`.
+/// the selectively merged `.nip` XML ready to apply via NVAPI DRS or NVIDIA Profile Inspector.
 pub fn prepare_backup_and_merged_nip(
     paths: &AppPaths,
     target_exe: &str,
@@ -729,7 +911,7 @@ pub fn prepare_backup_and_merged_nip(
 
     let (current_profile, _source) = load_current_active_profile(paths, target_exe);
 
-    // 1. Always create a timestamped rollback backup BEFORE modifying driver settings
+    // 1. Always create a unique, collision-proof rollback backup BEFORE modifying driver settings
     let backups_dir = profile_backups_dir(paths);
     fs::create_dir_all(&backups_dir)
         .map_err(|e| format!("Failed creating backups/profiles directory: {e}"))?;
@@ -746,9 +928,16 @@ pub fn prepare_backup_and_merged_nip(
             s
         }
     };
-    let ts_label = format_utc_filename_timestamp(unix_timestamp_secs());
-    let backup_file_name = format!("{target_slug}_{ts_label}.nip");
-    let backup_path = backups_dir.join(&backup_file_name);
+    let (secs, millis) = unix_timestamp_secs_and_millis();
+    let ts_label = format_utc_filename_timestamp(secs);
+    let mut backup_file_name = format!("{target_slug}_{ts_label}_{millis:03}.nip");
+    let mut backup_path = backups_dir.join(&backup_file_name);
+    let mut suffix = 1u32;
+    while backup_path.exists() {
+        backup_file_name = format!("{target_slug}_{ts_label}_{millis:03}_{suffix}.nip");
+        backup_path = backups_dir.join(&backup_file_name);
+        suffix += 1;
+    }
 
     let backup_xml = serialize_nip_profile(&current_profile)?;
     fs::write(&backup_path, &backup_xml).map_err(|e| {
@@ -757,6 +946,7 @@ pub fn prepare_backup_and_merged_nip(
             backup_path.display()
         )
     })?;
+    prune_old_backups_for_slug(&backups_dir, &target_slug, MAX_BACKUPS_PER_PROFILE);
 
     // 2. Merge selected incoming settings onto current profile
     let selected_set: Option<HashSet<u32>> =
@@ -789,7 +979,25 @@ pub fn prepare_backup_and_merged_nip(
     let final_executables = if is_global_target(target_exe) {
         Vec::new()
     } else {
-        vec![target_exe.trim().to_lowercase()]
+        let mut seen = HashSet::new();
+        let mut exes = Vec::new();
+        for candidate in current_profile
+            .executables
+            .iter()
+            .chain(incoming.executables.iter())
+            .map(String::as_str)
+            .chain(std::iter::once(target_exe.trim()))
+        {
+            let trimmed = candidate.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            if seen.insert(lower.clone()) {
+                exes.push(lower);
+            }
+        }
+        exes
     };
 
     let final_profile = NipProfile {
@@ -809,7 +1017,7 @@ pub fn prepare_backup_and_merged_nip(
 }
 
 /// Command handler: creates a timestamped rollback backup in `backups/profiles/`, selectively merges
-/// requested Setting IDs (or all if `None`), and applies via the existing UAC elevation path.
+/// requested Setting IDs (or all if `None`), and applies via NVAPI DRS or elevated NPI.
 pub fn apply_nip_with_backup(
     paths: &AppPaths,
     target_exe: &str,
@@ -819,6 +1027,12 @@ pub fn apply_nip_with_backup(
     let (backup_file_name, target_slug, final_xml, applied_count) =
         prepare_backup_and_merged_nip(paths, target_exe, incoming_nip_xml, selected_setting_ids)?;
     let apply_result = apply_nip_profile_to_driver(paths, &target_slug, &final_xml)?;
+    if !apply_result.applied_to_driver {
+        return Err(format!(
+            "Saved rollback backup ({backup_file_name}), but driver changes were NOT applied: {}",
+            apply_result.message
+        ));
+    }
 
     Ok(format!(
         "Saved rollback backup ({backup_file_name}) and merged {applied_count} setting(s). {}",
@@ -833,7 +1047,7 @@ pub fn list_profile_backups(paths: &AppPaths) -> Result<Vec<BackupEntry>, String
         return Ok(Vec::new());
     }
 
-    let mut entries_with_mtime: Vec<(u64, BackupEntry)> = Vec::new();
+    let mut entries_with_mtime: Vec<(u128, BackupEntry)> = Vec::new();
     let read_dir = fs::read_dir(&backups_dir)
         .map_err(|e| format!("Failed reading profile backups directory: {e}"))?;
 
@@ -856,11 +1070,12 @@ pub fn list_profile_backups(paths: &AppPaths) -> Result<Vec<BackupEntry>, String
             .to_string();
         let meta = fs::metadata(&p).ok();
         let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-        let modified_secs = meta
+        let modified_nanos = meta
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
+            .map(|d| d.as_nanos())
             .unwrap_or(0);
+        let modified_secs = (modified_nanos / 1_000_000_000) as u64;
 
         let (target_label, setting_count) = fs::read(&p)
             .ok()
@@ -879,7 +1094,7 @@ pub fn list_profile_backups(paths: &AppPaths) -> Result<Vec<BackupEntry>, String
             .unwrap_or_else(|| (file_name.clone(), 0));
 
         entries_with_mtime.push((
-            modified_secs,
+            modified_nanos,
             BackupEntry {
                 file_name,
                 backup_path: p.to_string_lossy().to_string(),
@@ -895,12 +1110,7 @@ pub fn list_profile_backups(paths: &AppPaths) -> Result<Vec<BackupEntry>, String
     Ok(entries_with_mtime.into_iter().map(|(_, e)| e).collect())
 }
 
-/// Validates that `backup_path` resides strictly inside `backups/profiles/`, ends with `.nip`,
-/// and parses cleanly as NVIDIA Profile Inspector XML.
-pub fn validate_and_read_backup(
-    paths: &AppPaths,
-    backup_path: &str,
-) -> Result<(String, String), String> {
+fn confine_backup_path(paths: &AppPaths, backup_path: &str) -> Result<PathBuf, String> {
     let backups_dir = profile_backups_dir(paths);
     let canonical_base = fs::canonicalize(&backups_dir)
         .map_err(|_| "Profile backups directory does not exist yet.".to_string())?;
@@ -909,7 +1119,7 @@ pub fn validate_and_read_backup(
 
     if !canonical_target.starts_with(&canonical_base) {
         return Err(
-            "Refused to restore backup: file path must reside strictly inside backups/profiles/."
+            "Refused backup operation: file path must reside strictly inside backups/profiles/."
                 .to_string(),
         );
     }
@@ -919,9 +1129,18 @@ pub fn validate_and_read_backup(
         .map(|ext| ext.eq_ignore_ascii_case("nip"))
         != Some(true)
     {
-        return Err("Refused to restore backup: only .nip backup files are allowed.".to_string());
+        return Err("Refused backup operation: only .nip backup files are allowed.".to_string());
     }
+    Ok(canonical_target)
+}
 
+/// Validates that `backup_path` resides strictly inside `backups/profiles/`, ends with `.nip`,
+/// and parses cleanly as NVIDIA Profile Inspector XML.
+pub fn validate_and_read_backup(
+    paths: &AppPaths,
+    backup_path: &str,
+) -> Result<(String, String), String> {
+    let canonical_target = confine_backup_path(paths, backup_path)?;
     let raw_bytes = fs::read(&canonical_target)
         .map_err(|e| format!("Failed reading backup file: {e}"))?;
     let xml = decode_xml_bytes(&raw_bytes)?;
@@ -933,11 +1152,113 @@ pub fn validate_and_read_backup(
     Ok((profile_title, xml))
 }
 
+/// Previews setting differences between the active driver profile and a stored `.nip` backup.
+pub fn preview_backup_restore_diff(
+    paths: &AppPaths,
+    backup_path: &str,
+) -> Result<BackupRestoreDiff, String> {
+    let (_title, xml) = validate_and_read_backup(paths, backup_path)?;
+    let parsed = parse_nip_xml(&xml)?;
+    let backup_prof = parsed
+        .first()
+        .ok_or_else(|| "Backup .nip contains no profile.".to_string())?;
+    let target_exe = backup_prof
+        .executables
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "Global".to_string());
+    let (current_prof, _src) = load_current_active_profile(paths, &target_exe);
+
+    let mut cur_map: HashMap<u32, &NipProfileSetting> = HashMap::new();
+    for s in &current_prof.settings {
+        cur_map.insert(s.setting_id, s);
+    }
+    let mut bkp_map: HashMap<u32, &NipProfileSetting> = HashMap::new();
+    for s in &backup_prof.settings {
+        bkp_map.insert(s.setting_id, s);
+    }
+
+    let mut all_ids: Vec<u32> = cur_map
+        .keys()
+        .chain(bkp_map.keys())
+        .copied()
+        .collect::<HashSet<u32>>()
+        .into_iter()
+        .collect();
+    all_ids.sort_unstable();
+
+    let mut changes = Vec::new();
+    for id in all_ids {
+        let cur = cur_map.get(&id).copied();
+        let bkp = bkp_map.get(&id).copied();
+        let name = lookup_drs_setting_name(id)
+            .map(String::from)
+            .or_else(|| bkp.map(|s| s.setting_name_info.clone()))
+            .or_else(|| cur.map(|s| s.setting_name_info.clone()))
+            .unwrap_or_else(|| format!("DRS Setting (0x{id:08X})"));
+
+        match (cur, bkp) {
+            (Some(c), Some(b)) => {
+                let c_label = format_drs_value_label(id, &c.setting_value);
+                let b_label = format_drs_value_label(id, &b.setting_value);
+                let change_kind = if c.setting_value == b.setting_value {
+                    "unchanged"
+                } else {
+                    "restore"
+                };
+                changes.push(BackupRestoreDiffItem {
+                    setting_id: format!("0x{id:08X}"),
+                    setting_name: name,
+                    current_value: Some(c_label),
+                    backup_value: Some(b_label),
+                    change_kind: change_kind.to_string(),
+                });
+            }
+            (None, Some(b)) => {
+                changes.push(BackupRestoreDiffItem {
+                    setting_id: format!("0x{id:08X}"),
+                    setting_name: name,
+                    current_value: None,
+                    backup_value: Some(format_drs_value_label(id, &b.setting_value)),
+                    change_kind: "restore".to_string(),
+                });
+            }
+            (Some(c), None) => {
+                changes.push(BackupRestoreDiffItem {
+                    setting_id: format!("0x{id:08X}"),
+                    setting_name: name,
+                    current_value: Some(format_drs_value_label(id, &c.setting_value)),
+                    backup_value: None,
+                    change_kind: "remove".to_string(),
+                });
+            }
+            (None, None) => {}
+        }
+    }
+
+    Ok(BackupRestoreDiff {
+        backup_path: backup_path.to_string(),
+        profile_name: backup_prof.profile_name.clone(),
+        total_backup_settings: backup_prof.settings.len(),
+        total_current_settings: current_prof.settings.len(),
+        changes,
+    })
+}
+
+/// Deletes a single backup `.nip` strictly confined inside `backups/profiles/`.
+pub fn delete_profile_backup(paths: &AppPaths, backup_path: &str) -> Result<(), String> {
+    let target = confine_backup_path(paths, backup_path)?;
+    fs::remove_file(&target).map_err(|e| format!("Failed deleting backup file: {e}"))
+}
+
 /// Confines `backup_path` strictly inside `backups/profiles/`, verifies it parses cleanly,
-/// and applies it back via the existing UAC elevation path.
+/// and applies it back via NVAPI DRS (deleting unlisted post-backup settings) or UAC elevation.
 pub fn restore_profile_backup(paths: &AppPaths, backup_path: &str) -> Result<(), String> {
     let (profile_title, xml) = validate_and_read_backup(paths, backup_path)?;
-    let _ = apply_nip_profile_to_driver(paths, &profile_title, &xml)?;
+    let res = apply_nip_profile_to_driver_with_mode(paths, &profile_title, &xml, true)?;
+    if !res.applied_to_driver {
+        return Err(res.message);
+    }
     Ok(())
 }
 
@@ -946,6 +1267,13 @@ fn unix_timestamp_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn unix_timestamp_secs_and_millis() -> (u64, u32) {
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    (dur.as_secs(), dur.subsec_millis())
 }
 
 /// Converts Unix epoch seconds into (year, month, day, hour, minute, second) in UTC without external crates.
@@ -996,6 +1324,8 @@ mod tests {
             deps_cache_dir: root.join("cache").join("deps"),
             profiles_dir: root.join("profiles"),
             backups_dir: root.join("backups"),
+            dlss_swap_backups_dir: root.join("backups").join("dlss_dll_swaps"),
+            artwork_dir: root.join("artwork"),
             tools_dir: root.join("tools"),
             state_file: root.join("ngx_state.json"),
         };
@@ -1006,7 +1336,7 @@ mod tests {
 
     #[test]
     fn parses_standard_nip_xml_and_computes_added_modified_unchanged_diff() {
-        let current_xml = r#"<?xml version="1.0" encoding="utf-16"?>
+        let current_xml = r#"<?xml version="1.0" encoding="utf-8"?>
 <ArrayOfProfile>
   <Profile>
     <ProfileName>Cyberpunk 2077</ProfileName>
@@ -1030,12 +1360,13 @@ mod tests {
   </Profile>
 </ArrayOfProfile>"#;
 
-        let incoming_xml = r#"<?xml version="1.0" encoding="utf-16"?>
+        let incoming_xml = r#"<?xml version="1.0" encoding="utf-8"?>
 <ArrayOfProfile>
   <Profile>
     <ProfileName>Cyberpunk 2077 — Low Latency</ProfileName>
     <Executeables>
       <string>cyberpunk2077.exe</string>
+      <string>redprelauncher.exe</string>
     </Executeables>
     <Settings>
       <ProfileSetting>
@@ -1079,14 +1410,15 @@ mod tests {
     }
 
     #[test]
-    fn selective_merge_creates_rollback_backup_and_blocks_path_traversal_on_restore() {
+    fn selective_merge_creates_rollback_backup_preserves_multi_exes_and_blocks_traversal() {
         let paths = test_paths("backup_flow");
-        let incoming_xml = r#"<?xml version="1.0" encoding="utf-16"?>
+        let incoming_xml = r#"<?xml version="1.0" encoding="utf-8"?>
 <ArrayOfProfile>
   <Profile>
     <ProfileName>Cyberpunk 2077</ProfileName>
     <Executeables>
       <string>cyberpunk2077.exe</string>
+      <string>bin\x64\cyberpunk2077.exe</string>
     </Executeables>
     <Settings>
       <ProfileSetting>
@@ -1113,24 +1445,61 @@ mod tests {
         )
         .unwrap();
         assert!(backup_name.ends_with(".nip"));
+        assert!(merged_xml.contains("encoding=\"utf-8\""));
         assert_eq!(applied_count, 1);
 
         let merged_profiles = parse_nip_xml(&merged_xml).unwrap();
         assert_eq!(merged_profiles[0].settings.len(), 1);
         assert_eq!(merged_profiles[0].settings[0].setting_id, 0x0005_F543);
+        assert_eq!(merged_profiles[0].executables.len(), 2);
 
         let backups = list_profile_backups(&paths).unwrap();
         assert_eq!(backups.len(), 1);
 
-        // Path traversal outside backups/profiles/ must be strictly rejected
         let escape_file = paths.data_dir.join("outside.nip");
         fs::write(&escape_file, incoming_xml).unwrap();
         let err = validate_and_read_backup(&paths, &escape_file.to_string_lossy());
         assert!(err.is_err());
 
-        // Valid backup inside backups/profiles/ validates cleanly
         let (_title, restored_xml) = validate_and_read_backup(&paths, &backups[0].backup_path).unwrap();
         assert!(restored_xml.contains("<ArrayOfProfile>"));
+
+        let restore_diff = preview_backup_restore_diff(&paths, &backups[0].backup_path).unwrap();
+        assert_eq!(restore_diff.total_backup_settings, 0);
+
+        delete_profile_backup(&paths, &backups[0].backup_path).unwrap();
+        assert_eq!(list_profile_backups(&paths).unwrap().len(), 0);
+
         let _ = fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn parse_nip_handles_empty_tags_and_preserves_string_values() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<ArrayOfProfile>
+  <Profile>
+    <ProfileName>Test &amp; Custom</ProfileName>
+    <Executeables />
+    <Settings>
+      <ProfileSetting>
+        <SettingNameInfo>Custom Tag</SettingNameInfo>
+        <SettingID>0x12345678</SettingID>
+        <SettingValue>007</SettingValue>
+        <ValueType>String</ValueType>
+      </ProfileSetting>
+      <ProfileSetting>
+        <SettingNameInfo>rBAR Feature</SettingNameInfo>
+        <SettingID>0x000F00BA</SettingID>
+        <SettingValue>1</SettingValue>
+        <ValueType>Bitmask</ValueType>
+      </ProfileSetting>
+    </Settings>
+  </Profile>
+</ArrayOfProfile>"#;
+
+        let parsed = parse_nip_xml(xml).unwrap();
+        assert_eq!(parsed[0].profile_name, "Test & Custom");
+        assert_eq!(parsed[0].settings[0].setting_value, "007");
+        assert_eq!(parsed[0].settings[1].value_type, "Dword");
     }
 }

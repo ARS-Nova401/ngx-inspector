@@ -67,6 +67,25 @@ pub struct GameDlss5Payload {
     pub neural_verified_detail: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedDlssVersions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sr_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fg_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rr_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sr_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fg_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rr_path: Option<String>,
+    #[serde(default)]
+    pub has_swapped_backup: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScannedGameProfile {
@@ -91,6 +110,8 @@ pub struct ScannedGameProfile {
     pub last_modified: String,
     pub driver_overrides: HashMap<String, String>,
     pub dlss5: GameDlss5Payload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_dlss_versions: Option<DetectedDlssVersions>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,20 +124,44 @@ pub struct ScanGamesResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GpuAdapterSummary {
+    pub index: u32,
+    pub name: String,
+    pub series_id: String,
+    pub driver_version: String,
+    pub vram_total_gb: f64,
+    pub backend: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LiveGpuTelemetry {
     pub available: bool,
+    #[serde(default)]
+    pub gpu_index: u32,
+    #[serde(default)]
+    pub gpu_count: u32,
     pub gpu_name: String,
     pub series_id: String,
     pub driver_version: String,
     pub core_clock_mhz: f64,
     pub memory_clock_mhz: f64,
     pub temp_c: f64,
-    pub hotspot_temp_c: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotspot_temp_c: Option<f64>,
     pub vram_used_gb: f64,
     pub vram_total_gb: f64,
     pub gpu_util_pct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_util_pct: Option<f64>,
     pub power_w: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_limit_w: Option<f64>,
     pub fan_pct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pstate: Option<String>,
+    #[serde(default)]
+    pub telemetry_backend: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +195,8 @@ pub struct ApplyNipResult {
     pub nip_path: String,
     pub applied_to_driver: bool,
     pub used_inspector_tool: bool,
+    #[serde(default)]
+    pub backend_used: String,
     pub message: String,
 }
 
@@ -190,6 +237,8 @@ pub struct Dlss5DiskInspection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neural_verified_detail: Option<String>,
     pub summary: String,
+    #[serde(default)]
+    pub detected_dlss_versions: DetectedDlssVersions,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,6 +289,8 @@ pub struct Dlss5OperationResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchGameRequest {
+    #[serde(default)]
+    pub game_id: Option<String>,
     pub title: String,
     pub install_path: String,
     pub executable: String,
@@ -279,6 +330,8 @@ pub struct DisplayMetrics {
     pub scale_factor: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_rate_hz: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -318,4 +371,61 @@ pub struct AppUpdateActionResult {
     pub launched_installer: bool,
     pub message: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DlssSwapResult {
+    pub success: bool,
+    pub swapped_files: Vec<String>,
+    pub message: String,
+    pub versions: DetectedDlssVersions,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NgxIndicatorStatus {
+    pub enabled: bool,
+    pub raw_value: u32,
+    pub registry_path: String,
+    pub requires_admin: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRestoreDiffItem {
+    pub setting_id: String,
+    pub setting_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_value: Option<String>,
+    pub change_kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRestoreDiff {
+    pub backup_path: String,
+    pub profile_name: String,
+    pub total_backup_settings: usize,
+    pub total_current_settings: usize,
+    pub changes: Vec<BackupRestoreDiffItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSessionEndedEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_id: Option<String>,
+    pub install_path: String,
+    pub executable: String,
+    pub mod_loaded_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_loaded_detail: Option<String>,
+    pub neural_verified_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neural_verified_detail: Option<String>,
+}
+
 

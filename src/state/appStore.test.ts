@@ -35,6 +35,7 @@ import {
 import {
   DEFAULT_STARTER_REGISTRY,
   buildCuratedDrsPresets,
+  buildShareableRegistryEntry,
   collectMatchingExecutables,
   computeClientNipDiff,
   computeReflexFpsCap,
@@ -133,7 +134,10 @@ test('DLSS 5 API guidance & required dependencies cover ReShade, RenoDX, DLSS5-F
     'umar-afzaal/LumeniteFX',
   ]);
 
-  const syncedState = appReducer(state, {
+  const cleanCatalogState = createInitialAppState({ includeDemoCatalog: false });
+  assert.ok(cleanCatalogState.dependencies.every((d) => !d.installed));
+
+  const metadataSyncedState = appReducer(cleanCatalogState, {
     type: 'SYNC_UPSTREAM_DEPENDENCIES',
     resolvedTagsByRepo: {
       'NVIDIA/DLSS': 'v310.9.16',
@@ -141,18 +145,40 @@ test('DLSS 5 API guidance & required dependencies cover ReShade, RenoDX, DLSS5-F
     },
     timestamp: '2026-12-01 05:20',
   });
-  assert.ok(syncedState.dependencies.every((d) => d.installed));
+  assert.ok(metadataSyncedState.dependencies.every((d) => !d.installed));
   assert.equal(
-    syncedState.dependencies.find((d) => d.id === 'nvidia_dlss_sdk')?.version,
+    metadataSyncedState.dependencies.find((d) => d.id === 'nvidia_dlss_sdk')?.version,
     'v310.9.16',
   );
   assert.equal(
-    syncedState.dependencies.find((d) => d.id === 'optiscaler')?.version,
+    metadataSyncedState.dependencies.find((d) => d.id === 'optiscaler')?.version,
     'v0.7.8',
   );
   assert.equal(
-    syncedState.dependencies.find((d) => d.id === 'optiscaler')?.fetchedFromUpstreamAt,
+    metadataSyncedState.dependencies.find((d) => d.id === 'optiscaler')?.fetchedFromUpstreamAt,
     '2026-12-01 05:20',
+  );
+
+  const installedSyncedState = appReducer(cleanCatalogState, {
+    type: 'SYNC_UPSTREAM_DEPENDENCIES',
+    resolvedTagsByRepo: {
+      'NVIDIA/DLSS': 'v310.9.16',
+      'optiscaler/OptiScaler': '0.7.8',
+    },
+    timestamp: '2026-12-01 05:20',
+    markMatchedInstalled: true,
+  });
+  assert.equal(
+    installedSyncedState.dependencies.find((d) => d.id === 'nvidia_dlss_sdk')?.installed,
+    true,
+  );
+  assert.equal(
+    installedSyncedState.dependencies.find((d) => d.id === 'optiscaler')?.installed,
+    true,
+  );
+  assert.equal(
+    installedSyncedState.dependencies.find((d) => d.id === 'renodx')?.installed,
+    false,
   );
 });
 
@@ -160,7 +186,7 @@ test('NVIDIA Smooth Motion and expanded NVIDIA Profile Inspector settings serial
   assert.ok(INSPECTOR_PARAMETERS.length >= 34);
   const smoothMotion = INSPECTOR_PARAMETERS.find((p) => p.id === 'nvidia_smooth_motion');
   assert.ok(smoothMotion);
-  assert.equal(smoothMotion.hexSettingId, '0x10E41F82');
+  assert.equal(smoothMotion.hexSettingId, '0xB0D384C0');
   assert.equal(smoothMotion.visibility, 'both');
 
   const ngxPreset = INSPECTOR_PARAMETERS.find((p) => p.id === 'ngx_dlss_sr_preset');
@@ -187,7 +213,7 @@ test('NVIDIA Smooth Motion and expanded NVIDIA Profile Inspector settings serial
 
   const cp = state.games.find((g) => g.id === 'cyberpunk_2077')!;
   const xml = exportGameToNipXml(cp, INSPECTOR_PARAMETERS);
-  assert.ok(xml.includes(String(parseInt('0x10E41F82', 16))));
+  assert.ok(xml.includes(String(parseInt('0xB0D384C0', 16))));
   assert.ok(xml.includes('NVIDIA Smooth Motion'));
   const reimported = importNipXmlOverrides(xml, INSPECTOR_PARAMETERS);
   assert.equal(reimported.matchedOverrides.nvidia_smooth_motion, 'on');
@@ -386,7 +412,7 @@ test('Windows .exe deliverables, PE manifest Common-Controls v6, npm peer compat
     fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'),
   );
   assert.equal(
-    pkgJson.devDependencies.esbuild.startsWith('^0.25'),
+    Boolean(pkgJson.devDependencies?.esbuild?.startsWith('^0.25')),
     false,
     'esbuild must not be pinned to ^0.25.x which conflicts with vite@8 peerOptional esbuild@^0.27.0 || ^0.28.0',
   );
@@ -859,11 +885,14 @@ test('v0.8.0 Curated DRS presets calculate (Hz - 3) cap, enforce per-game Power 
     String(0xfffffffc),
   );
   assert.equal(clarity.settings.find((s) => s.settingId === 0x0019bb68)?.settingValue, '0');
+  assert.equal(clarity.settings.find((s) => s.settingId === 0x10d2bb16)?.settingValue, '1');
   assert.equal(clarity.settings.find((s) => s.settingId === 0x101e61a9)?.settingValue, '16');
   assert.equal(clarity.settings.find((s) => s.settingId === 0x000f00ba)?.settingValue, '1');
   assert.equal(clarity.settings.find((s) => s.settingId === 0x000f00bb)?.settingValue, '1');
 
-  const stutterPerGame = perGamePresets.find((p) => p.id === 'stutter_shader_opt')!;
+  const stutterPerGame = buildCuratedDrsPresets(144, false).find(
+    (p) => p.id === 'stutter_shader_opt',
+  )!;
   assert.equal(
     stutterPerGame.settings.find((s) => s.settingId === 0x00ac8497)?.settingValue,
     '10240',
@@ -887,7 +916,7 @@ test('v0.8.0 Curated DRS presets calculate (Hz - 3) cap, enforce per-game Power 
   const cp = state.games.find((g) => g.id === 'cyberpunk_2077')!;
   const xml = generatePresetsNipXml([clarity], cp.executable, cp.title);
   const diff = computeClientNipDiff(cp.executable, xml, cp);
-  assert.equal(diff.items.length, 5);
+  assert.equal(diff.items.length, 6);
   assert.equal(
     diff.items.find((i) => i.settingId === 0x101e61a9)?.status,
     'Unchanged',
@@ -1164,6 +1193,207 @@ test('Opening and closing game detail modal preserves library search, filters, s
   assert.equal(state.librarySort, 'title_desc');
   assert.equal(state.darkVariant, 'acrylic_dark');
 });
+
+test('Clean desktop initial state, family-prefixed disk cache isolation, and non-destructive APPLY_GPU_OPTIMAL_DLSS5 tuning work accurately', () => {
+  const cleanDesktopState = createInitialAppState({ includeDemoCatalog: false });
+  assert.equal(cleanDesktopState.games.length, 0);
+  assert.equal(
+    cleanDesktopState.dlssCatalog.every((v) => !v.cachedLocally),
+    true,
+    'Desktop initial state must start with zero synthetic cached DLSS binaries',
+  );
+  assert.equal(
+    cleanDesktopState.dependencies.every((d) => !d.installed),
+    true,
+    'Desktop initial state must start with zero synthetic installed dependencies',
+  );
+
+  // Matching only dlss_sr_310_9_1_0 must NOT mark 310.9.1.0 FG/RR entries cached;
+  // matching dlss_fg_0_110_222 must only mark DLSS FG 0.110.222 cached
+  const isolatedCacheState = appReducer(cleanDesktopState, {
+    type: 'APPLY_DISK_CACHE_INVENTORY',
+    cachedDlssVersions: ['dlss_sr_310_9_1_0', 'dlss_fg_0_110_222'],
+    cachedDependencyIds: ['nvidia_dlss_sdk'],
+  });
+  assert.equal(
+    isolatedCacheState.dlssCatalog.find((v) => v.id === 'dlss_sr_310_9_1')?.cachedLocally,
+    true,
+  );
+  assert.equal(
+    isolatedCacheState.dlssCatalog.find((v) => v.id === 'dlss_fg_310_9_1')?.cachedLocally,
+    false,
+  );
+  assert.equal(
+    isolatedCacheState.dlssCatalog.find((v) => v.id === 'dlss_rr_310_9_1')?.cachedLocally,
+    false,
+  );
+  assert.equal(
+    isolatedCacheState.dlssCatalog.find((v) => v.id === 'dlss_fg_nexus222')?.cachedLocally,
+    true,
+  );
+  assert.equal(
+    isolatedCacheState.dependencies.find((d) => d.id === 'nvidia_dlss_sdk')?.installed,
+    true,
+  );
+  assert.equal(
+    isolatedCacheState.dependencies.find((d) => d.id === 'reshade_addon')?.installed,
+    false,
+  );
+
+  // APPLY_GPU_OPTIMAL_DLSS5 on uninstalled DX11 game must tune safely without marking installed
+  let demoState = createInitialAppState({ includeDemoGames: true });
+  const dx11Game = demoState.games.find((g) => g.api === 'DX11' && !g.dlss5.installed)!;
+  demoState = appReducer(demoState, {
+    type: 'SET_SELECTED_GPU',
+    gpuId: 'rtx_50_series',
+  });
+  demoState = appReducer(demoState, {
+    type: 'APPLY_GPU_OPTIMAL_DLSS5',
+    gameId: dx11Game.id,
+    timestamp: '2026-12-06 10:00',
+  });
+  const tuned = demoState.games.find((g) => g.id === dx11Game.id)!;
+  assert.equal(tuned.dlss5.installed, false);
+  assert.equal(tuned.dlss5.enabled, false);
+  assert.equal(tuned.dlss5.installedFiles.length, 0);
+  assert.equal(tuned.dlss5.disableInGameMsaaConfirmed, true);
+  assert.equal(tuned.driverOverrides.aa_mode_selector, 'override');
+  assert.equal(tuned.driverOverrides.aa_setting_samples, 'none');
+});
+
+test('APPEND_STREAMED_SCAN_GAMES_BATCH deduplicates, disambiguates cross-drive collisions, preserves detectedDlssVersions, and supports undoable game removal', () => {
+  let state = createInitialAppState({ includeDemoCatalog: false });
+  const baseGame = (id: string, installPath: string) => ({
+    id,
+    title: 'Control Ultimate',
+    executable: 'Control_DX12.exe',
+    installPath,
+    launcher: 'Steam' as const,
+    artworkPalette: ['#0f172a', '#1e293b', '#65a30d'] as [string, string, string],
+    titleAccent: 'default' as const,
+    api: 'DX12' as const,
+    exeArchitecture: 'x64' as const,
+    hasNativeDlss: true,
+    isMultiplayer: false,
+    genre: 'Steam Title',
+    detectedDlssVersions: {
+      srVersion: '310.9.1.0',
+      fgVersion: '310.9.1.0',
+      rrVersion: '310.9.1.0',
+      hasSwappedBackup: false,
+    },
+    driverOverrides: {},
+    dlss5: {
+      enabled: false,
+      installed: false,
+      selectedDlssSrVersion: '310.9.1.0',
+      selectedDlssFgVersion: '0.110.222',
+      selectedDlssNeuralVersion: '5.1.0.2',
+      overrideStack: 'renodx' as const,
+      upscalerMode: 'DLSS Quality' as const,
+      neuralModelScale: 85 as const,
+      nexus222FgMode: 'off' as const,
+      nexus222PerfProfile: 'Balanced Pacing' as const,
+      disableInGameMsaaConfirmed: false,
+      multiplayerOverrideUnlocked: false,
+      installedFiles: [],
+      originalStateBackedUp: false,
+    },
+    lastModified: '2026-12-06 11:00',
+  });
+
+  state = appReducer(state, {
+    type: 'APPEND_STREAMED_SCAN_GAMES_BATCH',
+    games: [
+      baseGame('game_control', 'C:\\Games\\Control'),
+      baseGame('game_control', 'c:/games/control/'),
+      baseGame('game_control', 'D:\\Games\\Control'),
+    ],
+    timestamp: '2026-12-06 11:01',
+  });
+
+  assert.equal(state.games.length, 2);
+  assert.equal(state.lastScanAddedCount, 2);
+  assert.notEqual(state.games[0].id, state.games[1].id);
+  assert.equal(state.games[0].detectedDlssVersions?.srVersion, '310.9.1.0');
+  assert.equal(state.games[1].detectedDlssVersions?.rrVersion, '310.9.1.0');
+
+  const removedId = state.games[0].id;
+  state = appReducer(state, { type: 'REMOVE_GAME', gameId: removedId });
+  assert.equal(state.games.length, 1);
+  assert.equal(state.lastRemovedGame?.id, removedId);
+
+  state = appReducer(state, { type: 'RESTORE_REMOVED_GAME' });
+  assert.equal(state.games.length, 2);
+  assert.equal(state.lastRemovedGame, null);
+
+  const secondId = state.games[1].id;
+  state = appReducer(state, { type: 'REMOVE_GAME', gameId: secondId });
+  assert.equal(state.lastRemovedGame?.id, secondId);
+  state = appReducer(state, { type: 'DISMISS_REMOVED_GAME' });
+  assert.equal(state.lastRemovedGame, null);
+  assert.equal(state.games.length, 1);
+});
+
+test('Shareable registry export, SemVer prerelease sorting, .nip UTF-8/decimal hygiene, and legacy/non-NVIDIA GPU detection behave correctly', () => {
+  const state = createInitialAppState({ includeDemoGames: true });
+  const cp = state.games.find((g) => g.id === 'cyberpunk_2077')!;
+  const xml = exportGameToNipXml(cp, INSPECTOR_PARAMETERS);
+
+  assert.ok(xml.includes('encoding="utf-8"'));
+  assert.equal(xml.includes('<ValueType>Bitmask</ValueType>'), false);
+
+  // Import negative signed 32-bit decimal (-4 == 0xFFFFFFFC == neg_0_500 for 0x00738E8F)
+  const negativeDecimalNip = `<?xml version="1.0" encoding="utf-8"?>
+<ArrayOfProfile>
+  <Profile>
+    <ProfileName>Test Profile</ProfileName>
+    <Executeables>
+      <string>Cyberpunk2077.exe</string>
+    </Executeables>
+    <Settings>
+      <ProfileSetting>
+        <SettingID>${0x00738e8f}</SettingID>
+        <SettingValue>-4</SettingValue>
+        <ValueType>Dword</ValueType>
+      </ProfileSetting>
+    </Settings>
+  </Profile>
+</ArrayOfProfile>`;
+  const parsedNeg = importNipXmlOverrides(negativeDecimalNip, INSPECTOR_PARAMETERS);
+  assert.equal(parsedNeg.matchedOverrides.lod_bias_dx, 'neg_0_500');
+
+  const shared = buildShareableRegistryEntry(cp, xml, 'Test Author');
+  assert.equal(shared.sha256, computeSha256HexSync(xml));
+  assert.equal(shared.entry.sha256, shared.sha256);
+  assert.deepEqual(shared.entry.executables, [cp.executable]);
+  assert.equal(
+    isValidRegistryManifest({
+      registry_name: 'Community Test Registry',
+      updated_at: '2026-12-06',
+      profiles: [shared.entry],
+    }),
+    true,
+  );
+
+  // SemVer 2.0.0 prerelease ordering
+  assert.equal(compareSemverVersions('0.8.0', '0.8.0-beta.1'), 1);
+  assert.equal(compareSemverVersions('0.8.0-beta.1', '0.8.0-alpha.2'), 1);
+  assert.equal(compareSemverVersions('0.8.0-rc.10', '0.8.0-rc.2'), 1);
+  assert.equal(compareSemverVersions('0.8.0-alpha.1', '0.8.0'), -1);
+
+  // Legacy Turing/Pascal & non-NVIDIA GPU detection
+  const rtx20 = detectInstalledRtxSeries('NVIDIA GeForce RTX 2080 Ti');
+  assert.equal(rtx20.gpuId, 'rtx_30_series');
+  assert.equal(rtx20.isLegacyRtx, true);
+  assert.equal(rtx20.isNonNvidia, undefined);
+
+  const radeon = detectInstalledRtxSeries('AMD Radeon RX 7900 XTX');
+  assert.equal(radeon.isNonNvidia, true);
+  const intelArc = detectInstalledRtxSeries('Intel(R) Arc(TM) A770 Graphics');
+  assert.equal(intelArc.isNonNvidia, true);
+});
+
 
 
 

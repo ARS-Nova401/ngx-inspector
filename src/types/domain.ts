@@ -6,6 +6,9 @@ export type LauncherName =
   | 'Xbox'
   | 'Battle.net'
   | 'GOG'
+  | 'EA App'
+  | 'Ubisoft Connect'
+  | 'Rockstar Games'
   | 'Custom';
 
 export type LibraryLayoutMode = 'grid' | 'list' | 'detailed';
@@ -180,8 +183,18 @@ export interface InspectorParameter {
   advancedNote: string;
   visibility: 'both' | 'advanced';
   defaultValue: string;
-  valueType: 'Dword' | 'Bitmask';
+  valueType: 'Dword' | 'Qword' | 'String' | 'AnsiString' | 'Binary';
   options: ParameterOption[];
+}
+
+export interface DetectedDlssVersions {
+  srVersion?: string;
+  fgVersion?: string;
+  rrVersion?: string;
+  srPath?: string;
+  fgPath?: string;
+  rrPath?: string;
+  hasSwappedBackup: boolean;
 }
 
 export type TitleThemeAccent = 'default' | 'emerald' | 'sky' | 'amber' | 'rose' | 'violet';
@@ -204,6 +217,7 @@ export interface GameProfile {
   genre: string;
   driverOverrides: Record<string, string>;
   dlss5: GameDlss5Settings;
+  detectedDlssVersions?: DetectedDlssVersions;
   lastModified: string;
 }
 
@@ -237,9 +251,12 @@ export interface GpuTelemetrySample {
   coreClockMhz: number;
   memoryClockMhz: number;
   tempC: number;
-  hotspotTempC: number;
+  hotspotTempC?: number | null;
   vramUsedGb: number;
   gpuUtilPct: number;
+  memUtilPct?: number | null;
   powerW: number;
-  frameTimeMs: number;
+  powerLimitW?: number | null;
+  pstate?: string | null;
+  frameTimeMs?: number | null;
 }
