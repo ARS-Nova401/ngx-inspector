@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Layers, Pause, Play, Settings2 } from 'lucide-react';
+import { Download, Layers, Monitor, Pause, Play, Settings2 } from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -18,7 +18,13 @@ import type {
   RtxGpuSpec,
   WorkspaceWidth,
 } from '../types/domain';
+import {
+  type GpuAdapterSummary,
+  type LiveGpuTelemetry,
+  isDesktopRuntime,
+} from '../utils/desktopBridge';
 import { type ComputedDpiLayout, getWorkspaceWidthClass } from '../utils/dpiAndNip';
+import { useGpuTelemetry } from '../utils/useGpuTelemetry';
 
 interface GpuMonitorViewProps {
   activeGpu: RtxGpuSpec;
@@ -26,19 +32,95 @@ interface GpuMonitorViewProps {
   detectedAdapterName?: string;
   gpuPresetOptionalEnabled: boolean;
   games: GameProfile[];
-  samples: GpuTelemetrySample[];
+  selectedGpuIndex: number;
+  gpuAdapters: GpuAdapterSummary[];
   polling: boolean;
   showDlssOverlay: boolean;
   showPerfOverlay: boolean;
+  detachedHudOpen?: boolean;
   dpi: ComputedDpiLayout;
   workspaceWidth: WorkspaceWidth;
+  onSelectGpuIndex: (gpuIndex: number) => void;
+  onHardwareDetected?: (hw: LiveGpuTelemetry) => void;
   onTogglePolling: () => void;
   onToggleDlssOverlay: (visible: boolean) => void;
   onTogglePerfOverlay: (visible: boolean) => void;
+  onToggleDetachedHud?: () => void;
   onOpenOverlaySettings: () => void;
 }
 
 type OverlayFocusMetric = 'combined' | 'clocks' | 'temps' | 'vram';
+
+function triggerDownload(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportSamplesCsv(samples: GpuTelemetrySample[]): void {
+  const headers = [
+    'timestampLabel',
+    'elapsedSec',
+    'coreClockMhz',
+    'memoryClockMhz',
+    'tempC',
+    'hotspotTempC',
+    'vramUsedGb',
+    'gpuUtilPct',
+    'memUtilPct',
+    'powerW',
+    'powerLimitW',
+    'pstate',
+    'frameTimeMs',
+  ];
+  const rows = samples.map((s) =>
+    [
+      s.timestampLabel,
+      s.elapsedSec,
+      s.coreClockMhz,
+      s.memoryClockMhz,
+      s.tempC,
+      s.hotspotTempC ?? '',
+      s.vramUsedGb,
+      s.gpuUtilPct,
+      s.memUtilPct ?? '',
+      s.powerW,
+      s.powerLimitW ?? '',
+      s.pstate ?? '',
+      s.frameTimeMs ?? '',
+    ].join(','),
+  );
+  triggerDownload(
+    `ngx-telemetry-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`,
+    [headers.join(','), ...rows].join('\n'),
+    'text/csv;charset=utf-8',
+  );
+}
+
+function exportSamplesJson(
+  samples: GpuTelemetrySample[],
+  adapterName: string,
+  backend: string,
+): void {
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    adapterName,
+    telemetryBackend: backend,
+    sampleCount: samples.length,
+    samples,
+  };
+  triggerDownload(
+    `ngx-telemetry-${new Date().toISOString().replace(/[:.]/g, '-')}.json`,
+    JSON.stringify(payload, null, 2),
+    'application/json;charset=utf-8',
+  );
+}
 
 export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
   activeGpu,
@@ -46,48 +128,73 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
   detectedAdapterName,
   gpuPresetOptionalEnabled,
   games,
-  samples,
+  selectedGpuIndex,
+  gpuAdapters,
   polling,
   showDlssOverlay,
   showPerfOverlay,
+  detachedHudOpen = false,
   dpi,
   workspaceWidth,
+  onSelectGpuIndex,
+  onHardwareDetected,
   onTogglePolling,
   onToggleDlssOverlay,
   onTogglePerfOverlay,
+  onToggleDetachedHud,
   onOpenOverlaySettings,
 }) => {
   const [focusMetric, setFocusMetric] = useState<OverlayFocusMetric>('combined');
-  const totalVramGb = effectiveVramGb > 0 ? effectiveVramGb : activeGpu.vramGb;
-  const vramAxisMax = Math.max(totalVramGb, Math.ceil((samples[samples.length - 1]?.vramUsedGb ?? 0) + 1));
+  const desktop = isDesktopRuntime();
+  const dlss5ActiveGames = games.filter((g) => g.dlss5.enabled && g.dlss5.installed);
+  const { samples, liveHardware } = useGpuTelemetry(
+    activeGpu,
+    dlss5ActiveGames.length,
+    polling,
+    effectiveVramGb,
+    onHardwareDetected,
+    {
+      gpuIndex: selectedGpuIndex,
+      enabled: true,
+    },
+  );
 
-  const latest = samples[samples.length - 1] ?? {
-    timestampLabel: 'Now',
-    elapsedSec: 0,
-    coreClockMhz: activeGpu.boostClockMhz,
-    memoryClockMhz: activeGpu.memoryClockMhz,
-    tempC: 54,
-    hotspotTempC: 63,
-    vramUsedGb: Number((totalVramGb * 0.28).toFixed(1)),
-    gpuUtilPct: 18,
-    powerW: Math.round(activeGpu.tdpWatts * 0.25),
-    frameTimeMs: 0,
-  };
+  const selectedAdapter = gpuAdapters.find((a) => a.index === selectedGpuIndex);
+  const totalVramGb =
+    liveHardware?.available && liveHardware.vramTotalGb > 0
+      ? liveHardware.vramTotalGb
+      : selectedAdapter && selectedAdapter.vramTotalGb > 0
+        ? selectedAdapter.vramTotalGb
+        : effectiveVramGb > 0
+          ? effectiveVramGb
+          : activeGpu.vramGb;
+  const vramAxisMax = Math.max(
+    totalVramGb,
+    Math.ceil((samples[samples.length - 1]?.vramUsedGb ?? 0) + 1),
+  );
+
+  const latest = samples[samples.length - 1] ?? null;
 
   const peakClockMhz =
     samples.length > 0
       ? Math.max(...samples.map((s) => s.coreClockMhz))
-      : latest.coreClockMhz;
+      : null;
 
-  const dlss5ActiveGames = games.filter((g) => g.dlss5.enabled && g.dlss5.installed);
   const totalDrsOverrides = games.reduce(
     (sum, g) => sum + Object.keys(g.driverOverrides).length,
     0,
   );
   const displayAdapterLabel =
-    detectedAdapterName && !detectedAdapterName.startsWith('Auto-Matched')
+    liveHardware?.gpuName?.trim() ||
+    selectedAdapter?.name ||
+    (detectedAdapterName && !detectedAdapterName.startsWith('Auto-Matched')
       ? detectedAdapterName
-      : activeGpu.name;
+      : activeGpu.name);
+  const backendLabel =
+    liveHardware?.telemetryBackend ||
+    selectedAdapter?.backend ||
+    (desktop ? 'Polling' : 'Web Preview');
+  const desktopUnavailable = desktop && liveHardware !== null && !liveHardware.available;
 
   return (
     <div
@@ -95,7 +202,7 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
       style={{ padding: `${dpi.containerPaddingPx}px` }}
     >
       {/* Header & Telemetry Controls */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100">
             Real-Time GPU Hardware Performance Overlay
@@ -104,10 +211,18 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
             <span>{displayAdapterLabel}</span>
             <span aria-hidden="true">·</span>
             <span>{totalVramGb} GB VRAM</span>
+            {liveHardware?.driverVersion && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono">Driver {liveHardware.driverVersion}</span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>{activeGpu.architecture} Architecture</span>
             <span aria-hidden="true">·</span>
-            <span>{activeGpu.tensorCoresGen}</span>
+            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-200">
+              Backend: {backendLabel}
+            </span>
             <span aria-hidden="true">·</span>
             <span>
               {gpuPresetOptionalEnabled
@@ -118,6 +233,24 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {gpuAdapters.length > 0 && (
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+              <span className="sr-only">GPU Adapter</span>
+              <select
+                aria-label="Select GPU Adapter"
+                value={selectedGpuIndex}
+                onChange={(e) => onSelectGpuIndex(Number(e.target.value))}
+                className="px-2.5 py-2 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 max-w-[220px]"
+              >
+                {gpuAdapters.map((adapter) => (
+                  <option key={adapter.index} value={adapter.index}>
+                    GPU {adapter.index}: {adapter.name} ({adapter.vramTotalGb} GB)
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           <button
             type="button"
             aria-pressed={showDlssOverlay}
@@ -145,10 +278,26 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
             <span>Mini Perf HUD: {showPerfOverlay ? 'On' : 'Off'}</span>
           </button>
 
+          {onToggleDetachedHud && (
+            <button
+              type="button"
+              aria-pressed={detachedHudOpen}
+              onClick={onToggleDetachedHud}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap ${
+                detachedHudOpen
+                  ? 'border-lime-600/60 bg-lime-50 dark:bg-lime-950/35 text-lime-800 dark:text-lime-300'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{detachedHudOpen ? 'Close Pop-out HUD' : 'Pop-out Perf HUD'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onTogglePolling}
-            className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 cursor-pointer shrink-0 whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 cursor-pointer shrink-0 whitespace-nowrap"
           >
             {polling ? (
               <>
@@ -162,48 +311,93 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
               </>
             )}
           </button>
+
+          <button
+            type="button"
+            disabled={samples.length === 0}
+            onClick={() => exportSamplesCsv(samples)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>CSV</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={samples.length === 0}
+            onClick={() => exportSamplesJson(samples, displayAdapterLabel, backendLabel)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>JSON</span>
+          </button>
         </div>
       </div>
+
+      {desktopUnavailable && (
+        <div className="rounded-xl border border-amber-300/70 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          NVIDIA telemetry backend did not detect an active NVIDIA GPU sensor for adapter #{selectedGpuIndex} ({displayAdapterLabel}). Non-NVIDIA or driverless adapters do not expose NVML clocks or thermals, so ngx-inspector avoids fabricating placeholder telemetry.
+        </div>
+      )}
 
       {/* Hardware Readouts */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass">
           <div className="text-xs text-slate-500 dark:text-slate-400">Core &amp; Mem Clock</div>
           <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {latest.coreClockMhz} MHz
+            {latest ? `${latest.coreClockMhz} MHz` : '--'}
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
-            Mem {latest.memoryClockMhz} MHz
+            {latest ? `Mem ${latest.memoryClockMhz} MHz` : 'Waiting for sample'}
+            {latest?.pstate ? ` · ${latest.pstate}` : ''}
           </div>
         </div>
 
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass">
           <div className="text-xs text-slate-500 dark:text-slate-400">GPU Core &amp; Hotspot</div>
           <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {latest.tempC} °C
+            {latest ? `${latest.tempC} °C` : '--'}
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
-            Hotspot {latest.hotspotTempC} °C
+            {latest?.hotspotTempC != null
+              ? `Hotspot ${latest.hotspotTempC} °C`
+              : desktop
+                ? 'Hotspot: N/A via NVML'
+                : 'Hotspot --'}
           </div>
         </div>
 
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass">
           <div className="text-xs text-slate-500 dark:text-slate-400">VRAM Usage</div>
           <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {latest.vramUsedGb} / {totalVramGb} GB
+            {latest ? `${latest.vramUsedGb} / ${totalVramGb} GB` : `-- / ${totalVramGb} GB`}
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            {Math.min(100, Math.round((latest.vramUsedGb / totalVramGb) * 100))}% Allocated · Total {totalVramGb} GB
+            {latest
+              ? `${Math.min(100, Math.round((latest.vramUsedGb / Math.max(totalVramGb, 0.1)) * 100))}% Allocated${
+                  latest.memUtilPct != null ? ` · Mem Ctrl ${latest.memUtilPct}%` : ''
+                }`
+              : `Total ${totalVramGb} GB`}
           </div>
         </div>
 
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 aero-glass">
           <div className="text-xs text-slate-500 dark:text-slate-400">GPU Load &amp; Power</div>
           <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {latest.gpuUtilPct}% · {latest.powerW} W
+            {latest
+              ? `${latest.gpuUtilPct}% · ${latest.powerW}${
+                  latest.powerLimitW != null ? ` / ${latest.powerLimitW}` : ''
+                } W`
+              : '--'}
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
-            Frame Time {latest.frameTimeMs} ms
+            {latest?.frameTimeMs != null
+              ? `Frame Time ${latest.frameTimeMs} ms`
+              : latest?.pstate
+                ? `Perf State ${latest.pstate}`
+                : desktop
+                  ? 'Live NVML / nvidia-smi'
+                  : 'Frame Time --'}
           </div>
         </div>
 
@@ -438,14 +632,14 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
               Synchronized Subsystem Telemetry (VRAM &amp; Thermal Stability)
             </h2>
             <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              Peak {peakClockMhz} MHz
+              {peakClockMhz != null ? `Peak ${peakClockMhz} MHz` : 'Peak --'}
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums">
-                Temperature Trend ({latest.tempC} °C)
+                Temperature Trend ({latest ? `${latest.tempC} °C` : '--'})
               </div>
               <div className="h-36 w-full min-w-0 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2">
                 <ResponsiveContainer width="100%" height="100%" minWidth={0} debounce={100}>
@@ -467,7 +661,7 @@ export const GpuMonitorView: React.FC<GpuMonitorViewProps> = ({
 
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums">
-                VRAM Allocation Trend ({latest.vramUsedGb} / {totalVramGb} GB)
+                VRAM Allocation Trend ({latest ? latest.vramUsedGb : '--'} / {totalVramGb} GB)
               </div>
               <div className="h-36 w-full min-w-0 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2">
                 <ResponsiveContainer width="100%" height="100%" minWidth={0} debounce={100}>

@@ -11,6 +11,7 @@ import type {
   AeroEffectLevel,
   DarkThemeVariant,
   DependencyId,
+  DetectedDlssVersions,
   Dlss5InstallStatus,
   Dlss5StackId,
   DlssDllKind,
@@ -82,14 +83,16 @@ export interface AppState {
 
   // Broad RTX GPU Series (auto-detected) + Real Detected VRAM + Optional Preset Toggle
   selectedGpuId: RtxGpuSpec['id'];
+  selectedGpuIndex: number;
   detectedGpuAdapterName: string;
   detectedGpuVramGb: number | null;
   gpuPresetOptionalEnabled: boolean;
   distributionMode: DistributionMode;
 
-  // Toggleable HUD Overlays (Settings window)
+  // Toggleable HUD Overlays & Detached Always-on-Top Window
   showDlssOverlay: boolean;
   showPerfOverlay: boolean;
+  detachedHudOpen: boolean;
 
   // Weekly Official NVIDIA/DLSS GitHub Releases Auto-Check
   weeklyDlssAutoUpdate: boolean;
@@ -100,6 +103,7 @@ export interface AppState {
 
   // Collections
   games: GameProfile[];
+  lastRemovedGame: GameProfile | null;
   dlssCatalog: DlssVersionRecord[];
   dependencies: ModDependencyRecord[];
   scanFolders: ScanFolderEntry[];
@@ -138,10 +142,12 @@ export type AppAction =
       detectedAdapterName?: string;
       detectedVramGb?: number | null;
     }
+  | { type: 'SET_SELECTED_GPU_INDEX'; gpuIndex: number }
   | { type: 'SET_GPU_PRESET_OPTIONAL'; enabled: boolean }
   | { type: 'SET_DISTRIBUTION_MODE'; mode: DistributionMode }
   | { type: 'SET_SHOW_DLSS_OVERLAY'; visible: boolean }
   | { type: 'SET_SHOW_PERF_OVERLAY'; visible: boolean }
+  | { type: 'SET_DETACHED_HUD_OPEN'; open: boolean }
   | { type: 'SET_WEEKLY_DLSS_AUTO_UPDATE'; enabled: boolean }
   | {
       type: 'UPDATE_GAME_DRIVER_SETTING';
@@ -175,6 +181,12 @@ export type AppAction =
       titleAccent?: TitleThemeAccent;
       timestamp: string;
     }
+  | {
+      type: 'SET_GAME_DLSS_VERSIONS';
+      gameId: string;
+      versions: DetectedDlssVersions;
+      timestamp?: string;
+    }
   | { type: 'SYNC_ONLINE_PRESET'; preset: OnlinePreset; timestamp: string }
   | { type: 'TOGGLE_CACHE_DLSS_VERSION'; versionId: string; cached: boolean }
   | {
@@ -194,6 +206,7 @@ export type AppAction =
       type: 'SYNC_UPSTREAM_DEPENDENCIES';
       resolvedTagsByRepo: Record<string, string>;
       timestamp: string;
+      markMatchedInstalled?: boolean;
     }
   | { type: 'ADD_SCAN_FOLDER'; path: string; launcher: LauncherName }
   | { type: 'REMOVE_SCAN_FOLDER'; folderId: string }
@@ -207,8 +220,11 @@ export type AppAction =
       timestamp: string;
     }
   | { type: 'APPEND_STREAMED_SCAN_GAME'; game: GameProfile; timestamp: string }
+  | { type: 'APPEND_STREAMED_SCAN_GAMES_BATCH'; games: GameProfile[]; timestamp: string }
   | { type: 'ADD_SINGLE_GAME'; game: GameProfile }
   | { type: 'REMOVE_GAME'; gameId: string }
+  | { type: 'RESTORE_REMOVED_GAME' }
+  | { type: 'DISMISS_REMOVED_GAME' }
   | { type: 'LOAD_DEMO_LIBRARY' }
   | { type: 'HYDRATE_PERSISTED_STATE'; payload: Partial<AppState> }
   | {
@@ -233,6 +249,7 @@ export type AppAction =
       modLoadedDetail?: string;
       neuralVerifiedStatus?: NeuralVerifiedStatus;
       neuralVerifiedDetail?: string;
+      detectedDlssVersions?: DetectedDlssVersions;
       lastError?: string;
       timestamp: string;
     }
@@ -240,7 +257,8 @@ export type AppAction =
   | { type: 'SET_MONITOR_REFRESH_RATE'; hz: number }
   | { type: 'ADD_PROFILE_REGISTRY_URL'; url: string }
   | { type: 'REMOVE_PROFILE_REGISTRY_URL'; url: string }
-  | { type: 'ADD_PREVIEW_PROFILE_BACKUP'; entry: BackupEntry };
+  | { type: 'ADD_PREVIEW_PROFILE_BACKUP'; entry: BackupEntry }
+  | { type: 'REMOVE_PREVIEW_PROFILE_BACKUP'; backupPath: string };
 
 export function createInitialAppState(options?: {
   detectedGpuId?: RtxGpuSpec['id'];
@@ -248,7 +266,9 @@ export function createInitialAppState(options?: {
   detectedVramGb?: number | null;
   skipOnboarding?: boolean;
   includeDemoGames?: boolean;
+  includeDemoCatalog?: boolean;
 }): AppState {
+  const includeDemoCatalog = options?.includeDemoCatalog ?? true;
   return {
     activeNav: 'library',
     selectedGameId: null,
@@ -273,6 +293,7 @@ export function createInitialAppState(options?: {
     viewComplexity: 'basic',
 
     selectedGpuId: options?.detectedGpuId ?? 'rtx_40_series',
+    selectedGpuIndex: 0,
     detectedGpuAdapterName:
       options?.detectedAdapterName ?? 'Auto-Matched RTX 40 Series (Ada Lovelace)',
     detectedGpuVramGb: options?.detectedVramGb ?? null,
@@ -281,6 +302,7 @@ export function createInitialAppState(options?: {
 
     showDlssOverlay: true,
     showPerfOverlay: false,
+    detachedHudOpen: false,
 
     weeklyDlssAutoUpdate: true,
     lastDlssCheckEpochMs: Date.parse('2026-11-28T10:00:00Z'),
@@ -290,8 +312,13 @@ export function createInitialAppState(options?: {
 
     // Clean install: never ship pre-seeded fake games by default on GitHub / desktop releases
     games: options?.includeDemoGames ? INITIAL_GAMES : [],
-    dlssCatalog: INITIAL_DLSS_CATALOG,
-    dependencies: INITIAL_DEPENDENCIES,
+    lastRemovedGame: null,
+    dlssCatalog: includeDemoCatalog
+      ? INITIAL_DLSS_CATALOG
+      : INITIAL_DLSS_CATALOG.map((item) => ({ ...item, cachedLocally: false })),
+    dependencies: includeDemoCatalog
+      ? INITIAL_DEPENDENCIES
+      : INITIAL_DEPENDENCIES.map((dep) => ({ ...dep, installed: false })),
     scanFolders: INITIAL_SCAN_FOLDERS,
     lastScanAddedCount: null,
 
@@ -307,6 +334,9 @@ const VALID_LAUNCHERS = new Set<LauncherName>([
   'Xbox',
   'Battle.net',
   'GOG',
+  'EA App',
+  'Ubisoft Connect',
+  'Rockstar Games',
   'Custom',
 ]);
 const VALID_APIS = new Set<GraphicsApi>(['DX12', 'DX11', 'Vulkan', 'DX9_10']);
@@ -592,6 +622,43 @@ export function sanitizeGameProfile(raw: unknown): GameProfile | null {
         : undefined,
   };
 
+  const rawDetectedDlss =
+    g.detectedDlssVersions &&
+    typeof g.detectedDlssVersions === 'object' &&
+    !Array.isArray(g.detectedDlssVersions)
+      ? (g.detectedDlssVersions as Record<string, unknown>)
+      : null;
+
+  const detectedDlssVersions: DetectedDlssVersions | undefined = rawDetectedDlss
+    ? {
+        srVersion:
+          typeof rawDetectedDlss.srVersion === 'string' && rawDetectedDlss.srVersion.trim()
+            ? rawDetectedDlss.srVersion.trim()
+            : undefined,
+        fgVersion:
+          typeof rawDetectedDlss.fgVersion === 'string' && rawDetectedDlss.fgVersion.trim()
+            ? rawDetectedDlss.fgVersion.trim()
+            : undefined,
+        rrVersion:
+          typeof rawDetectedDlss.rrVersion === 'string' && rawDetectedDlss.rrVersion.trim()
+            ? rawDetectedDlss.rrVersion.trim()
+            : undefined,
+        srPath:
+          typeof rawDetectedDlss.srPath === 'string' && rawDetectedDlss.srPath.trim()
+            ? rawDetectedDlss.srPath.trim()
+            : undefined,
+        fgPath:
+          typeof rawDetectedDlss.fgPath === 'string' && rawDetectedDlss.fgPath.trim()
+            ? rawDetectedDlss.fgPath.trim()
+            : undefined,
+        rrPath:
+          typeof rawDetectedDlss.rrPath === 'string' && rawDetectedDlss.rrPath.trim()
+            ? rawDetectedDlss.rrPath.trim()
+            : undefined,
+        hasSwappedBackup: Boolean(rawDetectedDlss.hasSwappedBackup),
+      }
+    : undefined;
+
   return {
     id,
     title,
@@ -621,6 +688,7 @@ export function sanitizeGameProfile(raw: unknown): GameProfile | null {
       typeof g.genre === 'string' && g.genre.trim() ? g.genre.trim() : 'PC Game',
     driverOverrides,
     dlss5,
+    detectedDlssVersions,
     lastModified:
       typeof g.lastModified === 'string' && g.lastModified.trim()
         ? g.lastModified.trim()
@@ -820,6 +888,13 @@ export function sanitizeHydratedState(
         : defaults.workspaceWidth,
     selectedGpuId:
       RTX_GPU_DATABASE.find((g) => g.id === parsed.selectedGpuId)?.id ?? defaults.selectedGpuId,
+    selectedGpuIndex:
+      typeof parsed.selectedGpuIndex === 'number' &&
+      Number.isInteger(parsed.selectedGpuIndex) &&
+      parsed.selectedGpuIndex >= 0 &&
+      parsed.selectedGpuIndex < 16
+        ? parsed.selectedGpuIndex
+        : defaults.selectedGpuIndex,
     detectedGpuAdapterName:
       typeof parsed.detectedGpuAdapterName === 'string' && parsed.detectedGpuAdapterName.trim()
         ? parsed.detectedGpuAdapterName.trim()
@@ -848,6 +923,7 @@ export function sanitizeHydratedState(
       typeof parsed.showPerfOverlay === 'boolean'
         ? parsed.showPerfOverlay
         : defaults.showPerfOverlay,
+    detachedHudOpen: false,
     weeklyDlssAutoUpdate:
       typeof parsed.weeklyDlssAutoUpdate === 'boolean'
         ? parsed.weeklyDlssAutoUpdate
@@ -862,6 +938,7 @@ export function sanitizeHydratedState(
         ? parsed.lastDlssRepoCheck
         : defaults.lastDlssRepoCheck,
     games: sanitizedGames,
+    lastRemovedGame: null,
     dlssCatalog: sanitizeDlssCatalog(parsed.dlssCatalog, defaults.dlssCatalog),
     dependencies: sanitizedDeps,
     scanFolders: sanitizedFolders.length > 0 ? sanitizedFolders : defaults.scanFolders,
@@ -995,6 +1072,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             : state.detectedGpuVramGb,
       };
 
+    case 'SET_SELECTED_GPU_INDEX':
+      return {
+        ...state,
+        selectedGpuIndex:
+          Number.isInteger(action.gpuIndex) && action.gpuIndex >= 0 ? action.gpuIndex : 0,
+      };
+
     case 'SET_GPU_PRESET_OPTIONAL':
       return { ...state, gpuPresetOptionalEnabled: action.enabled };
 
@@ -1006,6 +1090,9 @@ export function appReducer(state: AppState, action: AppAction): AppState {
 
     case 'SET_SHOW_PERF_OVERLAY':
       return { ...state, showPerfOverlay: action.visible };
+
+    case 'SET_DETACHED_HUD_OPEN':
+      return { ...state, detachedHudOpen: action.open };
 
     case 'SET_WEEKLY_DLSS_AUTO_UPDATE':
       return { ...state, weeklyDlssAutoUpdate: action.enabled };
@@ -1173,18 +1260,12 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         games: state.games.map((g) => {
           if (g.id !== action.gameId) return g;
           const guidance = getApiStackGuidance(g.api, g.hasNativeDlss);
-          const canEnable = !g.isMultiplayer || g.dlss5.multiplayerOverrideUnlocked;
           const nextStack = guidance.recommendedStacks[0];
-          const canInstall =
-            canEnable &&
-            getMissingStackDependencies(nextStack, state.dependencies).length === 0;
 
           return {
             ...g,
             dlss5: {
               ...g.dlss5,
-              enabled: canInstall ? true : g.dlss5.enabled,
-              installed: canInstall ? true : g.dlss5.installed,
               overrideStack: nextStack,
               upscalerMode: state.gpuPresetOptionalEnabled
                 ? gpu.recommendedUpscaler
@@ -1196,17 +1277,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
                 ? gpu.recommendedFgProfile
                 : g.dlss5.nexus222FgMode,
               disableInGameMsaaConfirmed: true,
-              installedFiles: canInstall
-                ? buildInstalledFilesManifest(
-                    nextStack,
-                    g.dlss5.selectedDlssSrVersion,
-                    g.dlss5.selectedDlssNeuralVersion,
-                  )
-                : g.dlss5.installedFiles,
-              originalStateBackedUp: canInstall ? g.hasNativeDlss : g.dlss5.originalStateBackedUp,
             },
             driverOverrides: guidance.requiresDisableMsaa
-              ? { ...g.driverOverrides, aa_mode_selector: 'off' }
+              ? {
+                  ...g.driverOverrides,
+                  aa_mode_selector: 'override',
+                  aa_setting_samples: 'none',
+                }
               : g.driverOverrides,
             lastModified: action.timestamp,
           };
@@ -1230,6 +1307,21 @@ export function appReducer(state: AppState, action: AppAction): AppState {
                 titleAccent:
                   action.titleAccent !== undefined ? action.titleAccent : g.titleAccent,
                 lastModified: action.timestamp,
+              }
+            : g,
+        ),
+      };
+    }
+
+    case 'SET_GAME_DLSS_VERSIONS': {
+      return {
+        ...state,
+        games: state.games.map((g) =>
+          g.id === action.gameId
+            ? {
+                ...g,
+                detectedDlssVersions: action.versions,
+                lastModified: action.timestamp ?? g.lastModified,
               }
             : g,
         ),
@@ -1339,6 +1431,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           state.dependencies,
           action.resolvedTagsByRepo,
           action.timestamp,
+          { markMatchedInstalled: action.markMatchedInstalled },
         ),
       };
     }
@@ -1402,6 +1495,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           ...existing,
           exeArchitecture: fresh.exeArchitecture ?? existing.exeArchitecture,
           steamAppId: existing.steamAppId ?? fresh.steamAppId,
+          detectedDlssVersions:
+            fresh.detectedDlssVersions ?? existing.detectedDlssVersions,
           dlss5: {
             ...existing.dlss5,
             installed: nextInstalled,
@@ -1463,6 +1558,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           ...existing,
           exeArchitecture: action.game.exeArchitecture ?? existing.exeArchitecture,
           steamAppId: existing.steamAppId ?? action.game.steamAppId,
+          detectedDlssVersions:
+            action.game.detectedDlssVersions ?? existing.detectedDlssVersions,
           dlss5: {
             ...existing.dlss5,
             installed: nextInstalled,
@@ -1501,6 +1598,62 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       };
     }
 
+    case 'APPEND_STREAMED_SCAN_GAMES_BATCH': {
+      if (action.games.length === 0) return state;
+      const copy = [...state.games];
+      const keyToIdx = new Map<string, number>();
+      copy.forEach((g, idx) => {
+        keyToIdx.set(normalizeInstallKey(g.installPath, g.executable), idx);
+      });
+
+      let addedCount = 0;
+      for (const incoming of action.games) {
+        const key = normalizeInstallKey(incoming.installPath, incoming.executable);
+        const existingIdx = keyToIdx.get(key);
+        if (existingIdx !== undefined) {
+          const existing = copy[existingIdx];
+          const nextInstalled = incoming.dlss5.installed;
+          copy[existingIdx] = {
+            ...existing,
+            exeArchitecture: incoming.exeArchitecture ?? existing.exeArchitecture,
+            steamAppId: existing.steamAppId ?? incoming.steamAppId,
+            detectedDlssVersions:
+              incoming.detectedDlssVersions ?? existing.detectedDlssVersions,
+            dlss5: {
+              ...existing.dlss5,
+              installed: nextInstalled,
+              enabled: nextInstalled ? existing.dlss5.enabled || true : false,
+              installedFiles: incoming.dlss5.installedFiles,
+              originalStateBackedUp: incoming.dlss5.originalStateBackedUp,
+              installStatus: incoming.dlss5.installStatus,
+              detectedStackLabel: incoming.dlss5.detectedStackLabel,
+              missingFiles: incoming.dlss5.missingFiles ?? existing.dlss5.missingFiles,
+              changedFiles: incoming.dlss5.changedFiles ?? existing.dlss5.changedFiles,
+              modLoadedStatus: incoming.dlss5.modLoadedStatus ?? existing.dlss5.modLoadedStatus,
+              modLoadedDetail: incoming.dlss5.modLoadedDetail ?? existing.dlss5.modLoadedDetail,
+              neuralVerifiedStatus:
+                incoming.dlss5.neuralVerifiedStatus ?? existing.dlss5.neuralVerifiedStatus,
+              neuralVerifiedDetail:
+                incoming.dlss5.neuralVerifiedDetail ?? existing.dlss5.neuralVerifiedDetail,
+            },
+          };
+        } else {
+          keyToIdx.set(key, copy.length);
+          copy.push({ ...incoming, lastModified: action.timestamp });
+          addedCount += 1;
+        }
+      }
+
+      const uniqueSorted = deduplicateAndDisambiguateGames(copy).sort((a, b) =>
+        a.title.localeCompare(b.title),
+      );
+      return {
+        ...state,
+        games: uniqueSorted,
+        lastScanAddedCount: (state.lastScanAddedCount ?? 0) + addedCount,
+      };
+    }
+
     case 'ADD_SINGLE_GAME': {
       const key = normalizeInstallKey(action.game.installPath, action.game.executable);
       const exists = state.games.some(
@@ -1521,10 +1674,44 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
 
     case 'REMOVE_GAME': {
+      const removed = state.games.find((g) => g.id === action.gameId) ?? null;
       return {
         ...state,
         games: state.games.filter((g) => g.id !== action.gameId),
         selectedGameId: state.selectedGameId === action.gameId ? null : state.selectedGameId,
+        lastRemovedGame: removed ?? state.lastRemovedGame,
+      };
+    }
+
+    case 'RESTORE_REMOVED_GAME': {
+      if (!state.lastRemovedGame) return state;
+      const targetKey = normalizeInstallKey(
+        state.lastRemovedGame.installPath,
+        state.lastRemovedGame.executable,
+      );
+      const alreadyPresent = state.games.some(
+        (g) =>
+          g.id === state.lastRemovedGame?.id ||
+          normalizeInstallKey(g.installPath, g.executable) === targetKey,
+      );
+      if (alreadyPresent) {
+        return { ...state, lastRemovedGame: null };
+      }
+      const nextGames = deduplicateAndDisambiguateGames([
+        state.lastRemovedGame,
+        ...state.games,
+      ]).sort((a, b) => a.title.localeCompare(b.title));
+      return {
+        ...state,
+        games: nextGames,
+        lastRemovedGame: null,
+      };
+    }
+
+    case 'DISMISS_REMOVED_GAME': {
+      return {
+        ...state,
+        lastRemovedGame: null,
       };
     }
 
@@ -1548,9 +1735,20 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return {
         ...state,
         dlssCatalog: state.dlssCatalog.map((item) => {
-          const match =
-            dlssSet.has(item.id.toLowerCase()) ||
-            dlssSet.has(item.version.replace(/\./g, '_').toLowerCase());
+          const idLower = item.id.toLowerCase();
+          const verSlug = item.version.replace(/\./g, '_').toLowerCase();
+          let match = dlssSet.has(idLower);
+          if (!match) {
+            if (item.kind === 'dlss_sr') {
+              match = dlssSet.has(`dlss_sr_${verSlug}`) || dlssSet.has(`dlss_gh_${verSlug}`);
+            } else if (item.kind === 'dlss_fg') {
+              match = dlssSet.has(`dlss_fg_${verSlug}`);
+            } else if (item.kind === 'dlss_rr') {
+              match = dlssSet.has(`dlss_rr_${verSlug}`);
+            } else if (item.kind === 'dlss5_neural') {
+              match = dlssSet.has(`dlss5_nr_${verSlug}`);
+            }
+          }
           return { ...item, cachedLocally: match };
         }),
         dependencies: state.dependencies.map((dep) => ({
@@ -1568,6 +1766,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             ? {
                 ...g,
                 exeArchitecture: action.exeArchitecture ?? g.exeArchitecture,
+                detectedDlssVersions:
+                  action.detectedDlssVersions ?? g.detectedDlssVersions,
                 dlss5: {
                   ...g.dlss5,
                   installed: action.installed,
@@ -1665,6 +1865,15 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return {
         ...state,
         profileBackupsPreview: [action.entry, ...state.profileBackupsPreview].slice(0, 20),
+      };
+    }
+
+    case 'REMOVE_PREVIEW_PROFILE_BACKUP': {
+      return {
+        ...state,
+        profileBackupsPreview: state.profileBackupsPreview.filter(
+          (b) => b.backupPath !== action.backupPath,
+        ),
       };
     }
 

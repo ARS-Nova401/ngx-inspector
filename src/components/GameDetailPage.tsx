@@ -8,13 +8,16 @@ import {
   Clock,
   ClipboardCopy,
   Download,
+  Eye,
   FolderOpen,
   FolderSearch,
   HardDriveDownload,
   ImagePlus,
   Play,
+  RefreshCw,
   RotateCcw,
   Search,
+  Share2,
   ShieldCheck,
   Upload,
   X,
@@ -34,7 +37,14 @@ import type {
   ViewComplexity,
   WorkspaceWidth,
 } from '../types/domain';
-import type { Dlss5InstallProgressEvent } from '../utils/desktopBridge';
+import {
+  type Dlss5InstallProgressEvent,
+  type NgxIndicatorStatus,
+  desktopGetNgxDlssIndicator,
+  desktopRemoveCustomArtwork,
+  desktopSaveCustomArtwork,
+  desktopSetNgxDlssIndicator,
+} from '../utils/desktopBridge';
 import {
   type StatusTone,
   buildGameDiagnosticsReport,
@@ -46,6 +56,7 @@ import {
   getMissingStackDependencies,
   isMultiplayerInjectionLocked,
 } from '../utils/dlss5Engine';
+import { buildShareableRegistryEntry } from '../utils/drsPresets';
 import {
   type ComputedDpiLayout,
   exportGameToNipXml,
@@ -89,11 +100,18 @@ interface GameDetailPageProps {
   onOpenGameFolder?: (installPath: string) => void;
   onUpdateDlss5: (patch: Partial<GameDlss5Settings>) => void;
   onInstallDlss5: () => void;
-  onUninstallDlss5: (resetDriverDrs?: boolean) => void;
+  onUninstallDlss5: (resetDriverDrs?: boolean) => Promise<boolean> | boolean | void;
   onUpdateGameDlssVersionsOnly: () => void;
   onApplyGpuOptimalDlss5: () => void;
   onSetGpuPresetOptional: (enabled: boolean) => void;
   onInstallAllDependencies: () => void;
+  onInspectGameDlssVersions?: () => Promise<void> | void;
+  onSwapGameDlssDlls?: (
+    srVersion?: string | null,
+    fgVersion?: string | null,
+    rrVersion?: string | null,
+  ) => Promise<string | null>;
+  onRestoreGameDlssDlls?: () => Promise<string | null>;
   onUpdateCustomization: (patch: {
     customArtworkUrl?: string;
     steamAppId?: string;
@@ -179,7 +197,7 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
   game,
   allGames,
   navigableGames,
-  appVersion = '0.8.0',
+  appVersion = '0.9.0',
   activeTab,
   viewComplexity,
   activeGpu,
@@ -214,6 +232,9 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
   onApplyGpuOptimalDlss5,
   onSetGpuPresetOptional,
   onInstallAllDependencies,
+  onInspectGameDlssVersions,
+  onSwapGameDlssDlls,
+  onRestoreGameDlssDlls,
   onUpdateCustomization,
   onOpenDlssDownloads,
   onToggleAcrylicDark,
@@ -224,6 +245,14 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
   const [nipStatusMessage, setNipStatusMessage] = useState<string | null>(null);
   const [applyingDriver, setApplyingDriver] = useState(false);
   const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
+
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareAuthor, setShareAuthor] = useState('Community Contributor');
+  const [shareCopied, setShareCopied] = useState(false);
+
+  const [ngxStatus, setNgxStatus] = useState<NgxIndicatorStatus | null>(null);
+  const [ngxBusy, setNgxBusy] = useState(false);
+  const [artworkNote, setArtworkNote] = useState<string | null>(null);
 
   const [steamIdInput, setSteamIdInput] = useState(game.steamAppId ?? '');
   const [artworkUrlInput, setArtworkUrlInput] = useState(game.customArtworkUrl ?? '');
@@ -238,10 +267,26 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
     setArtworkUrlInput(game.customArtworkUrl ?? '');
     setNipStatusMessage(null);
     setCopiedDiagnostics(false);
+    setArtworkNote(null);
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
   }, [game.id, game.steamAppId, game.customArtworkUrl]);
+
+  useEffect(() => {
+    if (!isDesktop || activeTab !== 'inspector') return;
+    let cancelled = false;
+    void desktopGetNgxDlssIndicator()
+      .then((res) => {
+        if (!cancelled && res) setNgxStatus(res);
+      })
+      .catch(() => {
+        // Registry status read is optional on non-Windows hosts
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktop, activeTab]);
 
   // Lock background page scroll while modal is open so library scroll position never shifts
   useEffect(() => {
@@ -412,9 +457,31 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
     e.target.value = '';
   };
 
-  const handleLocalArtworkUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLocalArtworkUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    setArtworkNote(null);
+
+    if (isDesktop) {
+      try {
+        const buffer = await file.arrayBuffer();
+        const bytes = Array.from(new Uint8Array(buffer));
+        const savedUri = await desktopSaveCustomArtwork(game.id, bytes);
+        if (savedUri) {
+          setArtworkUrlInput(savedUri);
+          onUpdateCustomization({ customArtworkUrl: savedUri });
+          setArtworkNote('Custom cover image saved to app artwork cache.');
+          return;
+        }
+      } catch (err) {
+        setArtworkNote(
+          err instanceof Error ? err.message : 'Failed saving custom artwork to disk.',
+        );
+        return;
+      }
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -423,7 +490,6 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
       }
     };
     reader.readAsDataURL(file);
-    e.target.value = '';
   };
 
   const modifiedInspectorCount = Object.keys(game.driverOverrides).length;
@@ -848,8 +914,14 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
               onApplyGpuOptimal={onApplyGpuOptimalDlss5}
               onSetGpuPresetOptional={onSetGpuPresetOptional}
               onInstallAllDependencies={onInstallAllDependencies}
+              onInspectGameDlssVersions={onInspectGameDlssVersions}
+              onSwapGameDlssDlls={onSwapGameDlssDlls}
+              onRestoreGameDlssDlls={onRestoreGameDlssDlls}
               onForceDisableDriverAa={() =>
-                onUpdateDriverSetting('aa_mode_selector', 'app_controlled', 'off')
+                onImportDriverOverrides({
+                  aa_mode_selector: 'override',
+                  aa_setting_samples: 'none',
+                })
               }
               onOpenDlssDownloads={onOpenDlssDownloads}
             />
@@ -962,6 +1034,17 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={() => {
+                        setShareCopied(false);
+                        setShareOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Share Registry Entry</span>
+                    </button>
+                    <button
+                      type="button"
                       aria-pressed={modifiedOnly}
                       onClick={() => setModifiedOnly((v) => !v)}
                       className={`px-3 py-1.5 min-h-[40px] text-xs font-medium rounded-lg border cursor-pointer whitespace-nowrap ${
@@ -1000,6 +1083,85 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
                     {nipStatusMessage}
                   </p>
                 )}
+
+                {/* Windows Registry Global NGX DLSS Indicator Toggle */}
+                <div className="p-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      <Eye className="w-3.5 h-3.5 text-lime-600 dark:text-lime-400 shrink-0" aria-hidden="true" />
+                      <span>Windows Registry NGX DLSS Watermark Indicator</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {ngxStatus
+                        ? `${ngxStatus.message} (${ngxStatus.registryPath})`
+                        : isDesktop
+                          ? 'Reads HKLM\\SOFTWARE\\NVIDIA Corporation\\Global\\NGXCore\\ShowDlssIndicator (0x400 / 0x0).'
+                          : 'Displays active DLSS preset, resolution & SDK version in-game on Windows.'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isDesktop && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={ngxBusy}
+                          onClick={async () => {
+                            setNgxBusy(true);
+                            try {
+                              const nextEnabled = !(ngxStatus?.enabled ?? false);
+                              const updated = await desktopSetNgxDlssIndicator(nextEnabled);
+                              if (updated) {
+                                setNgxStatus(updated);
+                                setNipStatusMessage(updated.message);
+                              }
+                            } catch (err) {
+                              setNipStatusMessage(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Failed updating NGX ShowDlssIndicator registry value.',
+                              );
+                            } finally {
+                              setNgxBusy(false);
+                            }
+                          }}
+                          className={`px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                            ngxStatus?.enabled
+                              ? 'border-lime-600/60 bg-lime-50 dark:bg-lime-950/40 text-lime-800 dark:text-lime-300'
+                              : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200'
+                          }`}
+                        >
+                          {ngxBusy
+                            ? 'Updating Registry...'
+                            : ngxStatus?.enabled
+                              ? 'Indicator: ON (0x400)'
+                              : 'Indicator: OFF (0x0)'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={ngxBusy}
+                          onClick={async () => {
+                            setNgxBusy(true);
+                            try {
+                              const fresh = await desktopGetNgxDlssIndicator();
+                              if (fresh) setNgxStatus(fresh);
+                            } finally {
+                              setNgxBusy(false);
+                            }
+                          }}
+                          aria-label="Refresh NGX registry indicator status"
+                          className="p-2 min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${ngxBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
+                    {!isDesktop && (
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        Desktop Windows Only
+                      </span>
+                    )}
+                  </div>
+                </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(['All', ...INSPECTOR_CATEGORIES] as const).map((cat) => {
@@ -1291,8 +1453,15 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
                     {game.customArtworkUrl && (
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
+                          if (
+                            isDesktop &&
+                            game.customArtworkUrl?.startsWith('ngx-artwork://')
+                          ) {
+                            await desktopRemoveCustomArtwork(game.id).catch(() => {});
+                          }
                           setArtworkUrlInput('');
+                          setArtworkNote(null);
                           onUpdateCustomization({ customArtworkUrl: '' });
                         }}
                         className="px-3.5 py-2 min-h-[40px] text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 cursor-pointer whitespace-nowrap"
@@ -1301,6 +1470,11 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
                       </button>
                     )}
                   </div>
+                  {artworkNote && (
+                    <p className="text-xs font-medium text-lime-700 dark:text-lime-400">
+                      {artworkNote}
+                    </p>
+                  )}
                 </div>
               </section>
 
@@ -1346,6 +1520,103 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
           )}
         </div>
       </div>
+
+      {/* Share Registry Entry Modal */}
+      {shareOpen && (() => {
+        const nipXml = exportGameToNipXml(game, INSPECTOR_PARAMETERS);
+        const share = buildShareableRegistryEntry(game, nipXml, shareAuthor);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="share-registry-entry-title"
+            className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setShareOpen(false);
+            }}
+          >
+            <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h3
+                    id="share-registry-entry-title"
+                    className="font-display text-base font-bold text-slate-900 dark:text-slate-100 truncate"
+                  >
+                    Share Profile Registry Entry · {game.title}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono truncate">
+                    SHA-256: {share.sha256}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShareOpen(false)}
+                  aria-label="Close Share Registry Entry dialog"
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                <div>
+                  <label
+                    htmlFor="share-registry-author"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Contributor / Author Name
+                  </label>
+                  <input
+                    id="share-registry-author"
+                    type="text"
+                    value={shareAuthor}
+                    onChange={(e) => {
+                      setShareAuthor(e.target.value);
+                      setShareCopied(false);
+                    }}
+                    className="w-full px-3 py-2 min-h-[38px] text-xs rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Manifest Entry (<code className="font-mono">profiles-index.json</code>)
+                  </div>
+                  <pre className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[11px] font-mono text-slate-800 dark:text-slate-200 overflow-x-auto leading-relaxed">
+                    {share.jsonText}
+                  </pre>
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportNip}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Export .nip File</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyPlainTextToClipboard(share.jsonText);
+                    if (ok) setShareCopied(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[36px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 text-white dark:text-slate-950 cursor-pointer"
+                >
+                  {shareCopied ? (
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <ClipboardCopy className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>{shareCopied ? 'Copied JSON!' : 'Copy Registry JSON'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

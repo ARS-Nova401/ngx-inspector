@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { convertFileSrc } from '@tauri-apps/api/core';
 import type { GameProfile } from '../types/domain';
+import { isDesktopRuntime } from '../utils/desktopBridge';
 
 interface GameArtworkProps {
   game: GameProfile;
@@ -16,7 +18,13 @@ export const GameArtwork: React.FC<GameArtworkProps> = ({
     ? `https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/${game.steamAppId}/header.jpg`
     : undefined;
 
-  const targetSrc = game.customArtworkUrl?.trim() || steamHeaderUrl;
+  const rawCustomUrl = game.customArtworkUrl?.trim();
+  const resolvedCustomUrl =
+    rawCustomUrl && rawCustomUrl.startsWith('ngx-artwork://') && isDesktopRuntime()
+      ? convertFileSrc(rawCustomUrl.slice('ngx-artwork://'.length).replace(/^\/+/, ''), 'ngx-artwork')
+      : rawCustomUrl;
+
+  const targetSrc = resolvedCustomUrl || steamHeaderUrl;
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {

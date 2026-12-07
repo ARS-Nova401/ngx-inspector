@@ -10,7 +10,7 @@ import { GpuMonitorView } from './components/GpuMonitorView';
 import { OnboardingModal } from './components/OnboardingModal';
 import { ProfileHubView } from './components/ProfileHubView';
 import { SettingsView } from './components/SettingsView';
-import { StatusOverlays } from './components/StatusOverlays';
+import { DetachedPerfHud, StatusOverlays } from './components/StatusOverlays';
 import { TopBar } from './components/TopBar';
 import { BUILD_INFO } from './data/buildInfo';
 import { RTX_GPU_DATABASE } from './data/catalog';
@@ -31,10 +31,15 @@ import {
   type DesktopInfo,
   type DisplayMetrics,
   type Dlss5InstallProgressEvent,
+  type GpuAdapterSummary,
+  type LiveGpuTelemetry,
   desktopApplyNipProfile,
   desktopApplyNipWithBackup,
   desktopApplyWindowAppearance,
   desktopCheckAppUpdate,
+  desktopDeleteCachedDependency,
+  desktopDeleteCachedDlssVersion,
+  desktopDeleteProfileBackup,
   desktopDownloadAndApplyAppUpdate,
   desktopDownloadAndVerifyNip,
   desktopDownloadDlssVersion,
@@ -46,24 +51,31 @@ import {
   desktopGetInfo,
   desktopImportNipFile,
   desktopInspectGameDlss5,
+  desktopInspectGameDlssVersions,
   desktopInstallDlss5ToGame,
   desktopLaunchGame,
   desktopListCachedItems,
+  desktopListGpus,
   desktopListProfileBackups,
   desktopListenDisplayMetrics,
   desktopListenDlss5Progress,
   desktopListenGameScanBatch,
+  desktopListenGameSessionEnded,
   desktopLoadPersistedState,
   desktopOpenExternalUrl,
   desktopOpenPathInExplorer,
   desktopPickGameExecutable,
   desktopPickScanFolder,
   desktopPollGpuTelemetry,
+  desktopPreviewBackupRestoreDiff,
   desktopPreviewNipDiff,
+  desktopRestoreGameDlssDlls,
   desktopRestoreProfileBackup,
   desktopSavePersistedState,
   desktopScanGamesOnDisk,
+  desktopSwapGameDlssDlls,
   desktopSyncDependency,
+  desktopToggleDetachedPerfHud,
   desktopUninstallDlss5FromGame,
   isDesktopRuntime,
   parseGithubAppReleaseUpdate,
@@ -84,6 +96,7 @@ import {
   verifyStarterProfileSha256,
 } from './utils/drsPresets';
 import {
+  compareVersionStrings,
   isWeeklyDlssCheckDue,
   parseNvidiaDlssGithubReleases,
   probeBrowserGpuAdapter,
@@ -96,7 +109,6 @@ import {
   computeAutoAndEffectiveDpi,
   type DisplayEnvironment,
 } from './utils/dpiAndNip';
-import { useGpuTelemetry } from './utils/useGpuTelemetry';
 
 const STORAGE_KEY = 'ngx_inspector_state_v3';
 
@@ -153,6 +165,10 @@ function mapNativeDisplayMetrics(metrics: DisplayMetrics): DisplayEnvironment {
     physicalWidth: metrics.physicalWidth || undefined,
     physicalHeight: metrics.physicalHeight || undefined,
     monitorName: metrics.monitorName,
+    refreshRateHz:
+      typeof metrics.refreshRateHz === 'number' && Number.isFinite(metrics.refreshRateHz)
+        ? Math.round(metrics.refreshRateHz)
+        : undefined,
   };
 }
 
@@ -160,6 +176,15 @@ function isAutostartRequested(): boolean {
   if (typeof window === 'undefined') return false;
   try {
     return new URLSearchParams(window.location.search).get('autostart') === '1';
+  } catch {
+    return false;
+  }
+}
+
+function isDetachedHudRequested(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return new URLSearchParams(window.location.search).get('window') === 'hud';
   } catch {
     return false;
   }
@@ -179,6 +204,7 @@ function serializePersistedState(state: AppState): string {
     gridDensity: state.gridDensity,
     workspaceWidth: state.workspaceWidth,
     selectedGpuId: state.selectedGpuId,
+    selectedGpuIndex: state.selectedGpuIndex,
     detectedGpuAdapterName: state.detectedGpuAdapterName,
     detectedGpuVramGb: state.detectedGpuVramGb,
     gpuPresetOptionalEnabled: state.gpuPresetOptionalEnabled,
@@ -197,7 +223,35 @@ function serializePersistedState(state: AppState): string {
   });
 }
 
+function readStoredGpuContext(): { gpuIndex: number; vramGb?: number } {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { gpuIndex: 0 };
+    const parsed = JSON.parse(raw) as { selectedGpuIndex?: unknown; detectedGpuVramGb?: unknown };
+    return {
+      gpuIndex:
+        typeof parsed.selectedGpuIndex === 'number' && Number.isInteger(parsed.selectedGpuIndex)
+          ? parsed.selectedGpuIndex
+          : 0,
+      vramGb:
+        typeof parsed.detectedGpuVramGb === 'number' && parsed.detectedGpuVramGb > 0
+          ? parsed.detectedGpuVramGb
+          : undefined,
+    };
+  } catch {
+    return { gpuIndex: 0 };
+  }
+}
+
 export default function App() {
+  if (isDetachedHudRequested()) {
+    const stored = readStoredGpuContext();
+    return <DetachedPerfHud gpuIndex={stored.gpuIndex} effectiveVramGb={stored.vramGb} />;
+  }
+  return <MainApp />;
+}
+
+function MainApp() {
   const isDesktop = useMemo(() => isDesktopRuntime(), []);
 
   const [state, dispatch] = useReducer(
@@ -210,6 +264,7 @@ export default function App() {
         detectedGpuId: detectedGpu.gpuId,
         detectedAdapterName: detectedGpu.detectedAdapterName,
         skipOnboarding,
+        includeDemoCatalog: !isDesktop,
       });
 
       try {
@@ -228,6 +283,9 @@ export default function App() {
   const [displayEnv, setDisplayEnv] = useState<DisplayEnvironment>(readDisplayEnvironment);
   const [telemetryPolling, setTelemetryPolling] = useState(true);
   const [desktopInfo, setDesktopInfo] = useState<DesktopInfo | null>(null);
+  const [gpuAdapters, setGpuAdapters] = useState<GpuAdapterSummary[]>([]);
+  const [liveDriverVersion, setLiveDriverVersion] = useState<string | null>(null);
+  const [isDiskHydrated, setIsDiskHydrated] = useState(!isDesktop);
   const [isScanning, setIsScanning] = useState(false);
   const [scanStatusNote, setScanStatusNote] = useState<string | null>(null);
   const [launchStatusNote, setLaunchStatusNote] = useState<string | null>(null);
@@ -253,8 +311,11 @@ export default function App() {
   const weeklyCheckRanRef = useRef(false);
   const weeklyAbortRef = useRef<AbortController | null>(null);
   const appUpdateCheckRanRef = useRef(false);
-  const diskHydratedRef = useRef(!isDesktop);
   const hardwareSyncedRef = useRef(false);
+  const detectedHzSyncedRef = useRef<number | null>(null);
+  const latestSerializedRef = useRef<string | null>(null);
+  const stateGamesRef = useRef<GameProfile[]>(state.games);
+  stateGamesRef.current = state.games;
 
   useEffect(() => {
     return () => {
@@ -262,11 +323,32 @@ export default function App() {
     };
   }, []);
 
-  // Listen to live 6-step DLSS 5 installation progress & streaming multi-drive game scan batches
+  // Listen to live 6-step DLSS 5 progress, batched streaming scan events, and exited game session verification
   useEffect(() => {
     if (!isDesktop) return;
     let unlistenDlss: (() => void) | null = null;
     let unlistenScan: (() => void) | null = null;
+    let unlistenSession: (() => void) | null = null;
+    let pendingGames: GameProfile[] = [];
+    let pendingStatus: string | null = null;
+    let batchTimer: number | null = null;
+
+    const flushPendingScanBatch = () => {
+      batchTimer = null;
+      if (pendingGames.length > 0) {
+        const batch = pendingGames;
+        pendingGames = [];
+        dispatch({
+          type: 'APPEND_STREAMED_SCAN_GAMES_BATCH',
+          games: batch,
+          timestamp: formatNow(),
+        });
+      }
+      if (pendingStatus !== null) {
+        setScanStatusNote(pendingStatus);
+        pendingStatus = null;
+      }
+    };
 
     desktopListenDlss5Progress((evt) => {
       setDlss5InstallProgress(evt);
@@ -280,17 +362,15 @@ export default function App() {
 
     desktopListenGameScanBatch((evt) => {
       if (evt.game) {
-        dispatch({
-          type: 'APPEND_STREAMED_SCAN_GAME',
-          game: evt.game,
-          timestamp: formatNow(),
-        });
+        pendingGames.push(evt.game);
       }
       const drivesLabel =
         evt.activeDrives.length > 0 ? evt.activeDrives.join(', ') : evt.driveKey;
-      setScanStatusNote(
-        `Scanning drives in parallel (${drivesLabel}) — ${evt.totalFoundSoFar} game(s) found (${evt.completedTasks}/${Math.max(evt.totalTasks, 1)} locations)...`,
-      );
+      pendingStatus = `Scanning drives in parallel (${drivesLabel}) — ${evt.totalFoundSoFar} game(s) found (${evt.completedTasks}/${Math.max(evt.totalTasks, 1)} locations)...`;
+
+      if (batchTimer === null) {
+        batchTimer = window.setTimeout(flushPendingScanBatch, 120);
+      }
     })
       .then((fn) => {
         unlistenScan = fn;
@@ -299,9 +379,53 @@ export default function App() {
         // Ignore listener setup errors
       });
 
+    desktopListenGameSessionEnded((evt) => {
+      const match = stateGamesRef.current.find(
+        (g) =>
+          (evt.gameId && g.id === evt.gameId) ||
+          (g.installPath.toLowerCase() === evt.installPath.toLowerCase() &&
+            g.executable.toLowerCase() === evt.executable.toLowerCase()),
+      );
+      if (!match) return;
+      dispatch({
+        type: 'SET_GAME_DLSS5_DISK_STATE',
+        gameId: match.id,
+        installed: match.dlss5.installed,
+        installedFiles: match.dlss5.installedFiles,
+        originalStateBackedUp: match.dlss5.originalStateBackedUp,
+        restoredToOriginalAt: match.dlss5.restoredToOriginalAt,
+        exeArchitecture: match.exeArchitecture,
+        installStatus: match.dlss5.installStatus,
+        detectedStackLabel: match.dlss5.detectedStackLabel,
+        missingFiles: match.dlss5.missingFiles,
+        changedFiles: match.dlss5.changedFiles,
+        inGameHotkeys: match.dlss5.inGameHotkeys,
+        modLoadedStatus: evt.modLoadedStatus,
+        modLoadedDetail: evt.modLoadedDetail ?? undefined,
+        neuralVerifiedStatus: evt.neuralVerifiedStatus,
+        neuralVerifiedDetail: evt.neuralVerifiedDetail ?? undefined,
+        detectedDlssVersions: match.detectedDlssVersions,
+        timestamp: formatNow(),
+      });
+      if (evt.neuralVerifiedDetail || evt.modLoadedDetail) {
+        setLaunchStatusNote(evt.neuralVerifiedDetail || evt.modLoadedDetail || null);
+      }
+    })
+      .then((fn) => {
+        unlistenSession = fn;
+      })
+      .catch(() => {
+        // Ignore session listener setup errors
+      });
+
     return () => {
+      if (batchTimer !== null) {
+        window.clearTimeout(batchTimer);
+        flushPendingScanBatch();
+      }
       unlistenDlss?.();
       unlistenScan?.();
+      unlistenSession?.();
     };
   }, [isDesktop]);
 
@@ -353,7 +477,7 @@ export default function App() {
         }
       } finally {
         if (!cancelled) {
-          diskHydratedRef.current = true;
+          setIsDiskHydrated(true);
         }
       }
     };
@@ -383,16 +507,31 @@ export default function App() {
     return () => document.removeEventListener('click', onDocClick);
   }, [isDesktop]);
 
-  // Real-time monitor resolution & OS DPI scaling listener (native Tauri monitor events + browser visualViewport/matchMedia)
+  // Real-time monitor resolution, refresh rate & OS DPI scaling listener
   useEffect(() => {
     let unlistenNative: (() => void) | null = null;
+
+    const applyNativeMetrics = (metrics: DisplayMetrics) => {
+      setDisplayEnv(mapNativeDisplayMetrics(metrics));
+      if (
+        typeof metrics.refreshRateHz === 'number' &&
+        Number.isFinite(metrics.refreshRateHz) &&
+        metrics.refreshRateHz >= 33
+      ) {
+        const roundedHz = Math.round(metrics.refreshRateHz);
+        if (detectedHzSyncedRef.current !== roundedHz) {
+          detectedHzSyncedRef.current = roundedHz;
+          dispatch({ type: 'SET_MONITOR_REFRESH_RATE', hz: roundedHz });
+        }
+      }
+    };
 
     const refreshDisplayMetrics = () => {
       if (isDesktop) {
         desktopGetDisplayMetrics()
           .then((metrics) => {
             if (metrics) {
-              setDisplayEnv(mapNativeDisplayMetrics(metrics));
+              applyNativeMetrics(metrics);
             } else {
               setDisplayEnv(readDisplayEnvironment());
             }
@@ -409,7 +548,7 @@ export default function App() {
 
     if (isDesktop) {
       desktopListenDisplayMetrics((metrics) => {
-        setDisplayEnv(mapNativeDisplayMetrics(metrics));
+        applyNativeMetrics(metrics);
       })
         .then((fn) => {
           unlistenNative = fn;
@@ -446,9 +585,9 @@ export default function App() {
     };
   }, [isDesktop, displayEnv.devicePixelRatio]);
 
-  // Automatic once-a-week DLSS release check from https://github.com/NVIDIA/DLSS/releases
+  // Automatic once-a-week DLSS release check from https://github.com/NVIDIA/DLSS/releases (after disk hydration)
   useEffect(() => {
-    if (weeklyCheckRanRef.current) return;
+    if (!isDiskHydrated || weeklyCheckRanRef.current) return;
     if (!state.weeklyDlssAutoUpdate) return;
     const nowEpoch = Date.now();
     if (!isWeeklyDlssCheckDue(state.lastDlssCheckEpochMs, nowEpoch)) return;
@@ -522,7 +661,7 @@ export default function App() {
           weeklyAbortRef.current = null;
         }
       });
-  }, [isDesktop, state.weeklyDlssAutoUpdate, state.lastDlssCheckEpochMs]);
+  }, [isDiskHydrated, isDesktop, state.weeklyDlssAutoUpdate, state.lastDlssCheckEpochMs]);
 
   const dpi = useMemo(
     () => computeAutoAndEffectiveDpi(state.dpiMode, displayEnv),
@@ -579,25 +718,27 @@ export default function App() {
     }
   }, [isDesktop, state.theme, state.darkVariant, state.aeroEffect, dpi.rootFontSizePx, dpi.effectiveScalePercent]);
 
-  // Persist user configuration locally (localStorage + real Windows JSON file in Portable / LocalAppData)
+  // Persist user configuration locally (debounced 600ms + flushed on beforeunload)
   useEffect(() => {
     const serialized = serializePersistedState(state);
+    latestSerializedRef.current = serialized;
     try {
       window.localStorage.setItem(STORAGE_KEY, serialized);
     } catch {
       // Ignore storage quota errors
     }
 
-    if (!isDesktop || !diskHydratedRef.current) return;
+    if (!isDesktop || !isDiskHydrated) return;
     const handle = window.setTimeout(() => {
       desktopSavePersistedState(serialized).catch(() => {
         // Ignore transient write errors
       });
-    }, 250);
+    }, 600);
 
     return () => window.clearTimeout(handle);
   }, [
     isDesktop,
+    isDiskHydrated,
     state.onboardingCompleted,
     state.theme,
     state.darkVariant,
@@ -610,6 +751,7 @@ export default function App() {
     state.gridDensity,
     state.workspaceWidth,
     state.selectedGpuId,
+    state.selectedGpuIndex,
     state.detectedGpuAdapterName,
     state.detectedGpuVramGb,
     state.gpuPresetOptionalEnabled,
@@ -627,42 +769,57 @@ export default function App() {
     state.profileRegistryUrls,
   ]);
 
+  useEffect(() => {
+    if (!isDesktop) return;
+    const flushOnExit = () => {
+      if (isDiskHydrated && latestSerializedRef.current) {
+        void desktopSavePersistedState(latestSerializedRef.current).catch(() => {});
+      }
+    };
+    window.addEventListener('beforeunload', flushOnExit);
+    return () => window.removeEventListener('beforeunload', flushOnExit);
+  }, [isDesktop, isDiskHydrated]);
+
   const activeGpu =
     RTX_GPU_DATABASE.find((g) => g.id === state.selectedGpuId) ?? RTX_GPU_DATABASE[1];
 
-  const activeNeuralCount = useMemo(
-    () => state.games.filter((g) => g.dlss5.enabled && g.dlss5.installed).length,
-    [state.games],
-  );
+  const syncLiveHardwareMetadata = useCallback((hw: LiveGpuTelemetry) => {
+    if (!hw.available) return;
+    if (hw.driverVersion) setLiveDriverVersion(hw.driverVersion);
+    if (!hardwareSyncedRef.current) {
+      hardwareSyncedRef.current = true;
+      dispatch({
+        type: 'SET_SELECTED_GPU',
+        gpuId: hw.seriesId,
+        detectedAdapterName: hw.gpuName,
+        detectedVramGb: hw.vramTotalGb > 0 ? Number(hw.vramTotalGb.toFixed(1)) : null,
+      });
+    }
+  }, []);
 
-  const { samples: telemetrySamples, liveHardware } = useGpuTelemetry(
-    activeGpu,
-    activeNeuralCount,
-    telemetryPolling,
-    state.detectedGpuVramGb ?? undefined,
-  );
+  // One-shot startup GPU inventory & metadata probe (telemetry polling runs only when Monitor or Mini HUD is visible)
+  useEffect(() => {
+    if (!isDesktop) return;
+    let cancelled = false;
+    void desktopListGpus()
+      .then((list) => {
+        if (!cancelled && list) setGpuAdapters(list);
+      })
+      .catch(() => {});
+    void desktopPollGpuTelemetry(state.selectedGpuIndex)
+      .then((hw) => {
+        if (!cancelled && hw) syncLiveHardwareMetadata(hw);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktop, state.selectedGpuIndex, syncLiveHardwareMetadata]);
 
   const effectiveVramGb =
-    liveHardware?.available && liveHardware.vramTotalGb > 0
-      ? Number(liveHardware.vramTotalGb.toFixed(1))
-      : state.detectedGpuVramGb && state.detectedGpuVramGb > 0
-        ? state.detectedGpuVramGb
-        : activeGpu.vramGb;
-
-  // Sync detected NVIDIA hardware & real VRAM capacity from live nvidia-smi once on startup
-  useEffect(() => {
-    if (!isDesktop || hardwareSyncedRef.current || !liveHardware?.available) return;
-    hardwareSyncedRef.current = true;
-    dispatch({
-      type: 'SET_SELECTED_GPU',
-      gpuId: liveHardware.seriesId,
-      detectedAdapterName: liveHardware.gpuName,
-      detectedVramGb:
-        liveHardware.vramTotalGb > 0
-          ? Number(liveHardware.vramTotalGb.toFixed(1))
-          : null,
-    });
-  }, [isDesktop, liveHardware]);
+    state.detectedGpuVramGb && state.detectedGpuVramGb > 0
+      ? state.detectedGpuVramGb
+      : activeGpu.vramGb;
 
   const selectedGame = state.selectedGameId
     ? state.games.find((g) => g.id === state.selectedGameId) ?? null
@@ -723,6 +880,7 @@ export default function App() {
           modLoadedDetail: inspection.modLoadedDetail,
           neuralVerifiedStatus: inspection.neuralVerifiedStatus,
           neuralVerifiedDetail: inspection.neuralVerifiedDetail,
+          detectedDlssVersions: inspection.detectedDlssVersions,
           lastError: undefined,
           timestamp: formatNow(),
         });
@@ -809,7 +967,13 @@ export default function App() {
               ? 'GOG'
               : lower.includes('battle')
                 ? 'Battle.net'
-                : 'Custom';
+                : lower.includes('ea ') || lower.includes('electronic arts') || lower.includes('origin')
+                  ? 'EA App'
+                  : lower.includes('ubisoft') || lower.includes('uplay')
+                    ? 'Ubisoft Connect'
+                    : lower.includes('rockstar')
+                      ? 'Rockstar Games'
+                      : 'Custom';
 
       const alreadyExists = state.scanFolders.some(
         (f) => f.path.toLowerCase() === pickedPath.toLowerCase(),
@@ -861,7 +1025,12 @@ export default function App() {
         return `Generated NVIDIA Profile Inspector .nip XML for ${game.title}. Run the Windows desktop .exe to apply directly to the NVIDIA driver.`;
       }
       const res = await desktopApplyNipProfile(game.title, nipXml);
-      if (!res) return 'Desktop IPC unavailable.';
+      if (!res) {
+        throw new Error('Desktop IPC unavailable.');
+      }
+      if (!res.success) {
+        throw new Error(res.message || 'Failed applying NVIDIA driver profile.');
+      }
       return res.message;
     },
     [isDesktop],
@@ -922,9 +1091,13 @@ export default function App() {
             modLoadedDetail: insp?.modLoadedDetail,
             neuralVerifiedStatus: insp?.neuralVerifiedStatus ?? 'not_verified',
             neuralVerifiedDetail: insp?.neuralVerifiedDetail,
+            detectedDlssVersions: insp?.detectedDlssVersions,
             lastError: undefined,
             timestamp: formatNow(),
           });
+          setDlss5StatusMessage(res.message);
+        } else if (res) {
+          dispatch({ type: 'SET_GAME_LAST_ERROR', gameId: game.id, error: res.message });
           setDlss5StatusMessage(res.message);
         }
       } catch (err) {
@@ -969,7 +1142,7 @@ export default function App() {
   );
 
   const handleUninstallDlss5 = useCallback(
-    async (game: GameProfile, resetDriverDrs?: boolean) => {
+    async (game: GameProfile, resetDriverDrs?: boolean): Promise<boolean> => {
       setDlss5StatusMessage(null);
       if (!isDesktop) {
         dispatch({
@@ -978,11 +1151,20 @@ export default function App() {
           resetDriverDrs,
           timestamp: formatNow(),
         });
-        return;
+        return true;
       }
 
       try {
-        const res = await desktopUninstallDlss5FromGame(game.id, game.installPath);
+        const res = await desktopUninstallDlss5FromGame(
+          game.id,
+          game.installPath,
+          game.executable,
+        );
+        if (res && !res.success) {
+          dispatch({ type: 'SET_GAME_LAST_ERROR', gameId: game.id, error: res.message });
+          setDlss5StatusMessage(res.message);
+          return false;
+        }
         dispatch({
           type: 'UNINSTALL_GAME_DLSS5',
           gameId: game.id,
@@ -990,14 +1172,194 @@ export default function App() {
           timestamp: formatNow(),
         });
         if (res) setDlss5StatusMessage(res.message);
+        return true;
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Failed to restore original game files.';
+        dispatch({ type: 'SET_GAME_LAST_ERROR', gameId: game.id, error: msg });
+        setDlss5StatusMessage(msg);
+        return false;
+      }
+    },
+    [isDesktop],
+  );
+
+  const handleInspectGameDlssVersions = useCallback(
+    async (game: GameProfile) => {
+      if (!isDesktop) return;
+      try {
+        const versions = await desktopInspectGameDlssVersions(game.id, game.installPath);
+        if (versions) {
+          dispatch({
+            type: 'SET_GAME_DLSS_VERSIONS',
+            gameId: game.id,
+            versions,
+            timestamp: formatNow(),
+          });
+        }
       } catch (err) {
         setDlss5StatusMessage(
-          err instanceof Error ? err.message : 'Failed to restore original game files.',
+          err instanceof Error ? err.message : 'Failed scanning game directory DLSS DLLs.',
         );
       }
     },
     [isDesktop],
   );
+
+  const handleSwapGameDlssDlls = useCallback(
+    async (
+      game: GameProfile,
+      srVersion?: string | null,
+      fgVersion?: string | null,
+      rrVersion?: string | null,
+    ): Promise<string | null> => {
+      if (!isDesktop) {
+        dispatch({
+          type: 'UPDATE_GAME_DLSS5',
+          gameId: game.id,
+          patch: {
+            selectedDlssSrVersion: srVersion || game.dlss5.selectedDlssSrVersion,
+            selectedDlssFgVersion: fgVersion || game.dlss5.selectedDlssFgVersion,
+          },
+          timestamp: formatNow(),
+        });
+        return `Updated selected DLSS versions in preview for ${game.title}. Run the Windows desktop .exe to swap binary files on disk.`;
+      }
+
+      const res = await desktopSwapGameDlssDlls(
+        game.id,
+        game.installPath,
+        game.executable,
+        srVersion,
+        fgVersion,
+        rrVersion,
+      );
+      if (res) {
+        dispatch({
+          type: 'SET_GAME_DLSS_VERSIONS',
+          gameId: game.id,
+          versions: res.versions,
+          timestamp: formatNow(),
+        });
+        dispatch({
+          type: 'UPDATE_GAME_DLSS5',
+          gameId: game.id,
+          patch: {
+            selectedDlssSrVersion:
+              res.versions.srVersion || srVersion || game.dlss5.selectedDlssSrVersion,
+            selectedDlssFgVersion:
+              res.versions.fgVersion || fgVersion || game.dlss5.selectedDlssFgVersion,
+          },
+          timestamp: formatNow(),
+        });
+        if (res.success) {
+          const cacheInventory = await desktopListCachedItems().catch(() => null);
+          if (cacheInventory) {
+            dispatch({
+              type: 'APPLY_DISK_CACHE_INVENTORY',
+              cachedDlssVersions: cacheInventory.cachedDlssVersions,
+              cachedDependencyIds: cacheInventory.cachedDependencyIds,
+            });
+          }
+        }
+        setDlss5StatusMessage(res.message);
+        return res.message;
+      }
+      return null;
+    },
+    [isDesktop],
+  );
+
+  const handleRestoreGameDlssDlls = useCallback(
+    async (game: GameProfile): Promise<string | null> => {
+      if (!isDesktop) return null;
+      const res = await desktopRestoreGameDlssDlls(
+        game.id,
+        game.installPath,
+        game.executable,
+      );
+      if (res) {
+        dispatch({
+          type: 'SET_GAME_DLSS_VERSIONS',
+          gameId: game.id,
+          versions: res.versions,
+          timestamp: formatNow(),
+        });
+        setDlss5StatusMessage(res.message);
+        return res.message;
+      }
+      return null;
+    },
+    [isDesktop],
+  );
+
+  const handleBatchUpdateAllGamesDlssNonDestructive = useCallback(async () => {
+    const now = formatNow();
+    dispatch({
+      type: 'UPDATE_DLSS_VERSIONS_NON_DESTRUCTIVE',
+      timestamp: now,
+    });
+    if (!isDesktop) return;
+
+    const newestSr =
+      [...state.dlssCatalog]
+        .filter((v) => v.kind === 'dlss_sr')
+        .sort((a, b) => compareVersionStrings(b.version, a.version))[0]?.version ?? null;
+    const newestFg =
+      [...state.dlssCatalog]
+        .filter((v) => v.kind === 'dlss_fg')
+        .sort((a, b) => compareVersionStrings(b.version, a.version))[0]?.version ?? null;
+    const newestRr =
+      [...state.dlssCatalog]
+        .filter((v) => v.kind === 'dlss_rr')
+        .sort((a, b) => compareVersionStrings(b.version, a.version))[0]?.version ?? null;
+
+    for (const g of state.games) {
+      if (g.isMultiplayer && !g.dlss5.multiplayerOverrideUnlocked) continue;
+      const detected = g.detectedDlssVersions;
+      if (!detected?.srVersion && !detected?.fgVersion && !detected?.rrVersion) continue;
+      const targetSr =
+        detected.srVersion &&
+        newestSr &&
+        compareVersionStrings(newestSr, detected.srVersion) > 0
+          ? newestSr
+          : null;
+      const targetFg =
+        detected.fgVersion &&
+        newestFg &&
+        compareVersionStrings(newestFg, detected.fgVersion) > 0
+          ? newestFg
+          : null;
+      const targetRr =
+        detected.rrVersion &&
+        newestRr &&
+        compareVersionStrings(newestRr, detected.rrVersion) > 0
+          ? newestRr
+          : null;
+      if (!targetSr && !targetFg && !targetRr) continue;
+
+      try {
+        const res = await desktopSwapGameDlssDlls(
+          g.id,
+          g.installPath,
+          g.executable,
+          targetSr,
+          targetFg,
+          targetRr,
+        );
+        if (res) {
+          dispatch({
+            type: 'SET_GAME_DLSS_VERSIONS',
+            gameId: g.id,
+            versions: res.versions,
+            timestamp: formatNow(),
+          });
+        }
+      } catch {
+        // Continue upgrading remaining titles
+      }
+    }
+  }, [isDesktop, state.dlssCatalog, state.games]);
 
   const handleDownloadDlssBinary = useCallback(
     async (item: DlssVersionRecord): Promise<string | null> => {
@@ -1019,6 +1381,25 @@ export default function App() {
       } finally {
         setBusyDlssId(null);
       }
+    },
+    [isDesktop],
+  );
+
+  const handleDeleteCachedDlssVersion = useCallback(
+    async (item: DlssVersionRecord): Promise<string | null> => {
+      if (isDesktop) {
+        setBusyDlssId(item.id);
+        try {
+          await desktopDeleteCachedDlssVersion(item.id);
+        } catch (err) {
+          setBusyDlssId(null);
+          return err instanceof Error ? err.message : `Failed deleting ${item.binaryName} cache.`;
+        } finally {
+          setBusyDlssId(null);
+        }
+      }
+      dispatch({ type: 'TOGGLE_CACHE_DLSS_VERSION', versionId: item.id, cached: false });
+      return `Removed ${item.binaryName} v${item.version} from local cache.`;
     },
     [isDesktop],
   );
@@ -1054,6 +1435,7 @@ export default function App() {
             type: 'SYNC_UPSTREAM_DEPENDENCIES',
             resolvedTagsByRepo: { [dep.githubRepo]: res.tag },
             timestamp: formatNow(),
+            markMatchedInstalled: true,
           });
           dispatch({ type: 'SET_DEPENDENCY_INSTALLED', dependencyId: dep.id, installed: true });
           return res.message;
@@ -1064,6 +1446,25 @@ export default function App() {
       } finally {
         setBusyDepId(null);
       }
+    },
+    [isDesktop],
+  );
+
+  const handleDeleteCachedDependency = useCallback(
+    async (dep: ModDependencyRecord): Promise<string | null> => {
+      if (isDesktop) {
+        setBusyDepId(dep.id);
+        try {
+          await desktopDeleteCachedDependency(dep.id);
+        } catch (err) {
+          setBusyDepId(null);
+          return err instanceof Error ? err.message : `Failed removing ${dep.name} cache.`;
+        } finally {
+          setBusyDepId(null);
+        }
+      }
+      dispatch({ type: 'SET_DEPENDENCY_INSTALLED', dependencyId: dep.id, installed: false });
+      return `Removed ${dep.name} from local cache.`;
     },
     [isDesktop],
   );
@@ -1091,6 +1492,7 @@ export default function App() {
       type: 'SYNC_UPSTREAM_DEPENDENCIES',
       resolvedTagsByRepo: resolvedTags,
       timestamp: formatNow(),
+      markMatchedInstalled: Object.keys(resolvedTags).length > 0,
     });
 
     const syncedCount = Object.keys(resolvedTags).length;
@@ -1100,8 +1502,11 @@ export default function App() {
   const handleAutoDetectGpu = useCallback(async () => {
     if (isDesktop) {
       try {
-        const live = await desktopPollGpuTelemetry();
+        const list = await desktopListGpus().catch(() => null);
+        if (list) setGpuAdapters(list);
+        const live = await desktopPollGpuTelemetry(state.selectedGpuIndex);
         if (live?.available) {
+          if (live.driverVersion) setLiveDriverVersion(live.driverVersion);
           dispatch({
             type: 'SET_SELECTED_GPU',
             gpuId: live.seriesId,
@@ -1122,6 +1527,18 @@ export default function App() {
       detectedAdapterName: detected.detectedAdapterName,
       detectedVramGb: null,
     });
+  }, [isDesktop, state.selectedGpuIndex]);
+
+  const handleToggleDetachedHud = useCallback(async () => {
+    if (!isDesktop) return;
+    try {
+      const open = await desktopToggleDetachedPerfHud();
+      if (typeof open === 'boolean') {
+        dispatch({ type: 'SET_DETACHED_HUD_OPEN', open });
+      }
+    } catch {
+      // Ignore HUD toggle errors
+    }
   }, [isDesktop]);
 
   const handleOpenDiskPath = useCallback(
@@ -1475,6 +1892,31 @@ export default function App() {
     [isDesktop],
   );
 
+  const handlePreviewBackupDiff = useCallback(
+    async (backup: BackupEntry) => {
+      if (isDesktop) {
+        return desktopPreviewBackupRestoreDiff(backup.backupPath);
+      }
+      return null;
+    },
+    [isDesktop],
+  );
+
+  const handleDeleteBackup = useCallback(
+    async (backup: BackupEntry) => {
+      if (isDesktop) {
+        await desktopDeleteProfileBackup(backup.backupPath);
+        await handleRefreshProfileBackups();
+        return;
+      }
+      dispatch({
+        type: 'REMOVE_PREVIEW_PROFILE_BACKUP',
+        backupPath: backup.backupPath,
+      });
+    },
+    [isDesktop, handleRefreshProfileBackups],
+  );
+
   return (
     <div className="min-h-screen flex flex-col aero-mica-bg text-slate-900 dark:text-slate-100 transition-colors">
       <TopBar
@@ -1501,6 +1943,9 @@ export default function App() {
           <GameLibraryView
             games={state.games}
             layout={state.libraryLayout}
+            lastRemovedGame={state.lastRemovedGame}
+            onRestoreRemovedGame={() => dispatch({ type: 'RESTORE_REMOVED_GAME' })}
+            onDismissRemovedGame={() => dispatch({ type: 'DISMISS_REMOVED_GAME' })}
             gridDensity={state.gridDensity}
             workspaceWidth={state.workspaceWidth}
             searchQuery={state.librarySearch}
@@ -1640,7 +2085,16 @@ export default function App() {
             }
             onInstallDlss5={() => void handleInstallDlss5(selectedGame)}
             onUninstallDlss5={(resetDriverDrs) =>
-              void handleUninstallDlss5(selectedGame, resetDriverDrs)
+              handleUninstallDlss5(selectedGame, resetDriverDrs)
+            }
+            onInspectGameDlssVersions={
+              isDesktop ? () => handleInspectGameDlssVersions(selectedGame) : undefined
+            }
+            onSwapGameDlssDlls={(sr, fg, rr) =>
+              handleSwapGameDlssDlls(selectedGame, sr, fg, rr)
+            }
+            onRestoreGameDlssDlls={
+              isDesktop ? () => handleRestoreGameDlssDlls(selectedGame) : undefined
             }
             onUpdateGameDlssVersionsOnly={() =>
               dispatch({
@@ -1715,6 +2169,8 @@ export default function App() {
             onDownloadAndVerifyRemoteProfile={handleDownloadAndVerifyRemoteProfile}
             onApplyNipWithBackup={handleApplyNipWithBackup}
             onRestoreBackup={handleRestoreProfileBackup}
+            onPreviewBackupDiff={handlePreviewBackupDiff}
+            onDeleteBackup={handleDeleteBackup}
             onOpenGameInspector={(gameId) =>
               dispatch({ type: 'OPEN_GAME_PAGE', gameId, initialTab: 'inspector' })
             }
@@ -1728,12 +2184,21 @@ export default function App() {
             detectedAdapterName={state.detectedGpuAdapterName}
             gpuPresetOptionalEnabled={state.gpuPresetOptionalEnabled}
             games={state.games}
-            samples={telemetrySamples}
+            selectedGpuIndex={state.selectedGpuIndex}
+            gpuAdapters={gpuAdapters}
+            detachedHudOpen={state.detachedHudOpen}
             polling={telemetryPolling}
             showDlssOverlay={state.showDlssOverlay}
             showPerfOverlay={state.showPerfOverlay}
             dpi={dpi}
             workspaceWidth={state.workspaceWidth}
+            onSelectGpuIndex={(gpuIndex) =>
+              dispatch({ type: 'SET_SELECTED_GPU_INDEX', gpuIndex })
+            }
+            onHardwareDetected={syncLiveHardwareMetadata}
+            onToggleDetachedHud={
+              isDesktop ? () => void handleToggleDetachedHud() : undefined
+            }
             onTogglePolling={() => setTelemetryPolling((v) => !v)}
             onToggleDlssOverlay={(visible) =>
               dispatch({ type: 'SET_SHOW_DLSS_OVERLAY', visible })
@@ -1770,9 +2235,10 @@ export default function App() {
             gpuPresetOptionalEnabled={state.gpuPresetOptionalEnabled}
             showDlssOverlay={state.showDlssOverlay}
             showPerfOverlay={state.showPerfOverlay}
+            detachedHudOpen={state.detachedHudOpen}
             isDesktop={isDesktop}
             desktopInfo={desktopInfo}
-            liveDriverVersion={liveHardware?.driverVersion ?? null}
+            liveDriverVersion={liveDriverVersion}
             isScanning={isScanning}
             busyDlssId={busyDlssId}
             busyDepId={busyDepId}
@@ -1788,6 +2254,7 @@ export default function App() {
             onToggleCacheDlss={(versionId, cached) =>
               dispatch({ type: 'TOGGLE_CACHE_DLSS_VERSION', versionId, cached })
             }
+            onDeleteCachedDlss={isDesktop ? handleDeleteCachedDlssVersion : undefined}
             onDownloadDlssBinary={isDesktop ? handleDownloadDlssBinary : undefined}
             onFetchGithubDlssDesktop={isDesktop ? handleFetchGithubDlssDesktop : undefined}
             onCheckOnlineDlssUpdates={(extraFetched) =>
@@ -1802,14 +2269,12 @@ export default function App() {
               dispatch({ type: 'SET_WEEKLY_DLSS_AUTO_UPDATE', enabled })
             }
             onUpdateAllGamesDlssNonDestructive={() =>
-              dispatch({
-                type: 'UPDATE_DLSS_VERSIONS_NON_DESTRUCTIVE',
-                timestamp: formatNow(),
-              })
+              void handleBatchUpdateAllGamesDlssNonDestructive()
             }
             onSetDependencyInstalled={(dependencyId, installed) =>
               dispatch({ type: 'SET_DEPENDENCY_INSTALLED', dependencyId, installed })
             }
+            onDeleteCachedDependency={isDesktop ? handleDeleteCachedDependency : undefined}
             onDownloadSingleDependency={
               isDesktop ? handleDownloadSingleDependency : undefined
             }
@@ -1824,6 +2289,7 @@ export default function App() {
                 type: 'SYNC_UPSTREAM_DEPENDENCIES',
                 resolvedTagsByRepo,
                 timestamp: formatNow(),
+                markMatchedInstalled: !isDesktop,
               })
             }
             onSetTheme={(theme) => dispatch({ type: 'SET_THEME', theme })}
@@ -1853,7 +2319,7 @@ export default function App() {
               dispatch({
                 type: 'SET_SELECTED_GPU',
                 gpuId,
-                detectedVramGb: liveHardware?.available ? state.detectedGpuVramGb : null,
+                detectedVramGb: isDesktop ? state.detectedGpuVramGb : null,
               })
             }
             onAutoDetectGpu={() => void handleAutoDetectGpu()}
@@ -1865,6 +2331,9 @@ export default function App() {
             }
             onSetShowPerfOverlay={(visible) =>
               dispatch({ type: 'SET_SHOW_PERF_OVERLAY', visible })
+            }
+            onToggleDetachedHud={
+              isDesktop ? () => void handleToggleDetachedHud() : undefined
             }
             onOpenOnboarding={() => dispatch({ type: 'OPEN_ONBOARDING' })}
             onOpenDiskPath={isDesktop ? handleOpenDiskPath : undefined}
@@ -1881,7 +2350,7 @@ export default function App() {
         games={state.games}
         activeGpu={activeGpu}
         effectiveVramGb={effectiveVramGb}
-        telemetrySamples={telemetrySamples}
+        selectedGpuIndex={state.selectedGpuIndex}
         onOpenOverlaySettings={() =>
           dispatch({ type: 'SET_SETTINGS_CATEGORY', category: 'hardware_setup' })
         }
@@ -1951,6 +2420,7 @@ export default function App() {
               type: 'SYNC_UPSTREAM_DEPENDENCIES',
               resolvedTagsByRepo,
               timestamp: formatNow(),
+              markMatchedInstalled: !isDesktop,
             })
           }
           onCompleteOrSkip={() => dispatch({ type: 'COMPLETE_ONBOARDING' })}

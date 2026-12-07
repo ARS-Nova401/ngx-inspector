@@ -4,6 +4,7 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  Eye,
   GitBranch,
   History,
   Layers,
@@ -14,9 +15,14 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import type { GameProfile, WorkspaceWidth } from '../types/domain';
+import {
+  type BackupRestoreDiff,
+  desktopPreviewBackupRestoreDiff,
+} from '../utils/desktopBridge';
 import {
   type BackupEntry,
   COMMON_REFRESH_RATES,
@@ -63,6 +69,8 @@ interface ProfileHubViewProps {
     selectedSettingIds: number[],
   ) => Promise<string>;
   onRestoreBackup: (backup: BackupEntry) => Promise<string>;
+  onPreviewBackupDiff?: (backup: BackupEntry) => Promise<BackupRestoreDiff | null>;
+  onDeleteBackup?: (backup: BackupEntry) => Promise<void>;
   onOpenGameInspector?: (gameId: string) => void;
 }
 
@@ -95,6 +103,8 @@ export const ProfileHubView: React.FC<ProfileHubViewProps> = ({
   onDownloadAndVerifyRemoteProfile,
   onApplyNipWithBackup,
   onRestoreBackup,
+  onPreviewBackupDiff,
+  onDeleteBackup,
   onOpenGameInspector,
 }) => {
   const [selectedTarget, setSelectedTarget] = useState<string>(() => {
@@ -102,9 +112,9 @@ export const ProfileHubView: React.FC<ProfileHubViewProps> = ({
       const matched = games.find(
         (g) => g.executable.toLowerCase() === initialExeFilter.toLowerCase(),
       );
-      if (matched) return matched.executable;
+      if (matched) return matched.id;
     }
-    return games[0]?.executable ?? 'Global';
+    return games[0]?.id ?? 'Global';
   });
 
   const [enabledPresets, setEnabledPresets] = useState<Set<DrsPresetId>>(
@@ -119,6 +129,10 @@ export const ProfileHubView: React.FC<ProfileHubViewProps> = ({
   const [isAddingRegistry, setIsAddingRegistry] = useState(false);
   const [isApplyingDiff, setIsApplyingDiff] = useState(false);
   const [restoringPath, setRestoringPath] = useState<string | null>(null);
+  const [previewingBackupPath, setPreviewingBackupPath] = useState<string | null>(null);
+  const [deletingBackupPath, setDeletingBackupPath] = useState<string | null>(null);
+  const [selectedBackupDiff, setSelectedBackupDiff] = useState<BackupRestoreDiff | null>(null);
+  const [selectedBackupEntry, setSelectedBackupEntry] = useState<BackupEntry | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [activeDiff, setActiveDiff] = useState<ActiveDiffSession | null>(null);
 
@@ -127,11 +141,10 @@ export const ProfileHubView: React.FC<ProfileHubViewProps> = ({
     () =>
       isGlobalTarget
         ? null
-        : games.find(
-            (g) => g.executable.toLowerCase() === selectedTarget.toLowerCase(),
-          ) ?? null,
+        : games.find((g) => g.id === selectedTarget) ?? null,
     [games, isGlobalTarget, selectedTarget],
   );
+  const effectiveTargetId = isGlobalTarget || targetGame ? selectedTarget : 'Global';
 
   const curatedPresets = useMemo(
     () => buildCuratedDrsPresets(monitorRefreshRateHz, isGlobalTarget),
@@ -194,10 +207,10 @@ export const ProfileHubView: React.FC<ProfileHubViewProps> = ({
   const openPresetDiffPreview = async (presetsToPreview: DrsPresetDefinition[]) => {
     if (presetsToPreview.length === 0) return;
     setDiffError(null);
-    const targetExe = isGlobalTarget ? 'Global' : selectedTarget;
+    const targetExe = isGlobalTarget ? 'Global' : targetGame?.executable ?? 'Global';
     const profileLabel = isGlobalTarget
       ? 'Base Profile'
-      : targetGame?.title ?? selectedTarget;
+      : targetGame?.title ?? targetExe;
     const xml = generatePresetsNipXml(presetsToPreview, targetExe, profileLabel);
     try {
       const diff = await onPreviewNipDiff(targetExe, xml);
@@ -275,6 +288,10 @@ export const ProfileHubView: React.FC<ProfileHubViewProps> = ({
     try {
       const msg = await onRestoreBackup(backup);
       setStatusBanner(msg);
+      if (selectedBackupEntry?.backupPath === backup.backupPath) {
+        setSelectedBackupDiff(null);
+        setSelectedBackupEntry(null);
+      }
       await onRefreshBackups();
     } catch (err) {
       setStatusBanner(
@@ -282,6 +299,53 @@ export const ProfileHubView: React.FC<ProfileHubViewProps> = ({
       );
     } finally {
       setRestoringPath(null);
+    }
+  };
+
+  const handlePreviewBackupDiffEntry = async (backup: BackupEntry) => {
+    setPreviewingBackupPath(backup.backupPath);
+    setStatusBanner(null);
+    try {
+      const result = onPreviewBackupDiff
+        ? await onPreviewBackupDiff(backup)
+        : await desktopPreviewBackupRestoreDiff(backup.backupPath);
+      setSelectedBackupDiff(
+        result ?? {
+          backupPath: backup.backupPath,
+          profileName: backup.targetLabel,
+          totalBackupSettings: backup.settingCount,
+          totalCurrentSettings: 0,
+          changes: [],
+        },
+      );
+      setSelectedBackupEntry(backup);
+    } catch (err) {
+      setStatusBanner(
+        err instanceof Error ? err.message : `Failed previewing diff for ${backup.fileName}.`,
+      );
+    } finally {
+      setPreviewingBackupPath(null);
+    }
+  };
+
+  const handleDeleteBackupEntry = async (backup: BackupEntry) => {
+    if (!onDeleteBackup) return;
+    setDeletingBackupPath(backup.backupPath);
+    setStatusBanner(null);
+    try {
+      await onDeleteBackup(backup);
+      if (selectedBackupEntry?.backupPath === backup.backupPath) {
+        setSelectedBackupDiff(null);
+        setSelectedBackupEntry(null);
+      }
+      setStatusBanner(`Deleted rollback backup ${backup.fileName}.`);
+      await onRefreshBackups();
+    } catch (err) {
+      setStatusBanner(
+        err instanceof Error ? err.message : `Failed deleting ${backup.fileName}.`,
+      );
+    } finally {
+      setDeletingBackupPath(null);
     }
   };
 
@@ -336,13 +400,13 @@ export const ProfileHubView: React.FC<ProfileHubViewProps> = ({
             </label>
             <select
               id="profile-hub-target"
-              value={selectedTarget}
+              value={effectiveTargetId}
               onChange={(e) => setSelectedTarget(e.target.value)}
               className="px-3 py-2 min-h-[38px] text-xs font-medium rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 max-w-[240px]"
             >
               <option value="Global">Global Base Profile (All Games)</option>
               {games.map((g) => (
-                <option key={g.id} value={g.executable}>
+                <option key={g.id} value={g.id}>
                   {g.title} ({g.executable})
                 </option>
               ))}
@@ -788,17 +852,42 @@ export const ProfileHubView: React.FC<ProfileHubViewProps> = ({
                       <span>{(backup.sizeBytes / 1024).toFixed(1)} KB</span>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={restoringPath !== null}
-                    onClick={() => void handleRestoreBackupEntry(backup)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>
-                      {restoringPath === backup.backupPath ? 'Restoring...' : 'Restore'}
-                    </span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={previewingBackupPath !== null || restoringPath !== null}
+                      onClick={() => void handlePreviewBackupDiffEntry(backup)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {previewingBackupPath === backup.backupPath ? 'Diffing...' : 'Preview Diff'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={restoringPath !== null}
+                      onClick={() => void handleRestoreBackupEntry(backup)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {restoringPath === backup.backupPath ? 'Restoring...' : 'Restore'}
+                      </span>
+                    </button>
+                    {onDeleteBackup && (
+                      <button
+                        type="button"
+                        disabled={deletingBackupPath === backup.backupPath || restoringPath !== null}
+                        onClick={() => void handleDeleteBackupEntry(backup)}
+                        aria-label={`Delete backup ${backup.fileName}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg border border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Delete</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -821,6 +910,102 @@ export const ProfileHubView: React.FC<ProfileHubViewProps> = ({
         onApplySelected={(ids) => void handleApplySelectedDiff(ids)}
         onRestoreBackup={(b) => void handleRestoreBackupEntry(b)}
       />
+
+      {/* Backup Restore Diff Modal */}
+      {selectedBackupDiff && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="backup-restore-diff-title"
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3
+                  id="backup-restore-diff-title"
+                  className="font-display text-base font-bold text-slate-900 dark:text-slate-100 truncate"
+                >
+                  Backup Restore Diff · {selectedBackupDiff.profileName}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                  Snapshot settings: {selectedBackupDiff.totalBackupSettings} · Current active settings: {selectedBackupDiff.totalCurrentSettings} · Changes: {selectedBackupDiff.changes.length}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedBackupDiff(null);
+                  setSelectedBackupEntry(null);
+                }}
+                aria-label="Close backup restore diff preview"
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5">
+              {selectedBackupDiff.changes.length === 0 ? (
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-xs text-slate-600 dark:text-slate-300">
+                  {isDesktop
+                    ? 'No setting value differences detected compared to current driver state for this target profile.'
+                    : `Preview snapshot contains ${selectedBackupDiff.totalBackupSettings} settings. Per-value comparison against active NVIDIA DRS requires the Windows desktop runtime.`}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200/80 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                  {selectedBackupDiff.changes.map((item) => (
+                    <div
+                      key={`${item.settingId}-${item.changeKind}`}
+                      className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs bg-white dark:bg-slate-950/60"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {item.settingName}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          {item.settingId} · {item.changeKind}
+                        </div>
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 shrink-0">
+                        <span>{item.currentValue ?? '(Default)'}</span>
+                        <span className="mx-1.5 text-slate-400">→</span>
+                        <span className="font-semibold text-lime-700 dark:text-lime-400">
+                          {item.backupValue ?? '(Clear)'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedBackupDiff(null);
+                  setSelectedBackupEntry(null);
+                }}
+                className="px-3.5 py-2 min-h-[36px] text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Close
+              </button>
+              {selectedBackupEntry && (
+                <button
+                  type="button"
+                  disabled={restoringPath !== null}
+                  onClick={() => void handleRestoreBackupEntry(selectedBackupEntry)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[36px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 text-white dark:text-slate-950 disabled:opacity-50 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Restore This Backup</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

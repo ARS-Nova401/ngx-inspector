@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   CheckCircle2,
   Cpu,
   Download,
@@ -54,7 +55,7 @@ interface Dlss5StudioTabProps {
   installProgress?: Dlss5InstallProgressEvent | null;
   onUpdateDlss5: (patch: Partial<GameDlss5Settings>) => void;
   onInstallDlss5: () => void;
-  onUninstallDlss5: (resetDriverDrs?: boolean) => void;
+  onUninstallDlss5: (resetDriverDrs?: boolean) => Promise<boolean> | boolean | void;
   onVerifyDiskStatus?: () => void;
   onLaunchGame?: (preferDirectExe?: boolean) => void;
   onUpdateGameDlssVersionsOnly: () => void;
@@ -63,6 +64,13 @@ interface Dlss5StudioTabProps {
   onInstallAllDependencies: () => void;
   onForceDisableDriverAa: () => void;
   onOpenDlssDownloads: () => void;
+  onInspectGameDlssVersions?: () => Promise<void> | void;
+  onSwapGameDlssDlls?: (
+    srVersion?: string | null,
+    fgVersion?: string | null,
+    rrVersion?: string | null,
+  ) => Promise<string | null>;
+  onRestoreGameDlssDlls?: () => Promise<string | null>;
 }
 
 const REFERENCE_MATRIX_ROWS = [
@@ -169,11 +177,34 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
   onInstallAllDependencies,
   onForceDisableDriverAa,
   onOpenDlssDownloads,
+  onInspectGameDlssVersions,
+  onSwapGameDlssDlls,
+  onRestoreGameDlssDlls,
 }) => {
   const [showUnlockDialog, setShowUnlockDialog] = useState(false);
   const [checkDllDetection, setCheckDllDetection] = useState(false);
   const [checkAccountBan, setCheckAccountBan] = useState(false);
   const [confirmPhrase, setConfirmPhrase] = useState('');
+
+  const rrVersions = dlssCatalog.filter((v) => v.kind === 'dlss_rr');
+  const [swapSrVer, setSwapSrVer] = useState<string>(
+    () => game.detectedDlssVersions?.srVersion || game.dlss5.selectedDlssSrVersion || '',
+  );
+  const [swapFgVer, setSwapFgVer] = useState<string>(
+    () => game.detectedDlssVersions?.fgVersion || game.dlss5.selectedDlssFgVersion || '',
+  );
+  const [swapRrVer, setSwapRrVer] = useState<string>(
+    () => game.detectedDlssVersions?.rrVersion || rrVersions[0]?.version || '',
+  );
+  const [swapBusy, setSwapBusy] = useState(false);
+  const [swapStatusNote, setSwapStatusNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSwapSrVer(game.detectedDlssVersions?.srVersion || game.dlss5.selectedDlssSrVersion || '');
+    setSwapFgVer(game.detectedDlssVersions?.fgVersion || game.dlss5.selectedDlssFgVersion || '');
+    setSwapRrVer(game.detectedDlssVersions?.rrVersion || rrVersions[0]?.version || '');
+    setSwapStatusNote(null);
+  }, [game.id, game.detectedDlssVersions?.srVersion, game.detectedDlssVersions?.fgVersion, game.detectedDlssVersions?.rrVersion]);
 
   const locked = isMultiplayerInjectionLocked(
     game.isMultiplayer,
@@ -337,11 +368,14 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
               ) : (
                 <button
                   type="button"
-                  onClick={() => {
-                    onUninstallDlss5(false);
-                    onUpdateDlss5({ multiplayerOverrideUnlocked: false, enabled: false });
+                  disabled={isInstalling}
+                  onClick={async () => {
+                    const ok = await onUninstallDlss5(false);
+                    if (ok !== false) {
+                      onUpdateDlss5({ multiplayerOverrideUnlocked: false, enabled: false });
+                    }
                   }}
-                  className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
                   <Lock className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Uninstall &amp; Re-Lock Anti-Cheat</span>
@@ -1074,6 +1108,209 @@ export const Dlss5StudioTab: React.FC<Dlss5StudioTabProps> = ({
             </span>
           </div>
         )}
+      </section>
+
+      {/* 3B. STANDALONE DLSS DLL SWAPPER (nvngx_dlss / dlssg / dlssd) */}
+      <section
+        aria-label="Standalone DLSS DLL Swapper"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 aero-glass p-5 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <ArrowLeftRight className="w-4 h-4 text-lime-700 dark:text-lime-400" aria-hidden="true" />
+              <span>Standalone DLSS DLL Swapper (Super Resolution / Frame Gen / Ray Reconstruction)</span>
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Inspects and swaps official signed NVIDIA <code className="font-mono">nvngx_dlss*.dll</code> files in <code className="font-mono">{game.installPath}</code> without modifying ReShade or OptiScaler configs. Original binaries are backed up before replacement.
+            </p>
+          </div>
+
+          {onInspectGameDlssVersions && (
+            <button
+              type="button"
+              disabled={swapBusy}
+              onClick={async () => {
+                setSwapBusy(true);
+                setSwapStatusNote(null);
+                try {
+                  await onInspectGameDlssVersions();
+                  setSwapStatusNote('Re-scanned game directory for DLSS binaries.');
+                } finally {
+                  setSwapBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${swapBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>Re-scan DLLs</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="p-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                nvngx_dlss.dll
+              </span>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                {game.detectedDlssVersions?.srVersion
+                  ? `On disk: v${game.detectedDlssVersions.srVersion}`
+                  : 'Not detected'}
+              </span>
+            </div>
+            <label htmlFor="swap-dlss-sr" className="sr-only">
+              Target DLSS Super Resolution DLL version
+            </label>
+            <select
+              id="swap-dlss-sr"
+              disabled={locked || swapBusy}
+              value={swapSrVer}
+              onChange={(e) => setSwapSrVer(e.target.value)}
+              className="w-full px-2.5 py-1.5 min-h-[36px] text-xs rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
+            >
+              <option value="">Keep current / Skip SR</option>
+              {srVersions.map((v) => (
+                <option key={v.id} value={v.version}>
+                  v{v.version} ({v.cachedLocally ? 'Cached' : 'Auto-Fetch'})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="p-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                nvngx_dlssg.dll
+              </span>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                {game.detectedDlssVersions?.fgVersion
+                  ? `On disk: v${game.detectedDlssVersions.fgVersion}`
+                  : 'Not detected'}
+              </span>
+            </div>
+            <label htmlFor="swap-dlss-fg" className="sr-only">
+              Target DLSS Frame Generation DLL version
+            </label>
+            <select
+              id="swap-dlss-fg"
+              disabled={locked || swapBusy}
+              value={swapFgVer}
+              onChange={(e) => setSwapFgVer(e.target.value)}
+              className="w-full px-2.5 py-1.5 min-h-[36px] text-xs rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
+            >
+              <option value="">Keep current / Skip FG</option>
+              {fgVersions.map((v) => (
+                <option key={v.id} value={v.version}>
+                  v{v.version} ({v.cachedLocally ? 'Cached' : 'Auto-Fetch'})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="p-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                nvngx_dlssd.dll
+              </span>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                {game.detectedDlssVersions?.rrVersion
+                  ? `On disk: v${game.detectedDlssVersions.rrVersion}`
+                  : 'Not detected'}
+              </span>
+            </div>
+            <label htmlFor="swap-dlss-rr" className="sr-only">
+              Target DLSS Ray Reconstruction DLL version
+            </label>
+            <select
+              id="swap-dlss-rr"
+              disabled={locked || swapBusy}
+              value={swapRrVer}
+              onChange={(e) => setSwapRrVer(e.target.value)}
+              className="w-full px-2.5 py-1.5 min-h-[36px] text-xs rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
+            >
+              <option value="">Keep current / Skip RR</option>
+              {rrVersions.map((v) => (
+                <option key={v.id} value={v.version}>
+                  v{v.version} ({v.cachedLocally ? 'Cached' : 'Auto-Fetch'})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            {swapStatusNote ? (
+              <span className="font-medium text-lime-700 dark:text-lime-400">{swapStatusNote}</span>
+            ) : game.detectedDlssVersions?.hasSwappedBackup ? (
+              <span className="font-medium text-lime-700 dark:text-lime-400">
+                Original DLSS DLL backups detected in backups/dlss_swap — safe to restore anytime.
+              </span>
+            ) : !isDesktop ? (
+              <span>Direct file replacement runs in the Windows desktop build.</span>
+            ) : (
+              <span>Choose target DLL version(s) to replace existing game folder binaries cleanly.</span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onSwapGameDlssDlls && (
+              <button
+                type="button"
+                disabled={locked || swapBusy || (!swapSrVer && !swapFgVer && !swapRrVer)}
+                onClick={async () => {
+                  setSwapBusy(true);
+                  setSwapStatusNote(null);
+                  try {
+                    const msg = await onSwapGameDlssDlls(
+                      swapSrVer || null,
+                      swapFgVer || null,
+                      swapRrVer || null,
+                    );
+                    if (msg) setSwapStatusNote(msg);
+                  } catch (err) {
+                    setSwapStatusNote(
+                      err instanceof Error ? err.message : 'Failed swapping DLSS DLLs.',
+                    );
+                  } finally {
+                    setSwapBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg bg-lime-700 hover:bg-lime-800 dark:bg-lime-600 dark:hover:bg-lime-500 text-white dark:text-slate-950 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{swapBusy ? 'Swapping...' : 'Swap Selected DLLs'}</span>
+              </button>
+            )}
+
+            {game.detectedDlssVersions?.hasSwappedBackup && onRestoreGameDlssDlls && (
+              <button
+                type="button"
+                disabled={locked || swapBusy}
+                onClick={async () => {
+                  setSwapBusy(true);
+                  setSwapStatusNote(null);
+                  try {
+                    const msg = await onRestoreGameDlssDlls();
+                    if (msg) setSwapStatusNote(msg);
+                  } catch (err) {
+                    setSwapStatusNote(
+                      err instanceof Error ? err.message : 'Failed restoring original DLSS DLLs.',
+                    );
+                  } finally {
+                    setSwapBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Restore Original DLLs</span>
+              </button>
+            )}
+          </div>
+        </div>
       </section>
 
       {/* 4. RTX SERIES VRAM & PERFORMANCE ADVISORY */}

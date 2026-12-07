@@ -174,6 +174,8 @@ export function getApiStackGuidance(
 export function detectInstalledRtxSeries(rendererRaw: string): {
   gpuId: RtxGpuSpec['id'];
   detectedAdapterName: string;
+  isLegacyRtx?: boolean;
+  isNonNvidia?: boolean;
 } {
   const cleaned = rendererRaw.trim();
   const normalized = cleaned.toUpperCase();
@@ -199,23 +201,46 @@ export function detectInstalledRtxSeries(rendererRaw: string): {
     };
   }
 
+  if (/RTX\s*20\d{2}|TURING|GTX\s*16\d{2}|GTX\s*10\d{2}|RTX\s*20\b/.test(normalized)) {
+    return {
+      gpuId: 'rtx_30_series',
+      detectedAdapterName: cleaned || 'NVIDIA GeForce Legacy Series (Turing/Pascal)',
+      isLegacyRtx: true,
+    };
+  }
+
+  const isNonNvidia =
+    cleaned.length > 0 &&
+    !/NVIDIA|GEFORCE|QUADRO|RTX/.test(normalized) &&
+    !/SWIFTSHADER|BASIC RENDER/.test(normalized);
+
+  if (isNonNvidia) {
+    return {
+      gpuId: 'rtx_40_series',
+      detectedAdapterName: cleaned,
+      isNonNvidia: true,
+    };
+  }
+
   return {
     gpuId: 'rtx_40_series',
     detectedAdapterName:
       cleaned && !cleaned.toLowerCase().includes('swiftshader')
         ? cleaned
-        : 'Auto-Matched RTX 40 Series (Ada Lovelace)',
+        : 'Default Preset: RTX 40 Series (Hardware Unverified)',
   };
 }
 
 export function probeBrowserGpuAdapter(): {
   gpuId: RtxGpuSpec['id'];
   detectedAdapterName: string;
+  isLegacyRtx?: boolean;
+  isNonNvidia?: boolean;
 } {
   if (typeof document === 'undefined') {
     return {
       gpuId: 'rtx_40_series',
-      detectedAdapterName: 'Auto-Matched RTX 40 Series (Ada Lovelace)',
+      detectedAdapterName: 'Default Preset: RTX 40 Series (Hardware Unverified)',
     };
   }
   try {
@@ -513,18 +538,19 @@ export function applyUpstreamGithubReleaseTags(
   dependencies: ModDependencyRecord[],
   resolvedTagsByRepo: Record<string, string>,
   timestamp: string,
+  options?: { markMatchedInstalled?: boolean },
 ): ModDependencyRecord[] {
+  const markMatchedInstalled = options?.markMatchedInstalled ?? false;
   return dependencies.map((dep) => {
     const rawTag = resolvedTagsByRepo[dep.githubRepo]?.trim();
-    const formattedTag = rawTag
-      ? rawTag.startsWith('v')
-        ? rawTag
-        : `v${rawTag}`
-      : dep.version;
+    if (!rawTag) {
+      return dep;
+    }
+    const formattedTag = rawTag.startsWith('v') ? rawTag : `v${rawTag}`;
     return {
       ...dep,
       version: formattedTag,
-      installed: true,
+      installed: markMatchedInstalled ? true : dep.installed,
       fetchedFromUpstreamAt: timestamp,
     };
   });

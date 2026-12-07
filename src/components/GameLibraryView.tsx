@@ -9,12 +9,14 @@ import {
   List,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   TableProperties,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   GameDetailTab,
@@ -37,6 +39,7 @@ import { GameArtwork } from './GameArtwork';
 
 interface GameLibraryViewProps {
   games: GameProfile[];
+  lastRemovedGame?: GameProfile | null;
   layout: LibraryLayoutMode;
   gridDensity: GridDensity;
   workspaceWidth: WorkspaceWidth;
@@ -65,6 +68,8 @@ interface GameLibraryViewProps {
   onOpenGame: (gameId: string, initialTab?: GameDetailTab) => void;
   onLaunchGame: (game: GameProfile) => void;
   onRemoveGame: (gameId: string) => void;
+  onRestoreRemovedGame?: () => void;
+  onDismissRemovedGame?: () => void;
   onOpenScannerSettings: () => void;
   onScanNow: () => void;
   onBrowseFolder: () => void;
@@ -81,6 +86,9 @@ const LAUNCHERS: (LauncherName | 'All')[] = [
   'Xbox',
   'Battle.net',
   'GOG',
+  'EA App',
+  'Ubisoft Connect',
+  'Rockstar Games',
   'Custom',
 ];
 
@@ -100,6 +108,7 @@ function extractDriveLabel(installPath: string): string | null {
 
 export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
   games,
+  lastRemovedGame = null,
   layout,
   gridDensity,
   workspaceWidth,
@@ -128,6 +137,8 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
   onOpenGame,
   onLaunchGame,
   onRemoveGame,
+  onRestoreRemovedGame,
+  onDismissRemovedGame,
   onOpenScannerSettings,
   onScanNow,
   onBrowseFolder,
@@ -161,6 +172,39 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
       className={`${getWorkspaceWidthClass(workspaceWidth)} mx-auto w-full space-y-5`}
       style={{ padding: `${dpi.containerPaddingPx}px` }}
     >
+      {/* Undo Banner for recently removed game */}
+      {lastRemovedGame && onRestoreRemovedGame && (
+        <div
+          role="status"
+          data-testid="removed-game-undo-banner"
+          className="px-4 py-2.5 rounded-xl border border-amber-500/45 bg-amber-50/85 dark:bg-amber-950/35 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950 dark:text-amber-100"
+        >
+          <div className="min-w-0">
+            Removed <strong className="font-semibold">{lastRemovedGame.title}</strong> ({lastRemovedGame.executable}) from library.
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onRestoreRemovedGame}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[32px] text-xs font-semibold rounded-lg bg-amber-700 hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-500 text-white dark:text-slate-950 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Undo Remove</span>
+            </button>
+            {onDismissRemovedGame && (
+              <button
+                type="button"
+                onClick={onDismissRemovedGame}
+                aria-label="Dismiss undo notification"
+                className="p-1.5 rounded-md text-amber-800 dark:text-amber-200 hover:bg-amber-200/50 dark:hover:bg-amber-900/50 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Library Header & View Switcher (Grid, List, Detailed + Density & Width) */}
       <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
         <div className="space-y-1 min-w-0">
@@ -602,16 +646,20 @@ export const GameLibraryView: React.FC<GameLibraryViewProps> = ({
                         )}
                       </div>
                     )}
-                    {hasRegistryProfile && (
-                      <div className="pt-0.5">
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-lime-700 dark:text-lime-400">
-                          <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
-                          <span>Profile Available</span>
-                        </span>
-                      </div>
-                    )}
                   </div>
                 </button>
+                {hasRegistryProfile && (
+                  <div className={isDense ? 'px-2.5 pb-2' : isCompact ? 'px-3 pb-2.5' : 'px-4 pb-3'}>
+                    <button
+                      type="button"
+                      onClick={() => onOpenProfileHubForExe?.(game.executable)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-lime-700 dark:text-lime-400 hover:underline cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>Profile Available</span>
+                    </button>
+                  </div>
+                )}
 
                 <div
                   className={`${

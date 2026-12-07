@@ -15,6 +15,7 @@ export interface DisplayEnvironment {
   physicalWidth?: number;
   physicalHeight?: number;
   monitorName?: string;
+  refreshRateHz?: number | null;
 }
 
 export interface ComputedDpiLayout {
@@ -32,6 +33,7 @@ export interface ComputedDpiLayout {
   controlHeightPx: number;
   containerPaddingPx: number;
   detectionReason: string;
+  refreshRateHz?: number | null;
 }
 
 export function getWorkspaceWidthClass(width: WorkspaceWidth): string {
@@ -132,6 +134,10 @@ export function computeAutoAndEffectiveDpi(
     controlHeightPx: Math.max(40, Math.round(40 * Math.min(Math.max(relativeZoom, 0.92), 1.25))),
     containerPaddingPx: Math.max(16, Math.round(20 * Math.min(Math.max(relativeZoom, 0.85), 1.25))),
     detectionReason,
+    refreshRateHz:
+      typeof env.refreshRateHz === 'number' && Number.isFinite(env.refreshRateHz)
+        ? env.refreshRateHz
+        : null,
   };
 }
 
@@ -164,8 +170,8 @@ export function exportGameToNipXml(
           [
             '      <ProfileSetting>',
             `        <SettingNameInfo>${escapeXml(param.name)}</SettingNameInfo>`,
-            `        <SettingID>${Number.isNaN(decId) ? param.hexSettingId : decId}</SettingID>`,
-            `        <SettingValue>${Number.isNaN(decVal) ? opt.hexDword : decVal}</SettingValue>`,
+            `        <SettingID>${Number.isNaN(decId) ? param.hexSettingId : (decId >>> 0)}</SettingID>`,
+            `        <SettingValue>${Number.isNaN(decVal) ? opt.hexDword : (decVal >>> 0)}</SettingValue>`,
             `        <ValueType>${param.valueType}</ValueType>`,
             '      </ProfileSetting>',
           ].join('\n'),
@@ -175,7 +181,7 @@ export function exportGameToNipXml(
   }
 
   return [
-    '<?xml version="1.0" encoding="utf-16"?>',
+    '<?xml version="1.0" encoding="utf-8"?>',
     '<ArrayOfProfile>',
     '  <Profile>',
     `    <ProfileName>${escapeXml(game.title)}</ProfileName>`,
@@ -210,7 +216,7 @@ export function importNipXmlOverrides(
   const byHex = new Map<string, InspectorParameter>();
   for (const p of parameters) {
     const dec = parseInt(p.hexSettingId, 16);
-    if (!Number.isNaN(dec)) byDec.set(dec, p);
+    if (!Number.isNaN(dec)) byDec.set(dec >>> 0, p);
     byHex.set(p.hexSettingId.toLowerCase(), p);
   }
 
@@ -229,15 +235,16 @@ export function importNipXmlOverrides(
 
     const param = rawId.toLowerCase().startsWith('0x')
       ? byHex.get(rawId.toLowerCase())
-      : byDec.get(Number(rawId));
+      : byDec.get(Number(rawId) >>> 0);
     if (!param) continue;
 
-    const valNum = rawVal.toLowerCase().startsWith('0x')
+    const parsedVal = rawVal.toLowerCase().startsWith('0x')
       ? parseInt(rawVal, 16)
       : Number(rawVal);
+    const valNum = Number.isNaN(parsedVal) ? Number.NaN : parsedVal >>> 0;
 
     const opt = param.options.find((o) => {
-      const optNum = parseInt(o.hexDword, 16);
+      const optNum = parseInt(o.hexDword, 16) >>> 0;
       return o.value === rawVal || (!Number.isNaN(valNum) && optNum === valNum);
     });
 

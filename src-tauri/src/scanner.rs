@@ -35,7 +35,15 @@ const IGNORED_TITLE_KEYWORDS: &[&str] = &[
 
 const IGNORED_EXE_SUBSTRINGS: &[&str] = &[
     "unins",
-    "crash",
+    "crashhandler",
+    "crashreport",
+    "crashpad",
+    "crashdump",
+    "crashsender",
+    "bugsplat",
+    "breakpad",
+    "ue4prereq",
+    "ueprereq",
     "helper",
     "redist",
     "easyhook",
@@ -119,7 +127,7 @@ pub fn discover_default_scan_folders() -> Vec<ScanFolderInput> {
             id,
             launcher: launcher.to_string(),
             path: normalized,
-            enabled: default_enabled && exists || default_enabled,
+            enabled: default_enabled && exists,
             detected_titles: 0,
             exists_on_disk: Some(exists),
         });
@@ -196,6 +204,42 @@ pub fn discover_default_scan_folders() -> Vec<ScanFolderInput> {
         let pb = PathBuf::from(p);
         if idx == 0 || pb.exists() {
             push_folder(format!("scan_gog_{idx}"), "GOG", pb, true);
+        }
+    }
+
+    // 6. EA App
+    for (idx, p) in [r"C:\Program Files\EA Games", r"D:\EA Games"]
+        .iter()
+        .enumerate()
+    {
+        let pb = PathBuf::from(p);
+        if idx == 0 || pb.exists() {
+            push_folder(format!("scan_ea_{idx}"), "EA App", pb, true);
+        }
+    }
+
+    // 7. Ubisoft Connect
+    for (idx, p) in [
+        r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games",
+        r"D:\Ubisoft Game Launcher\games",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let pb = PathBuf::from(p);
+        if idx == 0 || pb.exists() {
+            push_folder(format!("scan_ubisoft_{idx}"), "Ubisoft Connect", pb, true);
+        }
+    }
+
+    // 8. Rockstar Games
+    for (idx, p) in [r"C:\Program Files\Rockstar Games", r"D:\Rockstar Games"]
+        .iter()
+        .enumerate()
+    {
+        let pb = PathBuf::from(p);
+        if idx == 0 || pb.exists() {
+            push_folder(format!("scan_rockstar_{idx}"), "Rockstar Games", pb, true);
         }
     }
 
@@ -280,15 +324,22 @@ where
         .map(|f| f.launcher.to_lowercase())
         .collect();
 
+    let disabled_steam_commons: HashSet<String> = folders
+        .iter()
+        .filter(|f| !f.enabled && f.launcher == "Steam")
+        .map(|f| normalize_path_str(Path::new(&f.path)).to_lowercase())
+        .collect();
+
     let mut tasks_by_drive: BTreeMap<String, Vec<DriveScanTask>> = BTreeMap::new();
     let mut covered_steam_commons: HashSet<String> = HashSet::new();
     let mut extra_scanned_sources = 0usize;
 
-    // 1. Plan Steam ACF Manifest Libraries per physical drive
+    // 1. Plan Steam ACF Manifest Libraries + non-Steam shortcuts.vdf per physical drive
     if enabled_launchers.contains("steam") {
         let mut steam_lib_roots: Vec<PathBuf> = Vec::new();
-        for root in find_steam_roots() {
-            for lib in parse_steam_library_folders(&root) {
+        let detected_steam_roots = find_steam_roots();
+        for root in &detected_steam_roots {
+            for lib in parse_steam_library_folders(root) {
                 if !steam_lib_roots.contains(&lib) {
                     steam_lib_roots.push(lib);
                 }
@@ -324,6 +375,10 @@ where
             }
             let common = steamapps.join("common");
             let common_key = normalize_path_str(&common).to_lowercase();
+            // Skip explicitly disabled Steam libraries
+            if disabled_steam_commons.contains(&common_key) {
+                continue;
+            }
             covered_steam_commons.insert(common_key.clone());
 
             let matching_folder_ids: Vec<String> = folders
@@ -344,6 +399,51 @@ where
                     lib_root,
                     matching_folder_ids,
                 });
+        }
+
+        // Parse Steam non-Steam game shortcuts (userdata/*/config/shortcuts.vdf)
+        for root in &detected_steam_roots {
+            let userdata = root.join("userdata");
+            if let Ok(users) = fs::read_dir(&userdata) {
+                for user in users.flatten() {
+                    let vdf = user.path().join("config").join("shortcuts.vdf");
+                    if let Ok(bytes) = fs::read(&vdf) {
+                        for sc in parse_steam_shortcuts_vdf(&bytes) {
+                            if is_ignored_title(&sc.app_name) {
+                                continue;
+                            }
+                            let exe_pb = PathBuf::from(&sc.exe);
+                            let exe_lower = exe_pb
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("")
+                                .to_lowercase();
+                            if !exe_lower.ends_with(".exe")
+                                || is_ignored_exe(&exe_lower)
+                                || !exe_pb.is_file()
+                            {
+                                continue;
+                            }
+                            let game_dir = if !sc.start_dir.is_empty() && Path::new(&sc.start_dir).is_dir() {
+                                PathBuf::from(&sc.start_dir)
+                            } else {
+                                exe_pb.parent().unwrap_or(Path::new(".")).to_path_buf()
+                            };
+                            let drive = extract_drive_key(&game_dir);
+                            tasks_by_drive
+                                .entry(drive)
+                                .or_default()
+                                .push(DriveScanTask::ManifestGame {
+                                    launcher: "Steam".to_string(),
+                                    game_dir,
+                                    title: Some(sc.app_name),
+                                    explicit_exe: Some(exe_pb),
+                                    credit_folder_id: None,
+                                });
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -402,7 +502,7 @@ where
         }
     }
 
-    // 3. Plan GOG Registry Entries -> dispatch each game inspection to its target physical drive!
+    // 3. Plan GOG Registry Entries
     #[cfg(windows)]
     if enabled_launchers.contains("gog") {
         use winreg::enums::HKEY_LOCAL_MACHINE;
@@ -445,13 +545,128 @@ where
         }
     }
 
-    // 4. Plan Xbox, Battle.net, Custom, and non-ACF folders per physical drive
+    // 3b. Plan EA App, Ubisoft Connect & Rockstar Games Registry Entries on Windows
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_LOCAL_MACHINE;
+        use winreg::RegKey;
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+
+        if enabled_launchers.contains("ea app") {
+            for reg_path in [r"SOFTWARE\WOW6432Node\EA Games", r"SOFTWARE\EA Games"] {
+                if let Ok(ea_root) = hklm.open_subkey(reg_path) {
+                    extra_scanned_sources += 1;
+                    let first_ea_id = folders
+                        .iter()
+                        .find(|f| f.enabled && f.launcher == "EA App")
+                        .map(|f| f.id.clone());
+                    for sub_name in ea_root.enum_keys().flatten() {
+                        if let Ok(sub) = ea_root.open_subkey(&sub_name) {
+                            let dir_str: String = sub.get_value("Install Dir").unwrap_or_default();
+                            if dir_str.is_empty() || is_ignored_title(&sub_name) {
+                                continue;
+                            }
+                            let game_dir = PathBuf::from(dir_str);
+                            let drive = extract_drive_key(&game_dir);
+                            tasks_by_drive.entry(drive).or_default().push(
+                                DriveScanTask::ManifestGame {
+                                    launcher: "EA App".to_string(),
+                                    game_dir,
+                                    title: Some(sub_name),
+                                    explicit_exe: None,
+                                    credit_folder_id: first_ea_id.clone(),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if enabled_launchers.contains("ubisoft connect") {
+            if let Ok(ubi_root) =
+                hklm.open_subkey(r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs")
+            {
+                extra_scanned_sources += 1;
+                let first_ubi_id = folders
+                    .iter()
+                    .find(|f| f.enabled && f.launcher == "Ubisoft Connect")
+                    .map(|f| f.id.clone());
+                for sub_name in ubi_root.enum_keys().flatten() {
+                    if let Ok(sub) = ubi_root.open_subkey(&sub_name) {
+                        let dir_str: String = sub.get_value("InstallDir").unwrap_or_default();
+                        if dir_str.is_empty() {
+                            continue;
+                        }
+                        let game_dir = PathBuf::from(dir_str);
+                        let title = game_dir
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.to_string())
+                            .filter(|t| !is_ignored_title(t));
+                        let drive = extract_drive_key(&game_dir);
+                        tasks_by_drive.entry(drive).or_default().push(
+                            DriveScanTask::ManifestGame {
+                                launcher: "Ubisoft Connect".to_string(),
+                                game_dir,
+                                title,
+                                explicit_exe: None,
+                                credit_folder_id: first_ubi_id.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        if enabled_launchers.contains("rockstar games") {
+            for reg_path in [
+                r"SOFTWARE\WOW6432Node\Rockstar Games",
+                r"SOFTWARE\Rockstar Games",
+            ] {
+                if let Ok(rgl_root) = hklm.open_subkey(reg_path) {
+                    extra_scanned_sources += 1;
+                    let first_rgl_id = folders
+                        .iter()
+                        .find(|f| f.enabled && f.launcher == "Rockstar Games")
+                        .map(|f| f.id.clone());
+                    for sub_name in rgl_root.enum_keys().flatten() {
+                        if sub_name.eq_ignore_ascii_case("Launcher")
+                            || sub_name.eq_ignore_ascii_case("Rockstar Games Social Club")
+                            || is_ignored_title(&sub_name)
+                        {
+                            continue;
+                        }
+                        if let Ok(sub) = rgl_root.open_subkey(&sub_name) {
+                            let dir_str: String =
+                                sub.get_value("InstallFolder").unwrap_or_default();
+                            if dir_str.is_empty() {
+                                continue;
+                            }
+                            let game_dir = PathBuf::from(dir_str);
+                            let drive = extract_drive_key(&game_dir);
+                            tasks_by_drive.entry(drive).or_default().push(
+                                DriveScanTask::ManifestGame {
+                                    launcher: "Rockstar Games".to_string(),
+                                    game_dir,
+                                    title: Some(sub_name),
+                                    explicit_exe: None,
+                                    credit_folder_id: first_rgl_id.clone(),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Plan Xbox, Battle.net, EA/Ubisoft/Rockstar fallback dirs, Custom, and non-ACF folders per physical drive
     for folder in folders.iter().filter(|f| f.enabled) {
         let root = PathBuf::from(&folder.path);
         if !root.exists() || !root.is_dir() {
             continue;
         }
-        // Avoid double-walking a Steam common directory on HDDs if already covered by fast .acf manifest parsing
         let norm_lower = normalize_path_str(&root).to_lowercase();
         if folder.launcher == "Steam" && covered_steam_commons.contains(&norm_lower) {
             continue;
@@ -924,6 +1139,103 @@ fn extract_vdf_value(content: &str, key: &str) -> Option<String> {
     None
 }
 
+#[derive(Debug, Clone)]
+pub struct SteamShortcutEntry {
+    pub app_name: String,
+    pub exe: String,
+    pub start_dir: String,
+}
+
+/// Parses Steam's binary `userdata/*/config/shortcuts.vdf` (KeyValues binary format).
+pub fn parse_steam_shortcuts_vdf(bytes: &[u8]) -> Vec<SteamShortcutEntry> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    let mut depth = 0usize;
+    let mut cur_name = String::new();
+    let mut cur_exe = String::new();
+    let mut cur_start_dir = String::new();
+
+    fn read_cstr(buf: &[u8], pos: &mut usize) -> Option<String> {
+        let rem = buf.get(*pos..)?;
+        let nul = rem.iter().position(|&b| b == 0)?;
+        let s = String::from_utf8_lossy(&rem[..nul]).into_owned();
+        *pos += nul + 1;
+        Some(s)
+    }
+
+    while pos < bytes.len() {
+        let tag = bytes[pos];
+        pos += 1;
+        match tag {
+            0x00 => {
+                if read_cstr(bytes, &mut pos).is_none() {
+                    break;
+                }
+                depth += 1;
+                if depth == 2 {
+                    cur_name.clear();
+                    cur_exe.clear();
+                    cur_start_dir.clear();
+                }
+            }
+            0x01 => {
+                let Some(key) = read_cstr(bytes, &mut pos) else {
+                    break;
+                };
+                let Some(val) = read_cstr(bytes, &mut pos) else {
+                    break;
+                };
+                if depth >= 2 {
+                    let clean = val.trim().trim_matches('"').to_string();
+                    let k = key.to_ascii_lowercase();
+                    if k == "appname" {
+                        cur_name = clean;
+                    } else if k == "exe" {
+                        cur_exe = clean;
+                    } else if k == "startdir" {
+                        cur_start_dir = clean;
+                    }
+                }
+            }
+            0x02 => {
+                if read_cstr(bytes, &mut pos).is_none() {
+                    break;
+                }
+                if pos + 4 > bytes.len() {
+                    break;
+                }
+                pos += 4;
+            }
+            0x03 | 0x04 | 0x05 | 0x06 | 0x07 | 0x0A => {
+                if read_cstr(bytes, &mut pos).is_none() {
+                    break;
+                }
+                let skip = match tag {
+                    0x07 | 0x0A => 8,
+                    _ => 4,
+                };
+                if pos + skip > bytes.len() {
+                    break;
+                }
+                pos += skip;
+            }
+            0x08 => {
+                if depth == 2 && !cur_exe.is_empty() && !cur_name.is_empty() {
+                    out.push(SteamShortcutEntry {
+                        app_name: cur_name.clone(),
+                        exe: cur_exe.clone(),
+                        start_dir: cur_start_dir.clone(),
+                    });
+                }
+                depth = depth.saturating_sub(1);
+            }
+            _ => break,
+        }
+    }
+
+    out
+}
+
 fn parse_xbox_game_dir(game_dir: &Path) -> Option<(String, PathBuf)> {
     let content_dir = if game_dir.join("Content").is_dir() {
         game_dir.join("Content")
@@ -931,30 +1243,57 @@ fn parse_xbox_game_dir(game_dir: &Path) -> Option<(String, PathBuf)> {
         game_dir.to_path_buf()
     };
 
-    let config_path = content_dir.join("MicrosoftGame.config");
-    if let Ok(xml) = fs::read_to_string(&config_path) {
-        let display_name = extract_xml_attr(&xml, "DefaultDisplayName")
-            .or_else(|| {
-                game_dir
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .map(|s| s.to_string())
-            })
-            .unwrap_or_else(|| "Xbox Game".to_string());
+    let fallback_folder_title = game_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "Xbox Game".to_string());
 
-        // Scan all <Executable ... Name="..." /> tags and skip gamelaunchhelper.exe
-        let mut cursor = xml.as_str();
-        while let Some(pos) = cursor.find("<Executable") {
-            cursor = &cursor[pos + 11..];
-            if let Some(end) = cursor.find('>') {
-                let tag = &cursor[..end];
-                if let Some(exe_name) = extract_xml_attr(tag, "Name") {
-                    let lower = exe_name.to_lowercase();
-                    if !lower.contains("gamelaunchhelper") && lower.ends_with(".exe") {
-                        let candidate = content_dir.join(&exe_name);
-                        if candidate.exists() && candidate.is_file() {
-                            return Some((display_name, candidate));
+    let clean_xbox_display_name = |raw: Option<String>| -> String {
+        match raw {
+            Some(s) if !s.trim().is_empty() && !s.trim().to_ascii_lowercase().starts_with("ms-resource:") => {
+                s.trim().to_string()
+            }
+            _ => fallback_folder_title.clone(),
+        }
+    };
+
+    let config_path = content_dir.join("MicrosoftGame.config");
+    if let Ok(bytes) = fs::read(&config_path) {
+        if let Ok(xml) = crate::nip_manager::decode_xml_bytes(&bytes) {
+            let display_name = clean_xbox_display_name(extract_xml_attr(&xml, "DefaultDisplayName"));
+
+            let mut cursor = xml.as_str();
+            while let Some(pos) = cursor.find("<Executable") {
+                cursor = &cursor[pos + 11..];
+                if let Some(end) = cursor.find('>') {
+                    let tag = &cursor[..end];
+                    if let Some(exe_name) = extract_xml_attr(tag, "Name") {
+                        let lower = exe_name.to_lowercase();
+                        if !lower.contains("gamelaunchhelper") && lower.ends_with(".exe") {
+                            let candidate = content_dir.join(&exe_name);
+                            if candidate.exists() && candidate.is_file() {
+                                return Some((display_name, candidate));
+                            }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    let appx_path = content_dir.join("AppxManifest.xml");
+    if let Ok(bytes) = fs::read(&appx_path) {
+        if let Ok(xml) = crate::nip_manager::decode_xml_bytes(&bytes) {
+            let display_name = clean_xbox_display_name(
+                extract_xml_text(&xml, "DisplayName").or_else(|| extract_xml_attr(&xml, "DisplayName")),
+            );
+            if let Some(exe_rel) = extract_xml_attr(&xml, "Executable") {
+                let lower = exe_rel.to_lowercase();
+                if !lower.contains("gamelaunchhelper") && lower.ends_with(".exe") {
+                    let candidate = content_dir.join(&exe_rel);
+                    if candidate.exists() && candidate.is_file() {
+                        return Some((display_name, candidate));
                     }
                 }
             }
@@ -970,6 +1309,15 @@ fn extract_xml_attr(xml: &str, attr: &str) -> Option<String> {
     let rest = &xml[start..];
     let end = rest.find('"')?;
     Some(rest[..end].to_string())
+}
+
+fn extract_xml_text(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let rest = &xml[start..];
+    let end = rest.find(&close)?;
+    Some(rest[..end].trim().to_string())
 }
 
 fn is_ignored_steam_app(appid: &str, title: &str) -> bool {
@@ -1042,46 +1390,115 @@ fn is_single_game_install_root(dir: &Path) -> bool {
     false
 }
 
-/// Finds the real primary game executable inside a game's installation folder.
-/// Prefers Unreal `*-Win64-Shipping.exe`, title-matching binaries, and largest non-helper `.exe`.
-fn pick_primary_game_exe(game_dir: &Path, title: &str, max_depth: usize) -> Option<PathBuf> {
-    let mut candidates: Vec<(i64, u64, PathBuf)> = Vec::new();
-    collect_exe_candidates(game_dir, 0, max_depth, title, &mut candidates);
-    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    candidates.into_iter().next().map(|(_, _, p)| p)
+#[derive(Debug, Default)]
+struct GameTreeSnapshot {
+    exe_candidates: Vec<(usize, u64, PathBuf)>,
+    anti_cheat_name: Option<String>,
+    dlss_sr_path: Option<PathBuf>,
+    dlss_fg_path: Option<PathBuf>,
+    dlss_rr_path: Option<PathBuf>,
+    has_d3d12: bool,
+    has_vulkan: bool,
+    has_d3d9: bool,
 }
 
-fn collect_exe_candidates(
+fn walk_game_tree(root: &Path, max_depth: usize) -> GameTreeSnapshot {
+    let mut snap = GameTreeSnapshot::default();
+    walk_game_tree_inner(root, 0, max_depth, &mut snap);
+    snap
+}
+
+fn walk_game_tree_inner(
     dir: &Path,
     depth: usize,
     max_depth: usize,
-    title: &str,
-    out: &mut Vec<(i64, u64, PathBuf)>,
+    snap: &mut GameTreeSnapshot,
 ) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+
+    const AC_MARKERS: &[(&str, &str)] = &[
+        ("easyanticheat", "Easy Anti-Cheat (EAC)"),
+        ("battleye", "BattlEye Anti-Cheat"),
+        ("gameguard", "nProtect GameGuard"),
+        ("vgk", "Riot Vanguard"),
+        ("ricochet", "RICOCHET Anti-Cheat"),
+        ("warden", "Blizzard Warden"),
+    ];
+
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let lower = name.to_lowercase();
+
+        if depth <= 2 && snap.anti_cheat_name.is_none() {
+            for (needle, label) in AC_MARKERS {
+                if lower.contains(needle) {
+                    snap.anti_cheat_name = Some((*label).to_string());
+                    break;
+                }
+            }
+        }
+
+        if p.is_file() {
+            match lower.as_str() {
+                "nvngx_dlss.dll" if snap.dlss_sr_path.is_none() => snap.dlss_sr_path = Some(p.clone()),
+                "nvngx_dlssg.dll" if snap.dlss_fg_path.is_none() => snap.dlss_fg_path = Some(p.clone()),
+                "nvngx_dlssd.dll" if snap.dlss_rr_path.is_none() => snap.dlss_rr_path = Some(p.clone()),
+                "d3d12core.dll" | "d3d12.dll" => snap.has_d3d12 = true,
+                "vulkan-1.dll" => snap.has_vulkan = true,
+                "d3d9.dll" | "d3dx9_43.dll" if depth <= 2 => snap.has_d3d9 = true,
+                _ => {}
+            }
+
+            if lower.ends_with(".exe") && !is_ignored_exe(&lower) {
+                let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                snap.exe_candidates.push((depth, size, p));
+            }
+        } else if p.is_dir() && depth < max_depth {
+            if matches!(
+                lower.as_str(),
+                "_commonredist"
+                    | "redist"
+                    | "directx"
+                    | "vcredist"
+                    | "easyanticheat"
+                    | "battleye"
+                    | "support"
+                    | "crashreportclient"
+                    | "mono"
+                    | "locales"
+            ) {
+                continue;
+            }
+            walk_game_tree_inner(&p, depth + 1, max_depth, snap);
+        }
+    }
+}
+
+fn score_exe_from_snapshot(snap: &GameTreeSnapshot, title: &str) -> Option<PathBuf> {
     let title_slug: String = title
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect::<String>()
         .to_lowercase();
 
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_file() {
-            let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let lower = name.to_lowercase();
-            if !lower.ends_with(".exe") || is_ignored_exe(&lower) {
-                continue;
-            }
-            let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-            // Ignore tiny stub executables (< 200 KB) unless nothing else exists
-            let mut score: i64 = if size >= 2_000_000 {
+    let mut ranked: Vec<(i64, u64, &PathBuf)> = snap
+        .exe_candidates
+        .iter()
+        .map(|(depth, size, p)| {
+            let lower = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+
+            let mut score: i64 = if *size >= 2_000_000 {
                 40
-            } else if size >= 300_000 {
+            } else if *size >= 300_000 {
                 15
             } else {
                 -50
@@ -1103,39 +1520,25 @@ fn collect_exe_candidates(
             {
                 score += 55;
             }
-            if depth == 0 {
+            if *depth == 0 {
                 score += 20;
             }
             let path_norm = p.to_string_lossy().to_lowercase().replace('/', "\\");
             if path_norm.contains("binaries\\win64") {
                 score += 50;
             }
+            (score, *size, p)
+        })
+        .collect();
 
-            out.push((score, size, p));
-        } else if p.is_dir() && depth < max_depth {
-            let folder_lower = p
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-            if matches!(
-                folder_lower.as_str(),
-                "_commonredist"
-                    | "redist"
-                    | "directx"
-                    | "vcredist"
-                    | "easyanticheat"
-                    | "battleye"
-                    | "support"
-                    | "crashreportclient"
-                    | "mono"
-                    | "locales"
-            ) {
-                continue;
-            }
-            collect_exe_candidates(&p, depth + 1, max_depth, title, out);
-        }
-    }
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    ranked.into_iter().next().map(|(_, _, p)| p.clone())
+}
+
+/// Finds the primary game executable inside `game_dir` via a single-pass walk.
+fn pick_primary_game_exe(game_dir: &Path, title: &str, max_depth: usize) -> Option<PathBuf> {
+    let snap = walk_game_tree(game_dir, max_depth);
+    score_exe_from_snapshot(&snap, title)
 }
 
 fn short_path_hash(path_str: &str) -> u32 {
@@ -1160,6 +1563,7 @@ pub fn build_profile_from_exe(
     let exe_name = exe_path.file_name()?.to_str()?.to_string();
     let exe_dir = exe_path.parent()?.to_path_buf();
     let inspect_root = find_game_root_from_exe(&exe_dir);
+    let snap = walk_game_tree(&inspect_root, 4);
 
     let title = explicit_title
         .filter(|t| !t.trim().is_empty())
@@ -1177,11 +1581,18 @@ pub fn build_profile_from_exe(
         short_path_hash(&install_path_norm)
     );
     let pe = crate::dlss5::inspect_pe_executable(exe_path);
-    let disk_inspection = crate::dlss5::inspect_game_dlss5_on_disk(
-        &crate::storage::AppPaths::resolve(),
+    let app_paths = crate::storage::AppPaths::resolve();
+    let disk_inspection = crate::dlss5::inspect_game_dlss5_on_disk_with_pe(
+        &app_paths,
         &id,
         &install_path_norm,
         &exe_name,
+        Some(&pe),
+        Some((
+            snap.dlss_sr_path.as_deref(),
+            snap.dlss_fg_path.as_deref(),
+            snap.dlss_rr_path.as_deref(),
+        )),
     );
 
     let manifest_path = exe_dir.join(crate::dlss5::MANIFEST_FILE);
@@ -1205,19 +1616,19 @@ pub fn build_profile_from_exe(
     let has_native_dlss = if has_dlss_mod_marker {
         vanilla_had_dlss_backup
     } else {
-        has_file_recursive(&inspect_root, "nvngx_dlss.dll", 4)
-            || has_file_recursive(&exe_dir, "nvngx_dlss.dll", 1)
+        snap.dlss_sr_path.is_some()
     };
 
     let api = if pe.is_valid_pe && !pe.imported_dlls.is_empty() {
-        crate::dlss5::infer_api_from_pe_and_dir(&pe, &exe_dir)
-            .unwrap_or_else(|| detect_graphics_api(&inspect_root, &exe_dir, has_native_dlss))
+        crate::dlss5::infer_api_from_pe_and_dir(&pe, &exe_dir).unwrap_or_else(|| {
+            detect_graphics_api_from_snapshot(&snap, has_native_dlss)
+        })
     } else {
-        detect_graphics_api(&inspect_root, &exe_dir, has_native_dlss)
+        detect_graphics_api_from_snapshot(&snap, has_native_dlss)
     };
 
     let (is_multiplayer, anti_cheat_name) =
-        detect_multiplayer_and_anticheat(&inspect_root, steam_app_id.as_deref());
+        detect_multiplayer_and_anticheat_from_snapshot(&snap, steam_app_id.as_deref());
 
     let default_stack = match (api.as_str(), has_native_dlss) {
         ("DX12", true) => "renodx",
@@ -1246,6 +1657,7 @@ pub fn build_profile_from_exe(
         genre: format!("{launcher} Title"),
         last_modified: timestamp.to_string(),
         driver_overrides: HashMap::new(),
+        detected_dlss_versions: Some(disk_inspection.detected_dlss_versions),
         dlss5: GameDlss5Payload {
             enabled: is_active_dlss5,
             installed: is_active_dlss5,
@@ -1275,7 +1687,6 @@ pub fn build_profile_from_exe(
 }
 
 fn find_game_root_from_exe(exe_dir: &Path) -> PathBuf {
-    // Walk up out of Binaries/Win64 or bin/x64 to inspect the full game directory for EAC/DLSS
     let lower = exe_dir.to_string_lossy().to_lowercase().replace('/', "\\");
     if lower.ends_with("\\binaries\\win64") {
         if let Some(p) = exe_dir.parent().and_then(Path::parent).and_then(Path::parent) {
@@ -1293,24 +1704,21 @@ fn find_game_root_from_exe(exe_dir: &Path) -> PathBuf {
     exe_dir.to_path_buf()
 }
 
-fn detect_graphics_api(root: &Path, exe_dir: &Path, has_native_dlss: bool) -> String {
-    if has_file_recursive(root, "d3d12core.dll", 3)
-        || has_file_recursive(exe_dir, "d3d12.dll", 1)
-        || has_native_dlss
-    {
+fn detect_graphics_api_from_snapshot(snap: &GameTreeSnapshot, has_native_dlss: bool) -> String {
+    if snap.has_d3d12 || has_native_dlss {
         return "DX12".to_string();
     }
-    if has_file_recursive(root, "vulkan-1.dll", 3) {
+    if snap.has_vulkan {
         return "Vulkan".to_string();
     }
-    if has_file_recursive(root, "d3d9.dll", 2) || has_file_recursive(root, "d3dx9_43.dll", 2) {
+    if snap.has_d3d9 {
         return "DX9_10".to_string();
     }
     "DX11".to_string()
 }
 
-fn detect_multiplayer_and_anticheat(
-    root: &Path,
+fn detect_multiplayer_and_anticheat_from_snapshot(
+    snap: &GameTreeSnapshot,
     steam_app_id: Option<&str>,
 ) -> (bool, Option<String>) {
     if let Some(appid) = steam_app_id {
@@ -1321,66 +1729,11 @@ fn detect_multiplayer_and_anticheat(
         }
     }
 
-    let markers: &[(&str, &str)] = &[
-        ("easyanticheat", "Easy Anti-Cheat (EAC)"),
-        ("battleye", "BattlEye Anti-Cheat"),
-        ("gameguard", "nProtect GameGuard"),
-        ("vgk", "Riot Vanguard"),
-        ("ricochet", "RICOCHET Anti-Cheat"),
-        ("warden", "Blizzard Warden"),
-    ];
-
-    if let Some(found_ac) = scan_dir_for_anticheat(root, markers, 2) {
-        return (true, Some(found_ac));
+    if let Some(ref found_ac) = snap.anti_cheat_name {
+        return (true, Some(found_ac.clone()));
     }
 
     (false, None)
-}
-
-fn scan_dir_for_anticheat(
-    dir: &Path,
-    markers: &[(&str, &str)],
-    max_depth: usize,
-) -> Option<String> {
-    let entries = fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-            let lower = name.to_lowercase();
-            for (needle, label) in markers {
-                if lower.contains(needle) {
-                    return Some((*label).to_string());
-                }
-            }
-        }
-        if p.is_dir() && max_depth > 0 {
-            if let Some(found) = scan_dir_for_anticheat(&p, markers, max_depth - 1) {
-                return Some(found);
-            }
-        }
-    }
-    None
-}
-
-fn has_file_recursive(dir: &Path, file_lower: &str, max_depth: usize) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_file() {
-            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                if name.to_lowercase() == file_lower {
-                    return true;
-                }
-            }
-        } else if p.is_dir() && max_depth > 0 {
-            if has_file_recursive(&p, file_lower, max_depth - 1) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 pub fn slugify(input: &str) -> String {
@@ -1553,6 +1906,58 @@ mod tests {
         let wukong = res.games.iter().find(|g| g.title == "BlackMythWukong").unwrap();
         assert_eq!(wukong.executable, "b1-Win64-Shipping.exe");
         assert_eq!(wukong.api, "DX12");
+    }
+
+    #[test]
+    fn crash_handler_filter_preserves_crash_titled_games_and_parses_shortcuts_vdf_and_utf16_xbox() {
+        assert!(!is_ignored_exe("crashbandicoot4.exe"));
+        assert!(is_ignored_exe("crashreporter.exe"));
+        assert!(is_ignored_exe("unitycrashhandler64.exe"));
+        assert!(is_ignored_exe("crashpad_handler.exe"));
+
+        // Construct binary VDF for Steam non-Steam shortcut
+        let mut vdf = Vec::new();
+        vdf.push(0x00);
+        vdf.extend_from_slice(b"shortcuts\0");
+        vdf.push(0x00);
+        vdf.extend_from_slice(b"0\0");
+        vdf.push(0x01);
+        vdf.extend_from_slice(b"AppName\0");
+        vdf.extend_from_slice(b"Alan Wake 2\0");
+        vdf.push(0x01);
+        vdf.extend_from_slice(b"Exe\0");
+        vdf.extend_from_slice(b"\"D:\\Games\\Alan Wake 2\\AlanWake2.exe\"\0");
+        vdf.push(0x01);
+        vdf.extend_from_slice(b"StartDir\0");
+        vdf.extend_from_slice(b"\"D:\\Games\\Alan Wake 2\"\0");
+        vdf.push(0x08);
+        vdf.push(0x08);
+
+        let parsed = parse_steam_shortcuts_vdf(&vdf);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].app_name, "Alan Wake 2");
+        assert_eq!(parsed[0].exe, r"D:\Games\Alan Wake 2\AlanWake2.exe");
+
+        // UTF-16LE Xbox config with ms-resource: falls back to folder name cleanly
+        let tmp = std::env::temp_dir().join(format!("ngx_test_utf16_xbox_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let content = tmp.join("Forza Horizon 5").join("Content");
+        fs::create_dir_all(&content).unwrap();
+        let xml_utf16_text = r#"<Game configVersion="1"><ShellVisuals DefaultDisplayName="ms-resource:DisplayName"/><ExecutableList><Executable Name="ForzaHorizon5.exe"/></ExecutableList></Game>"#;
+        let mut bytes = vec![0xFFu8, 0xFEu8];
+        for u in xml_utf16_text.encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        fs::write(content.join("MicrosoftGame.config"), &bytes).unwrap();
+        write_sized_file(&content.join("ForzaHorizon5.exe"), 4_000_000);
+
+        let resolved = parse_xbox_game_dir(&tmp.join("Forza Horizon 5")).unwrap();
+        assert_eq!(resolved.0, "Forza Horizon 5");
+        assert_eq!(
+            resolved.1.file_name().unwrap().to_str().unwrap(),
+            "ForzaHorizon5.exe"
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
 
